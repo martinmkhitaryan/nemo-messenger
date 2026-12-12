@@ -24,14 +24,8 @@ internal fun conversationNotifyTitle(contacts: Map<String, String>, groups: Map<
     return shortId(convId)
 }
 
-/** Kinds worth a sound/vibration. Everything else merges silently. */
-internal fun notifiable(kind: String): Boolean = when (kind) {
-    "",
-    "call_invite",
-    "call_ringing",
-    -> true
-    else -> false
-}
+/** Only user messages use the message tray. Live calls have their own state and actions. */
+internal fun notifiable(kind: String): Boolean = kind.isEmpty() || kind == "file"
 
 /**
  * Kinds that increment the chat-list badge (option 2: user content + missed
@@ -39,13 +33,7 @@ internal fun notifiable(kind: String): Boolean = when (kind) {
  * disappear notices, lost/revoked/binding_conflict, …) update the preview
  * only and never badge.
  */
-internal fun countableForBadge(kind: String): Boolean = when (kind) {
-    "",
-    "call_invite",
-    "call_ringing",
-    -> true
-    else -> false
-}
+internal fun countableForBadge(kind: String): Boolean = notifiable(kind) || kind == "call_invite"
 
 /**
  * Pure badge core: incoming countable rows for [convId] newer than the
@@ -205,13 +193,10 @@ internal fun pendingNotifies(rows: List<DisplayRow>, seen: Map<String, ULong>): 
 /**
  * Tray suppression for the single-owner sync: rows for the currently open
  * conversation post no notification while the app is foregrounded (the
- * user already sees them), except calls which always ring. Null
+ * user already sees them). Live calls are independent of this filter. Null
  * [visibleChatId] (list page) or backgrounded app never suppresses.
  * Suppressed rows still advance the seen mark in [pendingNotifies], so
  * leaving the chat does not re-notify.
  */
-internal fun shouldNotifyRow(convId: String, kind: String, visibleChatId: String?, appForeground: Boolean = true): Boolean {
-    if (!appForeground) return true
-    if (visibleChatId == null || convId != visibleChatId) return true
-    return kind == "call_invite" || kind == "call_ringing"
-}
+internal fun shouldNotifyRow(convId: String, kind: String, visibleChatId: String?, appForeground: Boolean = true): Boolean =
+    notifiable(kind) && (!appForeground || convId != visibleChatId)

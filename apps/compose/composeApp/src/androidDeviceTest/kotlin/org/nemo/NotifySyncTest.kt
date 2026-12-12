@@ -1,7 +1,10 @@
 package org.nemo
 
+import android.content.Context
+import android.content.ContextWrapper
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.runBlocking
 import org.junit.Test
 import org.junit.runner.RunWith
 import uniffi.nemo.NemoClient
@@ -54,6 +57,69 @@ class NotifySyncTest {
             leftDir.deleteRecursively()
             rightDir.deleteRecursively()
             appContext = previousAppContext
+        }
+    }
+
+    @Test
+    fun lateWorkerSharesServiceWatermarkAndConsumesSuppressedRows() {
+        val home = requireHome()
+        val target = InstrumentationRegistry.getInstrumentation().targetContext
+        val dir = File(target.cacheDir, "notify-${System.nanoTime()}").also { it.mkdirs() }
+        val ctx = object : ContextWrapper(target) {
+            override fun getFilesDir(): File = dir
+        }
+        val seen = File(dir, "notify_seen")
+        // Count post attempts even without POST_NOTIFICATIONS. Tray rows coalesce by title.
+        val posts = mutableListOf<String>()
+        val post: (Context, String) -> Unit = { _, title -> posts += title }
+        val left = NemoClient.create()
+        val right = NemoClient.create()
+        val store = NemoVaultStore(dir, left)
+        try {
+            left.register(home)
+            right.register(home)
+            val leftId = right.addContact(left.mintShareUri(), "Left")
+            val rightId = left.addContact(right.mintShareUri(), "Right")
+            store.visibleChatId.value = rightId
+            store.appForeground.value = false
+            runBlocking {
+                // Simulate the wake loop winning the fetch, leaving the worker an empty delta.
+                right.sendText(leftId, "background")
+                val first = store.refresh().single()
+                syncStoreAndNotify(store, ctx, post)
+                assertEquals(listOf("Right"), posts)
+                assertEquals("$rightId ${first.convSeq}", seen.readText())
+                syncStoreAndNotify(store, ctx, post)
+                notifyMessagesState(ctx, store, store.messagesFlow.value, post)
+                assertEquals(1, posts.size, "neither a repeat poll nor service replay may repost")
+
+                store.appForeground.value = true
+                right.sendText(leftId, "already visible")
+                val second = store.refresh().single()
+                syncStoreAndNotify(store, ctx, post)
+                assertEquals("$rightId ${second.convSeq}", seen.readText())
+                store.appForeground.value = false
+                syncStoreAndNotify(store, ctx, post)
+                assertEquals(1, posts.size, "leaving the chat must not re-arm a suppressed row")
+
+                right.sendText(leftId, "service first")
+                store.refresh()
+                notifyMessagesState(ctx, store, store.messagesFlow.value, post)
+                assertEquals(2, posts.size)
+                syncStoreAndNotify(store, ctx, post)
+                assertEquals(2, posts.size, "worker must honor the service mark")
+
+                right.sendText(leftId, "consumed by wake")
+                store.refresh()
+                right.sendText(leftId, "consumed by worker")
+                syncStoreAndNotify(store, ctx, post)
+                assertEquals(4, posts.size, "a nonempty worker delta must not hide the earlier row")
+            }
+        } finally {
+            store.close()
+            left.close()
+            right.close()
+            dir.deleteRecursively()
         }
     }
 

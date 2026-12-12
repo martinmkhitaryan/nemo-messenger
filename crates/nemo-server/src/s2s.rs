@@ -63,38 +63,63 @@ async fn handle_inbound(
     let hello = read_frame(&mut stream).await?;
     let our_hello = {
         let mut home = state.home.lock().await;
-        accept_frame(&mut home, peer, &hello)?;
-        if let Some(p) = home.peers.get_mut(&peer) {
-            p.hello_done = true;
-        }
-        let us = home.server_id();
-        take_frame(&mut home, peer, hello_payload(&us, &peer))?
+        inbound_hello(&mut home, peer, &hello)
     };
-    write_frame(&mut stream, &our_hello).await?;
+    state.persist().await;
+    write_frame(&mut stream, &our_hello?).await?;
     loop {
         let frame = read_frame(&mut stream).await?;
         let reply = {
             let mut home = state.home.lock().await;
             match accept_frame(&mut home, peer, &frame) {
-                Ok(payload) if !payload.is_empty() => Some(take_frame(&mut home, peer, payload)?),
-                Ok(_) => None,
+                Ok(payload) if !payload.is_empty() => take_frame(&mut home, peer, payload).map(Some),
+                Ok(_) => Ok(None),
                 Err(ServerError::CounterGap) => {
                     reset_link(&mut home, peer);
-                    return Err(Box::new(ServerError::CounterGap));
+                    Err(ServerError::CounterGap)
                 }
-                Err(e) => return Err(Box::new(e)),
+                Err(e) => Err(e),
             }
         };
+        // A lost reply must not skip persistence of the append and deduplication state.
+        state.persist().await;
+        let reply = reply?;
+        state.wakes.notify_waiters();
         if let Some(reply) = reply {
             write_frame(&mut stream, &reply).await?;
         }
-        state.wakes.notify_waiters();
-        state.persist().await;
     }
 }
 
-/// Dial a pinned peer and forward due outbound rows.
-pub async fn dial_and_pump(state: &AppState, dest: ServerId) -> Result<PumpStats> {
+fn inbound_hello(home: &mut HomeServer, peer: ServerId, hello: &S2sFrame) -> Result<S2sFrame> {
+    let us = home.server_id();
+    if hello.payload != hello_payload(&peer, &us) {
+        return Err(ServerError::HelloMismatch);
+    }
+    // A dialer with an uncertain write or lost reply restarts at one. Only a
+    // verified first hello on a fresh mTLS connection can restart our side.
+    if hello.counter == 1 && home.peers.get(&peer).is_some_and(|p| p.last_rx > 0) {
+        reset_link(home, peer);
+    }
+    accept_hello(home, peer, hello)?;
+    take_frame(home, peer, hello_payload(&us, &peer))
+}
+
+fn accept_hello(home: &mut HomeServer, peer: ServerId, hello: &S2sFrame) -> Result<()> {
+    if hello.payload != hello_payload(&peer, &home.server_id()) {
+        return Err(ServerError::HelloMismatch);
+    }
+    if !accept_frame(home, peer, hello)?.is_empty() {
+        // A duplicate counter returns a synthetic OK, not an accepted hello.
+        return Err(ServerError::CounterGap);
+    }
+    if let Some(p) = home.peers.get_mut(&peer) {
+        p.hello_done = true;
+    }
+    Ok(())
+}
+
+async fn dial(state: &AppState, dest: ServerId) -> Result<tokio_rustls::client::TlsStream<TcpStream>> {
     let (bundle, cfg) = {
         let home = state.home.lock().await;
         let peer = home.peers.get(&dest).ok_or(ServerError::NotPinned)?;
@@ -114,45 +139,57 @@ pub async fn dial_and_pump(state: &AppState, dest: ServerId) -> Result<PumpStats
     let port = bundle.s2s_port as u16;
     let tcp = TcpStream::connect((host.as_str(), port))
         .await
-        .map_err(|_| ServerError::Denied)?;
+        .map_err(|_| ServerError::S2sUnconfirmed)?;
     let server_name = rustls::pki_types::ServerName::try_from(host)
-        .map_err(|_| ServerError::Denied)?
+        .map_err(|_| ServerError::NotPinned)?
         .to_owned();
     let connector = tokio_rustls::TlsConnector::from(cfg);
-    let mut tls = connector
+    connector
         .connect(server_name, tcp)
         .await
-        .map_err(|_| ServerError::Denied)?;
+        .map_err(|_| ServerError::S2sUnconfirmed)
+}
 
+async fn exchange_hello<S: AsyncRead + AsyncWrite + Unpin>(
+    state: &AppState,
+    dest: ServerId,
+    tls: &mut S,
+) -> Result<()> {
     let hello = {
         let mut home = state.home.lock().await;
         let us = home.server_id();
         take_frame(&mut home, dest, hello_payload(&us, &dest))?
     };
-    write_frame(&mut tls, &hello)
+    write_frame(tls, &hello)
         .await
-        .map_err(|_| ServerError::Denied)?;
-    let peer_hello = read_frame(&mut tls)
+        .map_err(|_| ServerError::S2sUnconfirmed)?;
+    let peer_hello = read_frame(tls)
         .await
-        .map_err(|_| ServerError::Denied)?;
-    {
-        let mut home = state.home.lock().await;
-        accept_frame(&mut home, dest, &peer_hello)?;
-        if let Some(p) = home.peers.get_mut(&dest) {
-            p.hello_done = true;
-        }
-    }
+        .map_err(|_| ServerError::S2sUnconfirmed)?;
+    let mut home = state.home.lock().await;
+    accept_hello(&mut home, dest, &peer_hello)
+}
 
+/// Dial a pinned peer and forward due outbound rows.
+pub async fn dial_and_pump(state: &AppState, dest: ServerId) -> Result<PumpStats> {
     let mut stats = PumpStats::default();
-    // Match in-process `pump`: drop rows older than 14 days instead of
-    // leaving them queued forever (`next_due` only skips them).
+    let mut tls = match dial(state, dest).await {
+        Ok(tls) => tls,
+        Err(ServerError::S2sUnconfirmed) => {
+            defer_dial(state, dest, false).await;
+            return Err(ServerError::S2sUnconfirmed);
+        }
+        Err(e) => return Err(e),
+    };
+    if let Err(e) = exchange_hello(state, dest, &mut tls).await {
+        defer_dial(state, dest, true).await;
+        return Err(e);
+    }
     {
         let mut home = state.home.lock().await;
         stats.expired = purge_expired(&mut home, dest);
     }
-    if stats.expired > 0 {
-        state.persist().await;
-    }
+    state.persist().await;
     loop {
         let row = {
             let mut home = state.home.lock().await;
@@ -161,31 +198,29 @@ pub async fn dial_and_pump(state: &AppState, dest: ServerId) -> Result<PumpStats
         let Some(row) = row else {
             break;
         };
-        match forward_row(state, dest, &mut tls, &row).await {
+        let result = forward_row(state, dest, &mut tls, &row).await;
+        let mut home = state.home.lock().await;
+        match result {
             Ok(()) => {
-                let mut home = state.home.lock().await;
                 remove_matching_outbound(&mut home, &row);
                 stats.delivered += 1;
             }
             Err(ServerError::Denied) | Err(ServerError::PeerRefused) => {
-                let mut home = state.home.lock().await;
                 remove_matching_outbound(&mut home, &row);
                 stats.failed += 1;
             }
-            Err(ServerError::CounterGap) => {
-                let mut home = state.home.lock().await;
+            Err(_) => {
+                // Either direction may have advanced a counter without the
+                // other side seeing it. Retry the same ciphertext on a new link.
                 reset_link(&mut home, dest);
                 backoff_row(&mut home, &row);
                 stats.failed += 1;
-                break;
-            }
-            Err(_) => {
-                let mut home = state.home.lock().await;
-                backoff_row(&mut home, &row);
-                stats.failed += 1;
+                drop(home);
+                state.persist().await;
                 break;
             }
         }
+        drop(home);
         state.persist().await;
     }
     Ok(stats)
@@ -266,6 +301,28 @@ fn purge_expired(home: &mut HomeServer, dest: ServerId) -> usize {
     expired
 }
 
+async fn defer_dial(state: &AppState, dest: ServerId, reset: bool) {
+    let mut home = state.home.lock().await;
+    if reset {
+        reset_link(&mut home, dest);
+    }
+    purge_expired(&mut home, dest);
+    let now = home.now;
+    for row in &mut home.outbound {
+        if row.dest == dest && row.next_attempt <= now {
+            backoff(row, now);
+        }
+    }
+    home.mark_outbound_dirty();
+    drop(home);
+    state.persist().await;
+}
+
+fn backoff(row: &mut crate::federation::OutboundRow, now: u64) {
+    row.backoff_secs = (row.backoff_secs.saturating_mul(2)).min(BACKOFF_CAP_SECS);
+    row.next_attempt = now.saturating_add(row.backoff_secs);
+}
+
 fn backoff_row(home: &mut HomeServer, row: &crate::federation::OutboundRow) {
     let now = home.now;
     if let Some(r) = home
@@ -273,8 +330,7 @@ fn backoff_row(home: &mut HomeServer, row: &crate::federation::OutboundRow) {
         .iter_mut()
         .find(|r| r.dest == row.dest && r.outer.hpke_ciphertext == row.outer.hpke_ciphertext)
     {
-        r.backoff_secs = (r.backoff_secs.saturating_mul(2)).min(BACKOFF_CAP_SECS);
-        r.next_attempt = now.saturating_add(r.backoff_secs);
+        backoff(r, now);
         home.mark_outbound_dirty();
     }
 }
@@ -291,23 +347,21 @@ async fn forward_row<S: AsyncRead + AsyncWrite + Unpin>(
     };
     write_frame(stream, &frame)
         .await
-        .map_err(|_| ServerError::Denied)?;
-    let reply = read_frame(stream).await.map_err(|_| ServerError::Denied)?;
-    let payload = {
-        let mut home = state.home.lock().await;
-        accept_frame(&mut home, dest, &reply)?
-    };
-    match parse_payload(&payload)? {
+        .map_err(|_| ServerError::S2sUnconfirmed)?;
+    let reply = read_frame(stream)
+        .await
+        .map_err(|_| ServerError::S2sUnconfirmed)?;
+    let result = match parse_payload(&reply.payload)? {
         S2sPayload::Fail => Err(ServerError::Denied),
-        S2sPayload::Ok { .. } => Ok(()),
-        _ => {
-            if payload == nemo_wire::fail_payload() {
-                Err(ServerError::Denied)
-            } else {
-                Ok(())
-            }
-        }
+        S2sPayload::Ok { seq } if seq > 0 => Ok(()),
+        _ => return Err(ServerError::S2sUnconfirmed),
+    };
+    let mut home = state.home.lock().await;
+    if accept_frame(&mut home, dest, &reply)? != reply.payload {
+        // Duplicate frames yield a synthetic OK(0), not a delivery receipt.
+        return Err(ServerError::CounterGap);
     }
+    result
 }
 
 async fn write_frame<W: AsyncWrite + Unpin>(w: &mut W, frame: &S2sFrame) -> std::io::Result<()> {

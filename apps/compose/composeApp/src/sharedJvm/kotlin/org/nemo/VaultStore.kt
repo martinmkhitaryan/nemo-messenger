@@ -6,16 +6,19 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import uniffi.nemo.CallView
 import uniffi.nemo.DisplayRow
 import uniffi.nemo.GroupView
 import uniffi.nemo.NemoClient
@@ -23,6 +26,16 @@ import java.io.File
 import java.util.IdentityHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.cancellation.CancellationException
+
+/**
+ * Both peers number a conversation independently, so crossing sends can share
+ * a sequence. Direction is part of a row's identity.
+ */
+internal fun sameStoredRow(a: DisplayRow, b: DisplayRow): Boolean =
+    a.convId == b.convId && a.convSeq == b.convSeq && a.kind == b.kind && a.outgoing == b.outgoing
+
+/** Text rows expire by their own sequence (`target` is 0); other rows name a target. */
+internal fun expiredSeq(row: DisplayRow): ULong = if (row.target != 0UL) row.target else row.convSeq
 
 /**
  * Pure merge of fetched rows into a snapshot, mirroring [applyIncoming]
@@ -89,8 +102,9 @@ internal fun mergeDisplayRows(current: List<DisplayRow>, incoming: List<DisplayR
                 continue
             }
             "expired" -> {
+                val seq = expiredSeq(row)
                 val idx = merged.indexOfFirst {
-                    it.convId == row.convId && it.convSeq == row.target && it.kind != "reaction"
+                    it.convId == row.convId && it.convSeq == seq && it.kind != "reaction" && it.outgoing == row.outgoing
                 }
                 if (idx >= 0) {
                     val old = merged[idx]
@@ -112,7 +126,7 @@ internal fun mergeDisplayRows(current: List<DisplayRow>, incoming: List<DisplayR
                 continue
             }
         }
-        if (merged.none { it.convId == row.convId && it.convSeq == row.convSeq && it.kind == row.kind }) {
+        if (merged.none { sameStoredRow(it, row) }) {
             merged.add(row)
         }
     }
@@ -136,9 +150,24 @@ internal fun mergeDisplayRows(current: List<DisplayRow>, incoming: List<DisplayR
  * externally triggered [refresh] (service, worker) so consumption happens
  * exactly once and every collector sees the same rows.
  */
-internal class NemoVaultStore(val vaultDir: File, @Volatile var client: NemoClient) {
+internal class NemoVaultStore(val vaultDir: File, client: NemoClient) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val fetchMutex = Mutex()
+    private val callMutex = Mutex()
+    private val currentCall = MutableStateFlow<CallView?>(null)
+    val call = currentCall.asStateFlow()
+    private var expiry: Job? = null
+
+    @Volatile
+    var client: NemoClient = client
+        set(value) {
+            if (field === value) return
+            // Calls belong to the unlocked engine, not the persisted vault.
+            field = value
+            expiry?.cancel()
+            currentCall.value = null
+        }
+
     private val started = AtomicBoolean(false)
     private var jobs: List<Job> = emptyList()
 
@@ -154,6 +183,46 @@ internal class NemoVaultStore(val vaultDir: File, @Volatile var client: NemoClie
 
     /** Raw deltas from the last fetch, for notification layers to filter. */
     val freshRows = MutableSharedFlow<List<DisplayRow>>(extraBufferCapacity = 64)
+
+    // Historical invites are not actionable. Refresh from the engine even on
+    // empty polls, since expiry can change state without emitting a row.
+    suspend fun syncCall(c: NemoClient): Unit = withContext(Dispatchers.IO) {
+        callMutex.withLock {
+            val next = c.callView()
+            val previous = currentCall.value
+            if (client !== c || previous == next) return@withLock
+            currentCall.value = next
+            expiry?.cancel()
+            if (next != null && next.expiresAt != 0UL) {
+                expiry = scope.launch {
+                    delay(next.remainingMillis())
+                    if (client !== c || currentCall.value != next) return@launch
+                    // Fetch a last-moment answer before the engine times out
+                    // an outgoing invite. Incoming expiry needs no network.
+                    if (next.phase == "calling") refresh() else syncCall(c)
+                }
+            }
+            onCallChanged(c, previous, next)
+        }
+    }
+
+    /** Notification buttons and the open app use the same client and state stream. */
+    suspend fun changeCall(c: NemoClient, action: () -> DisplayRow) {
+        // Finishing a notification activity must not interrupt a half-completed answer.
+        scope.async {
+            if (client !== c) return@async
+            val row = try {
+                action()
+            } finally {
+                syncCall(c)
+            }
+            if (client === c) {
+                val rows = listOf(row)
+                messagesFlow.update { mergeDisplayRows(it, rows) }
+                freshRows.emit(rows)
+            }
+        }.await()
+    }
 
     fun seed(inbox: List<DisplayRow>, contacts: Map<String, String>, groups: Map<String, String>) {
         messagesFlow.value = mergeDisplayRows(messagesFlow.value, inbox)
@@ -176,6 +245,9 @@ internal class NemoVaultStore(val vaultDir: File, @Volatile var client: NemoClie
             // still re-run the delivered-marks pass in applyIncoming. Empty
             // emissions write no state, so they never recompose.
             runCatching { freshRows.emit(newRows) }
+            if (call.value != null || newRows.any { it.kind.startsWith("call_") }) {
+                syncCall(c)
+            }
             val contactRows = withContext(Dispatchers.IO) {
                 runCatching { c.listContacts() }.getOrDefault(emptyList())
             }

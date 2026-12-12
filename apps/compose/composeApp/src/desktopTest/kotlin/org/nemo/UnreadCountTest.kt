@@ -11,18 +11,20 @@ class UnreadCountTest {
     fun textAndFilesCount() {
         val rows = listOf(
             row(convSeq = 1UL, kind = ""),
-            row(convSeq = 2UL, kind = "", fileName = "note.txt"),
+            row(convSeq = 2UL, kind = "file", fileName = "note.txt"),
         )
         assertEquals(2, unreadCount(CONV, rows, emptyMap()))
+        assertEquals(1, unreadCount(CONV, rows, mapOf(CONV to 1UL)))
+        assertEquals(0, unreadCount(CONV, rows, mapOf(CONV to 2UL)))
     }
 
     @Test
-    fun missedCallsCount() {
+    fun incomingInviteCountsButRingingAcknowledgementDoesNot() {
         val rows = listOf(
             row(convSeq = 1UL, kind = "call_invite"),
             row(convSeq = 2UL, kind = "call_ringing"),
         )
-        assertEquals(2, unreadCount(CONV, rows, emptyMap()))
+        assertEquals(1, unreadCount(CONV, rows, emptyMap()))
     }
 
     @Test
@@ -102,7 +104,7 @@ class UnreadCountTest {
             row(convSeq = 4UL, kind = ""),
         )
         assertEquals(1UL, firstUnreadSeq(rows, CONV, 0UL))
-        assertEquals(3UL, firstUnreadSeq(rows, CONV, 1UL))
+        assertEquals(4UL, firstUnreadSeq(rows, CONV, 1UL))
         assertEquals(4UL, firstUnreadSeq(rows, CONV, 3UL))
         assertEquals(null, firstUnreadSeq(rows, CONV, 4UL))
     }

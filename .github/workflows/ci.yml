@@ -142,7 +142,9 @@ jobs:
           $env:LIBCLANG_PATH = $clangBin
           $env:Path = "$clangBin;$env:Path"
           # Force x86_64 MSVC target so SSE/AVX builtins in intrinsics headers resolve.
-          $env:BINDGEN_EXTRA_CLANG_ARGS = "--target=x86_64-pc-windows-msvc"
+          # VS 18's STL asserts Clang 22+ (STL1000). The runner's LLVM is older and
+          # bindgen only parses headers, so allow the mismatch for that parse.
+          $env:BINDGEN_EXTRA_CLANG_ARGS = "--target=x86_64-pc-windows-msvc -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH"
           Write-Host "bindgen clang: $clangBin"
           Write-Host "BINDGEN_EXTRA_CLANG_ARGS=$env:BINDGEN_EXTRA_CLANG_ARGS"
           $gitUsr = "C:\Program Files\Git\usr\bin"

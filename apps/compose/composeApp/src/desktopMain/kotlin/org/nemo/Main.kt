@@ -15,6 +15,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
+import uniffi.nemo.CallView
 import uniffi.nemo.NemoClient
 import java.awt.Toolkit
 import java.awt.datatransfer.StringSelection
@@ -155,12 +156,12 @@ internal actual fun messageSendFlyDurationMs(): Int = 420
 
 internal actual fun messageSendFlyMobileFeel(): Boolean = false
 
-actual fun startCallAudio(client: NemoClient) {
-    DesktopCallAudio.start(client)
-}
-
-actual fun stopCallAudio() {
-    DesktopCallAudio.stop()
+internal actual fun onCallChanged(client: NemoClient, previous: CallView?, next: CallView?) {
+    if (next != null && next.phase != "ringing") {
+        DesktopCallAudio.start(client)
+    } else if (previous != null && previous.phase != "ringing") {
+        DesktopCallAudio.stop()
+    }
 }
 
 @Composable

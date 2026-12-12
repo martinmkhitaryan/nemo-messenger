@@ -12,7 +12,7 @@ internal fun previewLine(row: DisplayRow): String = when {
     row.hidden && row.kind == "expired" -> "Message expired"
     // Legacy vaults / old peers may still carry soft-delete tombstones.
     row.hidden || row.kind == "deleted" -> "Message deleted"
-    row.kind == "call_invite" -> "Incoming call"
+    row.kind == "call_invite" -> if (row.outgoing) "Outgoing call" else "Incoming call"
     row.kind == "call_ringing" -> "Ringing"
     row.kind == "call_answer" -> "Call answered"
     row.kind == "call_reject" -> "Declined"
@@ -34,7 +34,7 @@ internal fun bubbleText(row: DisplayRow): String = when {
     // Legacy tombstones from old vaults/peers.
     row.hidden || row.kind == "deleted" -> "Deleted"
     row.kind == "disappear" -> "Disappearing messages: ${row.text}s"
-    row.kind == "call_invite" -> "Incoming call"
+    row.kind == "call_invite" -> if (row.outgoing) "Outgoing call" else "Incoming call"
     row.kind == "call_ringing" -> "Ringing"
     row.kind == "call_answer" -> "Answered"
     row.kind == "call_reject" -> "Declined"

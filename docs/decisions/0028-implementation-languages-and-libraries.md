@@ -51,12 +51,12 @@ deploy         MIT     container, Caddy, PostgreSQL, optional coturn
 
 - MLS handshake and application bytes: as produced by OpenMLS.
 - Contact cards / QR: compact CBOR (or a fixed versioned binary that fits a QR). JSON is not used for cards.
-- Application and envelope types in `nemo-wire`: protobuf (`prost`) with a leading protocol-version field (ADR-0011). Serialize, **then** pad to a bucket (ADR-0010).
+- Application and envelope types in `nemo-wire`: the canonical CBOR encoder in `nemo_wire::cbor`, with a leading protocol-version field (ADR-0011). No protobuf or `prost`. Serialize, **then** pad to a bucket (ADR-0010).
 
 ### Client shell, vault, calls, push, Tor
 
 - Compose must not persist ratchet or MLS keys. The vault is SQLCipher via `rusqlite` **inside `nemo-core`**. The UI may hold decrypted display rows in memory.
-- **Calls (v1 1:1):** signaling stays in the E2EE conversation in the Rust core (ADR-0024). ICE/DTLS-SRTP/TURN uses `webrtc` 0.20.x (webrtc-rs) with `iceTransportPolicy=relay` and no host or srflx candidates. Echo cancellation, AGC and NS use a WebRTC audio-processing module: on Android the official `org.webrtc` capture/APM path in the Kotlin shell; on desktop `webrtc-audio-processing` + `cpal` + Opus, or libwebrtc if APM quality is not enough. **This amends ADR-0026:** the media engine may live in the shell; signaling and DTLS fingerprint binding stay in the core. Group calls and SFrame remain deferred (ADR-0024).
+- **Calls (v1 1:1):** signaling stays in the E2EE conversation in the Rust core (ADR-0024). ICE/DTLS-SRTP/TURN uses `webrtc` 0.21.x (webrtc-rs) with `iceTransportPolicy=relay` and no host or srflx candidates. Echo cancellation, AGC and NS use a WebRTC audio-processing module: on Android platform capture and effects in the Kotlin shell (`AudioRecord` / `AudioTrack`, with the `org.webrtc` build for support checks); on desktop `webrtc-audio-processing` + `cpal` + Opus, or libwebrtc if APM quality is not enough. **This amends ADR-0026:** the media engine may live in the shell; signaling and DTLS fingerprint binding stay in the core. Group calls and SFrame remain deferred (ADR-0024).
 - **Push:** no platform push and no FCM by design; the wake is an opaque token (ADR-0020). Android uses a foreground service plus poll; desktop uses a long-lived WebSocket or poll while the application runs. The protocol MUST NOT require Google.
 - **Tor:** optional, via a SOCKS5 hop to Arti (default `127.0.0.1:9150`, `NEMO_TOR_SOCKS` to override) behind High/Maximum client→home HTTP. Not a system `tor` binary. Loopback homes stay direct.
 
@@ -128,3 +128,4 @@ Rejected: UniFFI is the Kotlin/Swift path; flutter_rust_bridge assumes Flutter.
 - 2026-09-21 — Amendment: High/Maximum client→home uses SOCKS5 to Arti, not a system `tor` binary.
 - 2026-09-29 — Amendment: FCM rejected; push entries above updated to no-platform-push.
 - 2026-10-03 — Amendment: Cargo workspace exists (`nemo-wire`, `nemo-core`, `nemo-server`, `nemo-ffi`) because phases 1–8 are complete. The `no workspace until protocols exist` planning clause is spent.
+- 2026-12-12 — Amendment: wire types use CBOR (not protobuf), and the shipped `webrtc-rs` is 0.21.x with Opus in the core. Android captures and plays audio in the shell with `AudioRecord` / `AudioTrack` and platform effects, using the `org.webrtc` build only for device support checks; desktop uses `webrtc-audio-processing`.

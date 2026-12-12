@@ -129,6 +129,16 @@ struct PendingEntry {
     host: HostAccept,
 }
 
+/// Only current, actionable calls are exposed to the UI, never historical rows.
+#[derive(uniffi::Record, Clone, Debug, PartialEq, Eq)]
+pub struct CallView {
+    pub call_id: String,
+    pub peer_id: String,
+    pub phase: String,
+    pub expires_at: u64,
+}
+
+#[derive(Clone)]
 struct PendingInvite {
     peer: String,
     signal: LocalSignal,
@@ -168,6 +178,7 @@ struct Inner {
     live_call: Option<Arc<Call>>,
     call_peer: Option<String>,
     call_connected: bool,
+    dial_deadline: u64,
     group_discovery_at: HashMap<[u8; KEY_LEN], u64>,
     /// Peers we already sent a capability intro to (avoid minting a token every send).
     intro_sent: std::collections::HashSet<[u8; KEY_LEN]>,
@@ -392,11 +403,42 @@ fn emit_call(
     }
 }
 
-fn hangup_live(
+fn end_active_call(inner: &mut Inner, now: u64) -> Result<DisplayRow, FfiError> {
+    let call = inner
+        .live_call
+        .take()
+        .ok_or_else(|| FfiError::Core("no live call".into()))?;
+    let _ = block_on(call.close());
+    let peer_hex = inner
+        .call_peer
+        .take()
+        .ok_or_else(|| FfiError::Core("no live call".into()))?;
+    let call_id = call.call_id();
+    let (body, kind) = if std::mem::take(&mut inner.call_connected) {
+        (AppBody::CallEnd { call_id }, "call_end")
+    } else {
+        (AppBody::CallCancel { call_id }, "call_cancel")
+    };
+    send_call_body(inner, peer_hex, body, kind, now)
+}
+
+fn finish_matching_call(
+    peer: &str,
+    call_id: &[u8],
+    pending: &mut HashMap<String, PendingInvite>,
     live_call: &mut Option<Arc<Call>>,
     call_peer: &mut Option<String>,
     call_connected: &mut bool,
 ) {
+    let id = ids::to_hex(call_id);
+    if pending.get(&id).is_some_and(|invite| invite.peer == peer) {
+        pending.remove(&id);
+    }
+    if call_peer.as_deref() != Some(peer)
+        || !live_call.as_ref().is_some_and(|call| call.call_id() == call_id)
+    {
+        return;
+    }
     if let Some(call) = live_call.take() {
         let _ = block_on(call.close());
     }
@@ -726,6 +768,7 @@ fn empty_inner(
         live_call: None,
         call_peer: None,
         call_connected: false,
+        dial_deadline: 0,
         group_discovery_at: HashMap::new(),
         intro_sent: std::collections::HashSet::new(),
         gossip_sent: HashMap::new(),
@@ -1505,6 +1548,9 @@ impl NemoClient {
         };
         let mut inner = self.inner.lock().map_err(|_| lock_err())?;
         inner.registered()?.set_privacy(parsed)?;
+        if parsed == PrivacyMode::Maximum {
+            inner.pending_invites.clear();
+        }
         persist(&inner)?;
         Ok(())
     }
@@ -1728,7 +1774,7 @@ impl NemoClient {
 
     pub fn fetch_now(&self) -> Result<Vec<DisplayRow>, FfiError> {
         let mut inner = self.inner.lock().map_err(|_| lock_err())?;
-        let new_rows = {
+        let (new_rows, ack_needed) = {
             let Inner {
                 state,
                 groups,
@@ -1759,6 +1805,7 @@ impl NemoClient {
             let last_acked = session.cursor;
             let _ = block_on(session.pump_cover());
             let rows = block_on(session.fetch_mailbox())?;
+            let mut ack_needed = false;
             let mut new_rows = if rows.is_empty() {
                 Vec::new()
             } else {
@@ -2064,7 +2111,7 @@ impl NemoClient {
                             }) => {
                                 let hex = ids::to_hex(&call_id);
                                 let peer_hex = ids::to_hex(&peer);
-                                if expires_at > now_unix() {
+                                if expires_at > now_unix() && session.calls_allowed() {
                                     pending_invites.insert(
                                         hex.clone(),
                                         PendingInvite {
@@ -2110,7 +2157,9 @@ impl NemoClient {
                                         ice,
                                     },
                             }) => {
-                                if let Some(call) = live_call.as_ref() {
+                                if let Some(call) = live_call.as_ref().filter(|call| {
+                                    call.call_id() == call_id && *call_peer == Some(ids::to_hex(&peer))
+                                }) {
                                     let sig = LocalSignal {
                                         call_id,
                                         sdp,
@@ -2161,7 +2210,10 @@ impl NemoClient {
                                 header,
                                 body: AppBody::CallEnd { call_id },
                             }) => {
-                                hangup_live(live_call, call_peer, call_connected);
+                                finish_matching_call(
+                                    &ids::to_hex(&peer), &call_id, pending_invites,
+                                    live_call, call_peer, call_connected,
+                                );
                                 new_rows.push(push_control(
                                     inbox,
                                     next_seq,
@@ -2177,8 +2229,10 @@ impl NemoClient {
                                 header,
                                 body: AppBody::CallReject { call_id },
                             }) => {
-                                hangup_live(live_call, call_peer, call_connected);
-                                pending_invites.remove(&ids::to_hex(&call_id));
+                                finish_matching_call(
+                                    &ids::to_hex(&peer), &call_id, pending_invites,
+                                    live_call, call_peer, call_connected,
+                                );
                                 new_rows.push(push_control(
                                     inbox,
                                     next_seq,
@@ -2194,8 +2248,10 @@ impl NemoClient {
                                 header,
                                 body: AppBody::CallCancel { call_id },
                             }) => {
-                                hangup_live(live_call, call_peer, call_connected);
-                                pending_invites.remove(&ids::to_hex(&call_id));
+                                finish_matching_call(
+                                    &ids::to_hex(&peer), &call_id, pending_invites,
+                                    live_call, call_peer, call_connected,
+                                );
                                 new_rows.push(push_control(
                                     inbox,
                                     next_seq,
@@ -2237,9 +2293,7 @@ impl NemoClient {
                     }
                 }
 
-                if ack_upto > last_acked {
-                    block_on(session.ack())?;
-                }
+                ack_needed = ack_upto > last_acked;
                 let now = now_unix();
                 for (peer, upto) in acks {
                     if !session.contacts.contains_key(&peer) {
@@ -2272,9 +2326,17 @@ impl NemoClient {
                 next_seq,
                 group_discovery_at,
             )?);
-            new_rows
+            (new_rows, ack_needed)
         };
         persist(&inner)?;
+        // The server deletes acknowledged rows, so the durable copy must exist
+        // first. The saved cursor already skips these rows if the ack is lost,
+        // and the next successful ack covers them.
+        if ack_needed {
+            if let Some(ClientState::Registered(session)) = inner.state.as_ref() {
+                let _ = block_on(session.ack());
+            }
+        }
         Ok(new_rows)
     }
 
@@ -2942,6 +3004,13 @@ impl NemoClient {
         inner
             .pending_invites
             .retain(|_, invite| invite.expires_at > now);
+        // A missed invite has no remote reject/cancel. Release the local call
+        // and microphone even if the peer is offline or signaling fails.
+        if inner.live_call.is_some() && !inner.call_connected && inner.dial_deadline <= now {
+            if let Ok(cancel) = end_active_call(&mut inner, now) {
+                expired.push(cancel);
+            }
+        }
         let extra = {
             let Inner {
                 state,
@@ -2996,6 +3065,11 @@ impl NemoClient {
         let local = call.local().clone();
         let now = now_unix();
         let mut inner = self.inner.lock().map_err(|_| lock_err())?;
+        if inner.live_call.is_some() || !inner.registered()?.calls_allowed() {
+            let _ = block_on(call.close());
+            return Err(CoreError::CallsUnavailable.into());
+        }
+        let expires_at = now + 60;
         let seq = bump_seq(&mut inner.next_seq, &peer_id_hex);
         let ptext = encode(&AppMessage {
             header: AppHeader {
@@ -3008,7 +3082,7 @@ impl NemoClient {
                 sdp: local.sdp.clone(),
                 dtls_fp: local.dtls_fp.clone(),
                 ice: local.ice.clone(),
-                expires_at: now + 60,
+                expires_at,
             },
         })?;
         let peer = parse_identity_id(&peer_id_hex)?;
@@ -3020,6 +3094,7 @@ impl NemoClient {
         inner.live_call = Some(Arc::clone(&call));
         inner.call_peer = Some(peer_id_hex.clone());
         inner.call_connected = false;
+        inner.dial_deadline = expires_at;
         pump_call(Arc::clone(&call));
         pump_trickle(Arc::clone(&self.inner), call, peer_id_hex.clone());
         let Inner {
@@ -3041,16 +3116,16 @@ impl NemoClient {
     pub fn answer_call(&self, call_id_hex: String) -> Result<DisplayRow, FfiError> {
         let (pending, turn, cbr) = {
             let mut inner = self.inner.lock().map_err(|_| lock_err())?;
+            if inner.live_call.is_some() || !inner.registered()?.calls_allowed() {
+                return Err(CoreError::CallsUnavailable.into());
+            }
             let pending = inner
                 .pending_invites
-                .remove(&call_id_hex)
+                .get(&call_id_hex)
+                .filter(|invite| invite.expires_at > now_unix())
+                .cloned()
                 .ok_or_else(|| FfiError::Core("unknown call".into()))?;
             let turn = turn_config(&inner)?;
-            if let Some(ClientState::Registered(session)) = inner.state.as_ref() {
-                if !session.calls_allowed() {
-                    return Err(CoreError::CallsUnavailable.into());
-                }
-            }
             let cbr = call_cbr(&inner);
             (pending, turn, cbr)
         };
@@ -3058,6 +3133,16 @@ impl NemoClient {
         let local = call.local().clone();
         let now = now_unix();
         let mut inner = self.inner.lock().map_err(|_| lock_err())?;
+        // TURN setup runs unlocked. Cancellation, expiry or another answer
+        // can win during that interval. Never resurrect a withdrawn invite.
+        if inner.live_call.is_some()
+            || !inner.pending_invites.get(&call_id_hex).is_some_and(|invite| {
+                invite.peer == pending.peer && invite.expires_at > now
+            })
+        {
+            let _ = block_on(call.close());
+            return Err(FfiError::Core("call no longer ringing".into()));
+        }
         let seq = bump_seq(&mut inner.next_seq, &pending.peer);
         let ptext = encode(&AppMessage {
             header: AppHeader {
@@ -3077,6 +3162,7 @@ impl NemoClient {
             let session = inner.registered()?;
             block_on(session.send_to_now(&peer, invite_ttl_bucket(), &ptext, now))?;
         }
+        inner.pending_invites.remove(&call_id_hex);
         let call = Arc::new(call);
         inner.live_call = Some(Arc::clone(&call));
         inner.call_peer = Some(pending.peer.clone());
@@ -3104,6 +3190,7 @@ impl NemoClient {
         let pending = inner
             .pending_invites
             .remove(&call_id_hex)
+            .filter(|invite| invite.expires_at > now_unix())
             .ok_or_else(|| FfiError::Core("unknown call".into()))?;
         send_call_body(
             &mut inner,
@@ -3117,58 +3204,50 @@ impl NemoClient {
     }
 
     pub fn end_call(&self) -> Result<DisplayRow, FfiError> {
+        let view = self
+            .call_view()?
+            .ok_or_else(|| FfiError::Core("no live call".into()))?;
+        self.end_call_by_id(view.call_id)
+    }
+
+    pub fn end_call_by_id(&self, call_id_hex: String) -> Result<DisplayRow, FfiError> {
         let mut inner = self.inner.lock().map_err(|_| lock_err())?;
-        let now = now_unix();
-        if let Some(call) = inner.live_call.take() {
-            let _ = block_on(call.close());
-            let peer_hex = inner.call_peer.take().unwrap_or_default();
-            let connected = inner.call_connected;
-            inner.call_connected = false;
-            if peer_hex.is_empty() {
-                return Err(FfiError::Core("no live call".into()));
-            }
-            let call_id = call.call_id();
-            let (body, kind) = if connected {
-                (AppBody::CallEnd { call_id }, "call_end")
-            } else {
-                (AppBody::CallCancel { call_id }, "call_cancel")
-            };
-            return send_call_body(&mut inner, peer_hex, body, kind, now);
+        if !inner
+            .live_call
+            .as_ref()
+            .is_some_and(|call| ids::to_hex(&call.call_id()) == call_id_hex)
+        {
+            return Err(FfiError::Core("no matching live call".into()));
         }
-        let hex = inner
-            .pending_invites
-            .keys()
-            .next()
-            .cloned()
-            .ok_or_else(|| FfiError::Core("no live call".into()))?;
-        let pending = inner
-            .pending_invites
-            .remove(&hex)
-            .ok_or_else(|| FfiError::Core("no live call".into()))?;
-        send_call_body(
-            &mut inner,
-            pending.peer,
-            AppBody::CallReject {
-                call_id: pending.signal.call_id,
-            },
-            "call_reject",
-            now,
-        )
+        end_active_call(&mut inner, now_unix())
     }
 
     pub fn call_state(&self) -> Result<String, FfiError> {
+        Ok(self.call_view()?.map_or_else(|| "idle".into(), |v| v.phase))
+    }
+
+    pub fn call_view(&self) -> Result<Option<CallView>, FfiError> {
         let inner = self.inner.lock().map_err(|_| lock_err())?;
-        if inner.live_call.is_some() {
-            if inner.call_connected {
-                Ok("live".into())
-            } else {
-                Ok("calling".into())
-            }
-        } else if !inner.pending_invites.is_empty() {
-            Ok("ringing".into())
-        } else {
-            Ok("idle".into())
+        if let (Some(call), Some(peer)) = (&inner.live_call, &inner.call_peer) {
+            return Ok(Some(CallView {
+                call_id: ids::to_hex(&call.call_id()),
+                peer_id: peer.clone(),
+                phase: if inner.call_connected { "live" } else { "calling" }.into(),
+                expires_at: if inner.call_connected { 0 } else { inner.dial_deadline },
+            }));
         }
+        let now = now_unix();
+        Ok(inner
+            .pending_invites
+            .iter()
+            .filter(|(_, invite)| invite.expires_at > now)
+            .min_by_key(|(id, invite)| (invite.expires_at, *id))
+            .map(|(id, invite)| CallView {
+                call_id: id.clone(),
+                peer_id: invite.peer.clone(),
+                phase: "ringing".into(),
+                expires_at: invite.expires_at,
+            }))
     }
 
     pub fn received_rtp(&self) -> Result<u64, FfiError> {
@@ -3395,7 +3474,9 @@ fn push_text(
         emoji: String::new(),
         target: 0,
         hidden: false,
-        displayed_at: sent_at,
+        // Disappearing timers start when this device receives the row
+        // (protocol/07 §4), not at the sender's claimed time.
+        displayed_at: if outgoing { sent_at } else { now_unix() },
         outgoing,
         sender_id: String::new(),
         sender_name: String::new(),
@@ -3434,7 +3515,9 @@ fn push_file(
         emoji: String::new(),
         target: 0,
         hidden: false,
-        displayed_at: sent_at,
+        // Disappearing timers start when this device receives the row
+        // (protocol/07 §4), not at the sender's claimed time.
+        displayed_at: if outgoing { sent_at } else { now_unix() },
         outgoing,
         sender_id: String::new(),
         sender_name: String::new(),
@@ -4456,6 +4539,55 @@ mod tests {
     }
 
     #[test]
+    fn call_controls_ignore_expired_and_unrelated_invites_without_turn() {
+        let client = NemoClient::create().unwrap();
+        let now = now_unix();
+        let id = ids::to_hex(&[2; 16]);
+        let mut inner = client.inner.lock().unwrap();
+        for (byte, expires_at) in [(1, now), (2, now + 30), (3, now + 60)] {
+            let call_id = [byte; 16];
+            inner.pending_invites.insert(
+                ids::to_hex(&call_id),
+                PendingInvite {
+                    peer: format!("peer-{byte}"),
+                    signal: LocalSignal {
+                        call_id,
+                        sdp: String::new(),
+                        dtls_fp: String::new(),
+                        ice: vec![],
+                    },
+                    expires_at,
+                },
+            );
+        }
+        drop(inner);
+        let view = client.call_view().unwrap().unwrap();
+        assert_eq!(view.call_id, id);
+        assert_eq!(view.peer_id, "peer-2");
+        assert_eq!(view.phase, "ringing");
+        assert!(client.end_call_by_id(id.clone()).is_err());
+        assert!(client.end_call().is_err());
+        assert!(client.reject_call(ids::to_hex(&[1; 16])).is_err());
+        let mut inner = client.inner.lock().unwrap();
+        let mut live = None;
+        let mut peer = None;
+        let mut connected = false;
+        for sender in ["other", "peer-2"] {
+            finish_matching_call(
+                sender,
+                &[2; 16],
+                &mut inner.pending_invites,
+                &mut live,
+                &mut peer,
+                &mut connected,
+            );
+            assert_eq!(inner.pending_invites.contains_key(&id), sender == "other");
+        }
+        drop(inner);
+        assert_eq!(client.call_view().unwrap().unwrap().peer_id, "peer-3");
+    }
+
+    #[test]
     fn one_to_one_call_signaling_through_mailbox() {
         let base = serve_home();
         let alice_dir = temp_dir("nemo-ffi-call-a");
@@ -4574,6 +4706,16 @@ mod tests {
                 let rows = bob.fetch_now().unwrap();
                 assert!(rows.iter().any(|r| r.kind == "call_cancel"));
                 assert_eq!(bob.call_state().unwrap(), "idle");
+
+                let invite = alice.start_call(bob.identity_id_hex().unwrap()).unwrap();
+                let view = alice.call_view().unwrap().unwrap();
+                assert_eq!(view.expires_at, invite.sent_at + 60);
+                assert!(alice.end_call_by_id("old-call".into()).is_err());
+                assert_eq!(alice.call_state().unwrap(), "calling");
+                alice.inner.lock().unwrap().dial_deadline = now_unix();
+                let expired = alice.expire_now().unwrap();
+                assert!(expired.iter().any(|r| r.kind == "call_cancel"));
+                assert_eq!(alice.call_state().unwrap(), "idle");
             }
         }
         drop(alice);
@@ -4691,6 +4833,34 @@ mod tests {
         });
         let rows = alice.fetch_now().unwrap();
         assert!(rows.iter().any(|r| r.text == "ping"));
+        drop(alice);
+        drop(bob);
+        let _ = fs::remove_dir_all(&alice_dir);
+        let _ = fs::remove_dir_all(&bob_dir);
+    }
+
+    #[test]
+    fn wakeup_after_drain_waits_for_new_mail() {
+        let base = serve_home();
+        let alice_dir = temp_dir("nemo-ffi-idle-a");
+        let bob_dir = temp_dir("nemo-ffi-idle-b");
+        let alice = client_at(&alice_dir);
+        let bob = client_at(&bob_dir);
+        alice.register(base.clone()).unwrap();
+        bob.register(base).unwrap();
+        let alice_id = alice.identity_id_hex().unwrap();
+        bob.add_contact(alice.mint_share_uri().unwrap(), "A".into())
+            .unwrap();
+        bob.send_text(alice_id.clone(), "first".into()).unwrap();
+        assert!(alice.fetch_now().unwrap().iter().any(|r| r.text == "first"));
+        std::thread::scope(|s| {
+            let h = s.spawn(|| alice.wait_wakeup());
+            std::thread::sleep(std::time::Duration::from_millis(700));
+            assert!(!h.is_finished(), "an already fetched row must not wake the client");
+            bob.send_text(alice_id, "second".into()).unwrap();
+            h.join().unwrap().unwrap();
+        });
+        assert!(alice.fetch_now().unwrap().iter().any(|r| r.text == "second"));
         drop(alice);
         drop(bob);
         let _ = fs::remove_dir_all(&alice_dir);

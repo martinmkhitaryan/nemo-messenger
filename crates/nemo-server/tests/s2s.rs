@@ -74,7 +74,9 @@ async fn mtls_forwards_envelope() {
     let mut home_b = state_b.home.lock().await;
     let now = home_b.now;
     let sid = home_b.server_id();
-    let rows = home_b.fetch(bob, &auth(&bob_sk, bob, now, sid), now).unwrap();
+    let rows = home_b
+        .fetch(bob, &auth(&bob_sk, bob, now, sid), now)
+        .unwrap();
     assert_eq!(rows.len(), 1);
 }
 
@@ -179,4 +181,109 @@ async fn expired_outbound_is_expired_over_wire() {
         .fetch(bob, &auth(&bob_sk, bob, now, sid), now)
         .unwrap()
         .is_empty());
+}
+
+/// Lets a real TLS peer finish its handshake and hello, then drops the first
+/// large application record, as a connection loss during forwarding would.
+async fn flaky_proxy(
+    listener: TcpListener,
+    target: u16,
+    cut: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) {
+    use std::sync::atomic::Ordering;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    loop {
+        let Ok((client, _)) = listener.accept().await else {
+            return;
+        };
+        let cut = cut.clone();
+        tokio::spawn(async move {
+            let Ok(server) = tokio::net::TcpStream::connect(("127.0.0.1", target)).await else {
+                return;
+            };
+            let (mut cr, mut cw) = client.into_split();
+            let (mut sr, mut sw) = server.into_split();
+            tokio::spawn(async move {
+                let _ = tokio::io::copy(&mut sr, &mut cw).await;
+            });
+            let mut head = [0u8; 5];
+            while cr.read_exact(&mut head).await.is_ok() {
+                let len = u16::from_be_bytes([head[3], head[4]]) as usize;
+                let mut body = vec![0u8; len];
+                if cr.read_exact(&mut body).await.is_err() {
+                    return;
+                }
+                // Handshake and hello records are small; the queued envelope is not.
+                if head[0] == 0x17 && len > 8_000 && cut.load(Ordering::SeqCst) {
+                    let _ = sw.shutdown().await;
+                    return;
+                }
+                if sw.write_all(&head).await.is_err() || sw.write_all(&body).await.is_err() {
+                    return;
+                }
+            }
+        });
+    }
+}
+
+#[tokio::test]
+async fn interrupted_transfer_is_retried_and_delivered_once() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    nemo_server::tls_install();
+    let listen_a = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listen_b = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port_a = listen_a.local_addr().unwrap().port();
+    let port_b = listen_b.local_addr().unwrap().port();
+    let proxy_port = proxy.local_addr().unwrap().port();
+
+    let mut a = HomeServer::advertise("localhost".to_string(), port_a);
+    // A dials B through the proxy. B's identity and pinned keys stay unchanged.
+    let mut b = HomeServer::advertise("localhost".to_string(), proxy_port);
+    pin_each_other(&mut a, &mut b).unwrap();
+    let dest = b.server_id();
+    let (bob_sk, bob) = register(&mut b);
+    let cap = b.mint_contact_capability(bob).unwrap();
+    a.enqueue(wrap(&b.hpke_public(), cap, vec![4; 4096]))
+        .unwrap();
+
+    let state_a = AppState::from_parts(a, GroupHost::new());
+    let state_b = AppState::from_parts(b, GroupHost::new());
+    tokio::spawn(s2s::accept_loop(listen_a, state_a.clone()));
+    tokio::spawn(s2s::accept_loop(listen_b, state_b.clone()));
+    let cut = Arc::new(AtomicBool::new(true));
+    tokio::spawn(flaky_proxy(proxy, port_b, cut.clone()));
+
+    let stats = s2s::dial_and_pump(&state_a, dest).await.unwrap();
+    assert_eq!((stats.delivered, stats.failed), (0, 1));
+    assert_eq!(
+        state_a.home.lock().await.outbound_len(),
+        1,
+        "unconfirmed row must stay queued"
+    );
+    {
+        let mut home_b = state_b.home.lock().await;
+        let (now, sid) = (home_b.now, home_b.server_id());
+        assert!(home_b
+            .fetch(bob, &auth(&bob_sk, bob, now, sid), now)
+            .unwrap()
+            .is_empty());
+    }
+
+    cut.store(false, Ordering::SeqCst);
+    state_a.home.lock().await.now += 24 * 60 * 60;
+    let stats = s2s::dial_and_pump(&state_a, dest).await.unwrap();
+    assert_eq!((stats.delivered, stats.failed), (1, 0));
+    assert_eq!(state_a.home.lock().await.outbound_len(), 0);
+    let mut home_b = state_b.home.lock().await;
+    let (now, sid) = (home_b.now, home_b.server_id());
+    assert_eq!(
+        home_b
+            .fetch(bob, &auth(&bob_sk, bob, now, sid), now)
+            .unwrap()
+            .len(),
+        1
+    );
 }

@@ -33,6 +33,30 @@ class VaultStoreTest {
     }
 
     @Test
+    fun crossingSendsWithTheSameSequenceBothSurvive() {
+        val mine = row(convSeq = 2UL, text = "mine", outgoing = true)
+        val theirs = row(convSeq = 2UL, text = "theirs")
+        val merged = mergeDisplayRows(listOf(mine), listOf(theirs))
+        assertEquals(listOf("mine", "theirs"), merged.map { it.text })
+        assertEquals(2, mergeDisplayRows(merged, listOf(mine, theirs)).size)
+        assertTrue(messageListKey(mine) != messageListKey(theirs))
+        assertTrue(outgoingMapKey(mine) != outgoingMapKey(theirs))
+    }
+
+    @Test
+    fun expiryReplacesTheOriginalTextRow() {
+        // Rust marks a text row expired with the original sequence and target 0.
+        val merged = mergeDisplayRows(
+            listOf(row(convSeq = 7UL, text = "secret")),
+            listOf(row(convSeq = 7UL, kind = "expired", text = "")),
+        )
+        assertEquals(1, merged.size)
+        assertEquals("expired", merged.single().kind)
+        assertEquals("", merged.single().text)
+        assertTrue(merged.single().hidden)
+    }
+
+    @Test
     fun mergeKeepsConversationsIndependent() {
         val merged = mergeDisplayRows(
             listOf(row(convId = "aa", convSeq = 1UL)),
@@ -42,7 +66,7 @@ class VaultStoreTest {
     }
 
     @Test
-    fun visibleChatSuppressesTrayExceptCalls() {
+    fun visibleChatAndCallHistoryNeverTriggerMessageTray() {
         val open = "ab".repeat(32)
         val other = "cd".repeat(32)
         // List page: everything notifies.
@@ -51,9 +75,9 @@ class VaultStoreTest {
         assertTrue(shouldNotifyRow(other, "", open, true))
         // Same chat foreground: silent, user already sees it.
         assertFalse(shouldNotifyRow(open, "", open, true))
-        // Calls always ring, even in the open thread.
-        assertTrue(shouldNotifyRow(open, "call_invite", open, true))
-        assertTrue(shouldNotifyRow(open, "call_ringing", open, true))
+        // Only the live call state can ring; historical rows must not.
+        assertFalse(shouldNotifyRow(open, "call_invite", open, true))
+        assertFalse(shouldNotifyRow(open, "call_ringing", open, false))
     }
 
     @Test
@@ -84,6 +108,7 @@ class VaultStoreTest {
         target: ULong = 0UL,
         emoji: String = "",
         replyTo: ULong = 0UL,
+        outgoing: Boolean = false,
     ) = DisplayRow(
         convId = convId,
         convSeq = convSeq,
@@ -98,7 +123,7 @@ class VaultStoreTest {
         target = target,
         hidden = false,
         displayedAt = 1UL,
-        outgoing = false,
+        outgoing = outgoing,
 
         senderId = "",
         senderName = "",

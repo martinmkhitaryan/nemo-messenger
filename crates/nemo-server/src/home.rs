@@ -768,6 +768,16 @@ impl HomeServer {
         auth: &MailboxOwnerAuth,
         now_unix: u64,
     ) -> Result<Vec<StoredEnvelope>> {
+        Ok(self.fetch_rows(owner, auth, now_unix)?.cloned().collect())
+    }
+
+    /// Let HTTP stop at its byte budget without cloning the rest of the page.
+    pub(crate) fn fetch_rows(
+        &mut self,
+        owner: IdentityId,
+        auth: &MailboxOwnerAuth,
+        now_unix: u64,
+    ) -> Result<impl Iterator<Item = &StoredEnvelope>> {
         let scope = AuthScope::body(self.server_id(), "POST", "/v1/mailbox/fetch");
         self.check_owner(owner, auth, now_unix, &scope)?;
         if auth.limit == 0 || auth.limit > FETCH_LIMIT_MAX {
@@ -775,13 +785,13 @@ impl HomeServer {
         }
         self.gc_mailbox(owner);
         let box_ = self.mailboxes.get(&owner).ok_or(ServerError::OwnerAuth)?;
+        let cursor = auth.cursor;
+        let now = self.now;
         Ok(box_
             .rows
             .values()
-            .filter(|r| r.seq > auth.cursor && r.expires_at > self.now)
-            .take(auth.limit as usize)
-            .cloned()
-            .collect())
+            .filter(move |r| r.seq > cursor && r.expires_at > now)
+            .take(auth.limit as usize))
     }
 
     pub fn ack(&mut self, owner: IdentityId, auth: &MailboxOwnerAuth, now_unix: u64) -> Result<()> {

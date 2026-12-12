@@ -251,14 +251,7 @@ async fn register_discovery_prekey_mailbox_and_group() {
     let cap = ids::copy_fixed(cbor::expect_bytes(cbor::map_get(&m, 0).unwrap()).unwrap()).unwrap();
 
     let outer = wrap(&hpke, cap);
-    let env_auth = header_auth(
-        &sk,
-        id,
-        server_id,
-        "POST",
-        "/v1/envelopes",
-        &outer.encode(),
-    );
+    let env_auth = header_auth(&sk, id, server_id, "POST", "/v1/envelopes", &outer.encode());
     let (status, _, body) = call(
         app.clone(),
         Request::builder()
@@ -367,6 +360,78 @@ async fn register_discovery_prekey_mailbox_and_group() {
 }
 
 #[tokio::test]
+async fn signed_mailbox_fetch_pages_large_attachments_without_skipping() {
+    use nemo_wire::envelope::{A3, A4_OUTER, INNER_TEXT_OUTER};
+    use nemo_wire::{verify_response, VerifyingKey, RESPONSE_NONCE_HEADER, RESPONSE_SIG_HEADER};
+
+    let state = AppState::new();
+    let app = router(state.clone());
+    let bundle = state.home.lock().await.bundle().clone();
+    let pk = VerifyingKey::from_bytes(&bundle.server_sign_public_key).unwrap();
+    let (sk, id, cap, _) =
+        register_and_contact(app.clone(), bundle.server_id, bundle.server_hpke_public_key).await;
+    // Two A4 rows cannot fit together. The text fits on either page, but
+    // returning it before the second attachment would let the cursor skip it.
+    for (tag, kind, size) in [
+        (1, MessageType::AttachmentDr, A3),
+        (2, MessageType::AttachmentDr, A3),
+        (3, MessageType::DoubleRatchet, 1),
+    ] {
+        let inner = InnerEnvelope {
+            delivery_capability: cap,
+            ttl_bucket: TtlBucket::DEFAULT,
+            idempotency_token: [tag; KEY_LEN],
+            padded_message: PaddedMessage::pad(kind, vec![tag; size]).unwrap(),
+        };
+        state.home.lock().await.append_inner(inner).unwrap();
+    }
+
+    let path = "/v1/mailbox/fetch";
+    let mut cursor = 0;
+    for expected in [&[1u64][..], &[2, 3], &[]] {
+        let auth = mailbox_auth(&sk, id, cursor, 16, bundle.server_id, path);
+        let nonce = [cursor as u8; KEY_LEN];
+        let (status, headers, body) = call(
+            app.clone(),
+            Request::builder()
+                .method("POST")
+                .uri(path)
+                .header(RESPONSE_NONCE_HEADER, ids::to_hex(&nonce))
+                .body(Body::from(auth.encode()))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.len() <= 18_000_000);
+        let sig = ids::from_hex(ct(&headers, RESPONSE_SIG_HEADER).unwrap()).unwrap();
+        verify_response(
+            &pk,
+            &nonce,
+            status.as_u16(),
+            &body,
+            &ids::copy_fixed(&sig).unwrap(),
+        )
+        .unwrap();
+        let Value::Array(rows) = cbor::decode(&body).unwrap() else {
+            panic!("expected fetch array");
+        };
+        assert_eq!(rows.len(), expected.len());
+        for (row, &seq) in rows.iter().zip(expected) {
+            let map = cbor::expect_map(row).unwrap();
+            cursor = cbor::expect_uint(cbor::map_get(map, 0).unwrap()).unwrap();
+            assert_eq!(cursor, seq);
+            let bytes = cbor::expect_bytes(cbor::map_get(map, 1).unwrap()).unwrap();
+            assert_eq!(
+                bytes.len(),
+                if seq == 3 { INNER_TEXT_OUTER } else { A4_OUTER }
+            );
+            let inner = InnerEnvelope::decode_padded(bytes).unwrap();
+            assert_eq!(inner.idempotency_token, [seq as u8; KEY_LEN]);
+        }
+    }
+}
+
+#[tokio::test]
 async fn owner_auth_rejected_without_header() {
     let app = router(AppState::new());
     let (status, _, _) = call(
@@ -415,16 +480,15 @@ async fn owner_auth_rejected_when_older_than_120s() {
     };
     let app = router(state);
     let (sk, id, _, _) = register_and_contact(app.clone(), server_id, hpke).await;
-    let stale =
-        MailboxOwnerAuth::sign(
-            &sk,
-            id.to_vec(),
-            0,
-            16,
-            unix_now().saturating_sub(121),
-            AuthScope::body(server_id, "POST", "/v1/mailbox/fetch"),
-        )
-        .unwrap();
+    let stale = MailboxOwnerAuth::sign(
+        &sk,
+        id.to_vec(),
+        0,
+        16,
+        unix_now().saturating_sub(121),
+        AuthScope::body(server_id, "POST", "/v1/mailbox/fetch"),
+    )
+    .unwrap();
     let (status, _, _) = call(
         app,
         Request::builder()
@@ -947,4 +1011,30 @@ async fn post_binding_higher_seq_disables_mailbox() {
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn write_is_not_confirmed_when_the_database_commit_fails() {
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .acquire_timeout(Duration::from_millis(300))
+        .connect_lazy("postgres://nemo@127.0.0.1:1/nemo")
+        .unwrap();
+    let state = AppState::new().with_db(pool);
+    let (server_id, hpke) = {
+        let home = state.home.lock().await;
+        (home.server_id(), home.hpke_public())
+    };
+    let sk = SigningKey::generate(&mut rand::rng());
+    let card = signed_card(server_id, hpke, &sk);
+    let res = router(state.clone())
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/register")
+                .body(Body::from(card.encode().unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::SERVICE_UNAVAILABLE);
 }
