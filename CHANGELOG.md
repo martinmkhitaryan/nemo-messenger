@@ -8,6 +8,48 @@ versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 > All code in this project was written by AI, using
 > Fable 5.1, Sol 5.6, Muse Spark 1.3, Grok 4.6 / 4.7 and Composer 2.5.
 
+## [0.5.3] - 2026-12-12
+
+### Added
+
+- Call controls follow the current call. An incoming call shows the caller
+  with Answer and Decline, a dialing call shows Cancel, and a connected call
+  shows Hang up in a call bar. These replaced the always-visible menu items.
+- Android call notifications. A ringing call has Decline and Answer actions,
+  and an active call has a Hang up action backed by a microphone foreground
+  service. Answer opens a private activity to request microphone access.
+
+### Changed
+
+- The core reports the current call (peer, call ID, phase and invite
+  deadline), and ends an unanswered outgoing call at expiry. A late cancel
+  from a different call no longer closes the current one.
+- Disappearing-message timers start when this device receives a message, as
+  protocol/07 section 4 specifies, not at the sender's claimed time.
+- ADR-0028 now states the CBOR wire encoding and the shipped WebRTC 0.21 and
+  audio stack.
+
+### Fixed
+
+- Server-to-server transfers that are interrupted or unconfirmed stay queued
+  and retry with backoff. Only an explicit refusal drops a queued message.
+- A mailbox fetch returns as many rows as fit under the signed-response
+  limit, so several large attachments no longer block later mail.
+- Fetched mail is saved to the vault before the server is told to delete it.
+- A PostgreSQL commit failure returns 503 instead of confirming the write.
+- The wakeup connection sends the saved fetch cursor, so already-fetched mail
+  no longer wakes the client.
+- Android periodic sync and the foreground service share one notification
+  watermark, so a message fetched by the app still alerts.
+- Incoming files alert and count toward unread badges.
+- Two messages sent at the same time with the same sequence both stay
+  visible, and an expired message replaces its original row.
+
+### Known limits
+
+- Replies, reactions and deletes address a bare sequence number, so they stay
+  ambiguous when both sides used the same one. A fix needs a wire change.
+
 ## [0.5.2] - 2026-10-24
 
 ### Security
