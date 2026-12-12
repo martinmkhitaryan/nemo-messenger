@@ -45,6 +45,18 @@ versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Two messages sent at the same time with the same sequence both stay
   visible, and an expired message replaces its original row.
 
+### Security
+
+- `curve25519-dalek` 5.1.0, `serde_json` 1.0.157 and `url` 2.5.9 carry the
+  fixes for the current RustSec advisories. `serde` 1.0.230, `async-executor`
+  1.14.1 and `pin-project-lite` 0.2.19 replace yanked releases.
+- RUSTSEC-2026-0620 stays ignored for the `curve25519-dalek` 4.1.3 copy that
+  OpenMLS requires: it is affected only on nightly with AVX-512, and no 4.x
+  release has a fix.
+- RUSTSEC-2026-0459 stays ignored. It needs a database file written by an
+  untrusted party, and the vault is opened only by its owner. The bundled
+  SQLCipher is still affected in `rusqlite` 0.41.
+
 ### Known limits
 
 - Replies, reactions and deletes address a bare sequence number, so they stay
