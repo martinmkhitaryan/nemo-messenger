@@ -20,7 +20,7 @@ internal object LocalClient {
     var client: NemoClient? = null
 
     /**
-     * Bumped on every [publishClient]. Loops blocked in a previous client's
+     * Bumped when [publishClient] changes the client. Loops blocked in a previous client's
      * wake socket compare their stamp on return and drop stale wakes instead
      * of fetching with a dead identity.
      */
@@ -29,8 +29,12 @@ internal object LocalClient {
 }
 
 internal actual fun publishClient(client: NemoClient?) {
+    val changed = LocalClient.client !== client
     LocalClient.client = client
-    LocalClient.generation++
+    if (changed) {
+        LocalClient.generation++
+        appContext?.let { clearCallNotifications(it) }
+    }
     if (client == null) {
         // Vault locked or wiped: nothing to sync with. The service idles
         // until the next unlock; the worker no-ops without a client.

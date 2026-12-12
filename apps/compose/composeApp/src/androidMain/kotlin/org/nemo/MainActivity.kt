@@ -6,6 +6,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -21,7 +22,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
-import uniffi.nemo.NemoClient
 import java.io.File
 
 internal var appContext: Context? = null
@@ -157,21 +157,16 @@ internal actual fun messageSendFlyDurationMs(): Int = 460
 
 internal actual fun messageSendFlyMobileFeel(): Boolean = true
 
-actual fun startCallAudio(client: NemoClient) {
-    val ctx = appContext ?: return
-    CallAudio.start(ctx, client)
-}
-
-actual fun stopCallAudio() {
-    CallAudio.stop()
-}
-
 @Composable
 actual fun rememberEnsureMic(onReady: () -> Unit): () -> Unit {
     val ctx = LocalContext.current
     val latest = rememberUpdatedState(onReady)
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) latest.value.invoke()
+        if (granted) {
+            latest.value.invoke()
+        } else {
+            Toast.makeText(ctx, "Microphone permission is required for voice calls", Toast.LENGTH_SHORT).show()
+        }
     }
     return remember(launcher) {
         {

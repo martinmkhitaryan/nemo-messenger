@@ -1,0 +1,218 @@
+package org.nemo
+
+import android.Manifest
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Person
+import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
+import android.graphics.drawable.Icon
+import android.media.AudioAttributes
+import android.media.RingtoneManager
+import android.os.Bundle
+import android.os.IBinder
+import android.util.Log
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.Surface
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import org.nemo.shared.R
+import uniffi.nemo.CallView
+import uniffi.nemo.NemoClient
+
+private const val INCOMING_CHANNEL = "nemo_incoming_calls"
+private const val ACTIVE_CHANNEL = "nemo_active_calls"
+private const val INCOMING_ID = 2
+private const val ACTIVE_ID = 3
+private const val ANSWER = "org.nemo.ANSWER"
+private const val DECLINE = "org.nemo.DECLINE"
+private const val END = "org.nemo.END"
+
+// Unlike extras, the identifier participates in PendingIntent equality. Never
+// reuse an old action for a different call, including after an identity change.
+private fun CallView.token() = "${LocalClient.generation}:$peerId:$callId"
+
+private fun activeStore(): NemoVaultStore? = LocalClient.client?.let(VaultStores::findByClient)
+
+internal fun callNotification(ctx: Context, call: CallView, title: String): Notification {
+    val manager = ctx.getSystemService(NotificationManager::class.java)
+    val incoming = call.phase == "ringing"
+    val channel = if (incoming) {
+        NotificationChannel(INCOMING_CHANNEL, "Incoming calls", NotificationManager.IMPORTANCE_HIGH).apply {
+            val audio = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE).build()
+            setSound(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE), audio)
+            enableVibration(true)
+        }
+    } else {
+        NotificationChannel(ACTIVE_CHANNEL, "Ongoing calls", NotificationManager.IMPORTANCE_LOW)
+    }
+    manager.createNotificationChannel(channel)
+    val flags = PendingIntent.FLAG_IMMUTABLE
+    fun open(action: String): PendingIntent {
+        val intent = Intent(ctx, CallActivity::class.java).setIdentifier(call.token()).setAction(action)
+        return PendingIntent.getActivity(ctx, 0, intent, flags)
+    }
+    val stop = Intent(ctx, CallActionReceiver::class.java)
+        .setIdentifier(call.token())
+        .setAction(if (incoming) DECLINE else END)
+    val stopIntent = PendingIntent.getBroadcast(ctx, 0, stop, flags)
+    val builder = Notification.Builder(ctx, channel.id)
+        .setSmallIcon(R.drawable.ic_nemo_notify)
+        .setCategory(Notification.CATEGORY_CALL)
+        .setVisibility(Notification.VISIBILITY_PRIVATE)
+        .setContentIntent(open(Intent.ACTION_VIEW))
+        .setOngoing(true)
+    if (incoming) {
+        // Android rejects CallStyle without a foreground service or full-screen
+        // intent. Ring before microphone access, without taking over the screen.
+        val icon = Icon.createWithResource(ctx, R.drawable.ic_nemo_notify)
+        builder.setContentTitle(title)
+            .setContentText("Incoming voice call")
+            .setTimeoutAfter(call.remainingMillis().coerceAtLeast(1))
+            .addAction(Notification.Action.Builder(icon, "Decline", stopIntent).build())
+            .addAction(Notification.Action.Builder(icon, "Answer", open(ANSWER)).build())
+    } else {
+        val person = Person.Builder().setName(title).build()
+        builder.setStyle(Notification.CallStyle.forOngoingCall(person, stopIntent))
+    }
+    return builder.build()
+}
+
+private fun CallView.title(store: NemoVaultStore): String = store.contactsFlow.value[peerId]?.takeIf { it.isNotBlank() } ?: shortId(peerId)
+
+internal fun clearCallNotifications(ctx: Context) {
+    ctx.getSystemService(NotificationManager::class.java).cancel(INCOMING_ID)
+    ctx.stopService(Intent(ctx, CallService::class.java))
+}
+
+internal actual fun onCallChanged(client: NemoClient, previous: CallView?, next: CallView?) {
+    val ctx = appContext ?: return
+    val store = activeStore() ?: return
+    if (client !== store.client || store.call.value != next) return
+    val manager = ctx.getSystemService(NotificationManager::class.java)
+    if (previous?.phase == "ringing") manager.cancel(INCOMING_ID)
+    if (next == null || next.phase == "ringing") {
+        if (previous != null && previous.phase != "ringing") ctx.stopService(Intent(ctx, CallService::class.java))
+        val allowed = ctx.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        if (next != null && next.canAnswer() && allowed) {
+            // A system notification failure must not interrupt mailbox delivery.
+            try {
+                manager.notify(INCOMING_ID, callNotification(ctx, next, next.title(store)))
+            } catch (e: RuntimeException) {
+                Log.w("CallNotifications", "Could not post incoming call", e)
+            }
+        }
+    } else if (previous?.callId != next.callId || previous.phase == "ringing") {
+        // Calls are initiated or answered from a visible activity with mic permission.
+        try {
+            ctx.startForegroundService(Intent(ctx, CallService::class.java).setIdentifier(next.token()))
+        } catch (_: RuntimeException) {
+            stopFailedCall(ctx, store, next)
+        }
+    }
+}
+
+private fun stopFailedCall(ctx: Context, store: NemoVaultStore, call: CallView) {
+    CoroutineScope(Dispatchers.Main).launch {
+        Toast.makeText(ctx, "Could not start call audio", Toast.LENGTH_SHORT).show()
+        runCatching { store.respondToCall(call, answer = false) }
+    }
+}
+
+/** Answer opens a private activity, so permission is requested visibly, not from a receiver. */
+internal class CallActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val store = activeStore()
+        val token = intent.identifier
+        if (store == null || token == null || store.call.value?.token() != token) {
+            Toast.makeText(this, "Call is no longer available", Toast.LENGTH_SHORT).show()
+            finish()
+            return
+        }
+        val answer = intent.action == ANSWER && savedInstanceState == null
+        val theme = loadThemeMode()
+        setContent {
+            val call by store.call.collectAsState()
+            val current = call
+            if (current == null || current.token() != token) {
+                LaunchedEffect(Unit) { finish() }
+            } else {
+                NemoTheme(theme, {}) {
+                    Surface {
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            CallControls(store, current, autoAnswer = answer) { message ->
+                                Toast.makeText(this@CallActivity, message, Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Decline and Hang up need neither an activity nor microphone permission. */
+internal class CallActionReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        val store = activeStore() ?: return
+        val call = store.call.value ?: return
+        val action = if (call.phase == "ringing") DECLINE else END
+        if (intent.identifier != call.token() || intent.action != action) return
+        val pending = goAsync()
+        CoroutineScope(Dispatchers.Main).launch {
+            try {
+                store.respondToCall(call, answer = false)
+            } catch (e: Exception) {
+                Toast.makeText(context, friendlyErrorMessage(e), Toast.LENGTH_SHORT).show()
+            } finally {
+                pending.finish()
+            }
+        }
+    }
+}
+
+/** Keep Android microphone access and the Hang up action while the user switches apps. */
+internal class CallService : Service() {
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val store = activeStore()
+        val call = store?.call?.value
+        if (call == null || call.phase == "ringing" || intent?.identifier != call.token()) {
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
+        try {
+            val notification = callNotification(this, call, call.title(store))
+            startForeground(ACTIVE_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+            CallAudio.start(this, store.client)
+        } catch (_: RuntimeException) {
+            stopFailedCall(applicationContext, store, call)
+            stopSelf(startId)
+        }
+        return START_NOT_STICKY
+    }
+
+    override fun onDestroy() {
+        CallAudio.stop()
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        super.onDestroy()
+    }
+}

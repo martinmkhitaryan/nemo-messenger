@@ -66,7 +66,6 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Call
-import androidx.compose.material.icons.filled.CallEnd
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.ContentCopy
@@ -107,6 +106,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
@@ -820,18 +820,14 @@ internal fun SessionPane(label: String, vaultDir: File, modifier: Modifier = Mod
                         }
                         Phase.Home -> {
                             val c = client
+                            val call = store?.call?.collectAsState()?.value
+                            if (store != null && call != null) {
+                                CallControls(store, call) { error -> scope.launch { snackbar.showSnackbar(error) } }
+                            }
+                            val callStore = store?.takeIf { registered && privacyMode != "maximum" && call == null }
                             val pickFile = rememberPickFile { path ->
                                 val chat = selected ?: return@rememberPickFile
-                                attachFilePath(
-                                    c,
-                                    chat,
-                                    path,
-                                    messages,
-                                    outgoing,
-                                    outgoingStatus,
-                                    snackbar,
-                                    scope,
-                                )
+                                attachFilePath(c, chat, path, messages, outgoing, outgoingStatus, snackbar, scope)
                             }
                             val saveFile = rememberSaveFile { ok ->
                                 if (ok) {
@@ -1016,9 +1012,8 @@ internal fun SessionPane(label: String, vaultDir: File, modifier: Modifier = Mod
                                             privacyMode = privacyMode,
                                             onPrivacyMode = { mode ->
                                                 runIo {
-                                                    withContext(Dispatchers.IO) {
-                                                        c?.setPrivacyMode(mode)
-                                                    }
+                                                    withContext(Dispatchers.IO) { c?.setPrivacyMode(mode) }
+                                                    if (c != null) store?.syncCall(c)
                                                     privacyMode = mode
                                                 }
                                             },
@@ -1081,6 +1076,7 @@ internal fun SessionPane(label: String, vaultDir: File, modifier: Modifier = Mod
                                                     } else {
                                                         ActiveChatThread(
                                                             c = c,
+                                                            callStore = callStore,
                                                             target = animated,
                                                             messages = messages,
                                                             outgoing = outgoing,
@@ -1173,6 +1169,7 @@ internal fun SessionPane(label: String, vaultDir: File, modifier: Modifier = Mod
                                             } else {
                                                 ActiveChatThread(
                                                     c = c,
+                                                    callStore = callStore,
                                                     target = animated,
                                                     messages = messages,
                                                     outgoing = outgoing,
@@ -1902,10 +1899,7 @@ private fun ChatThread(
     onChatMenu: (Boolean) -> Unit,
     onSend: () -> Unit,
     onAttach: () -> Unit,
-    onCall: () -> Unit,
-    onAnswer: () -> Unit,
-    onHangup: () -> Unit,
-    onDecline: () -> Unit,
+    onCall: (() -> Unit)?,
     onReact: (DisplayRow) -> Unit,
     onDelete: (DisplayRow) -> Unit,
     onSave: (DisplayRow) -> Unit,
@@ -2208,7 +2202,7 @@ private fun ChatThread(
                         tonalElevation = 0.dp,
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            if (!chat.isGroup) {
+                            if (!chat.isGroup && onCall != null) {
                                 IconButton(onClick = onCall, modifier = Modifier.size(44.dp)) {
                                     Icon(Icons.Filled.Call, contentDescription = "Call")
                                 }
@@ -2224,28 +2218,6 @@ private fun ChatThread(
                                     tonalElevation = 0.dp,
                                     shadowElevation = 8.dp,
                                 ) {
-                                    DropdownMenuItem(
-                                        text = { Text("Answer call") },
-                                        onClick = {
-                                            onChatMenu(false)
-                                            onAnswer()
-                                        },
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text("Decline call") },
-                                        onClick = {
-                                            onChatMenu(false)
-                                            onDecline()
-                                        },
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text("Hang up") },
-                                        leadingIcon = { Icon(Icons.Filled.CallEnd, null) },
-                                        onClick = {
-                                            onChatMenu(false)
-                                            onHangup()
-                                        },
-                                    )
                                     DropdownMenuItem(
                                         text = { Text("Chat settings") },
                                         onClick = {
@@ -2591,6 +2563,7 @@ private fun ChatThread(
 @Composable
 private fun ActiveChatThread(
     c: NemoClient?,
+    callStore: NemoVaultStore?,
     target: ChatTarget,
     messages: MutableList<DisplayRow>,
     outgoing: MutableMap<String, Boolean>,
@@ -2629,8 +2602,11 @@ private fun ActiveChatThread(
             scope,
         )
     }
-    var micAction by remember(target.id) { mutableStateOf<(() -> Unit)?>(null) }
-    val requestMic = rememberEnsureMic { micAction?.invoke() }
+    val requestMic = rememberEnsureMic {
+        if (callStore != null && c != null && !target.isGroup) {
+            runIo { callStore.changeCall(c) { c.startCall(target.id) } }
+        }
+    }
     var replyTo by remember(target.id) { mutableStateOf<DisplayRow?>(null) }
     var deleteTarget by remember(target.id) { mutableStateOf<DisplayRow?>(null) }
     var reactTarget by remember(target.id) { mutableStateOf<DisplayRow?>(null) }
@@ -2701,52 +2677,7 @@ private fun ActiveChatThread(
             )
         },
         onAttach = { pickFile() },
-        onCall = {
-            micAction = {
-                runIo {
-                    val row = withContext(Dispatchers.IO) {
-                        c?.startCall(target.id)
-                    } ?: return@runIo
-                    messages.add(row)
-                    onMarkOutgoing(row)
-                    c?.let { startCallAudio(it) }
-                }
-            }
-            requestMic()
-        },
-        onAnswer = {
-            micAction = {
-                runIo {
-                    val id = messages.lastOrNull { it.kind == "call_invite" }?.text
-                        ?: return@runIo
-                    val row = withContext(Dispatchers.IO) {
-                        c?.answerCall(id)
-                    } ?: return@runIo
-                    messages.add(row)
-                    c?.let { startCallAudio(it) }
-                }
-            }
-            requestMic()
-        },
-        onHangup = {
-            runIo {
-                stopCallAudio()
-                val row = withContext(Dispatchers.IO) { c?.endCall() }
-                    ?: return@runIo
-                messages.add(row)
-            }
-        },
-        onDecline = {
-            runIo {
-                val id = messages.lastOrNull { it.kind == "call_invite" }?.text
-                    ?: return@runIo
-                stopCallAudio()
-                val row = withContext(Dispatchers.IO) {
-                    c?.rejectCall(id)
-                } ?: return@runIo
-                messages.add(row)
-            }
-        },
+        onCall = if (callStore != null) requestMic else null,
         onReact = { row ->
             reactTarget = row
         },
@@ -4040,9 +3971,6 @@ internal fun applyIncoming(
     isGroup: (String) -> Boolean = { _ -> false },
 ) {
     for (row in rows) {
-        if (row.kind == "call_end" || row.kind == "call_reject" || row.kind == "call_cancel") {
-            stopCallAudio()
-        }
         when (row.kind) {
             "removed" -> {
                 messages.removeAll {
@@ -4093,8 +4021,9 @@ internal fun applyIncoming(
                 continue
             }
             "expired" -> {
+                val seq = expiredSeq(row)
                 val idx = messages.indexOfFirst {
-                    it.convId == row.convId && it.convSeq == row.target && it.kind != "reaction"
+                    it.convId == row.convId && it.convSeq == seq && it.kind != "reaction" && it.outgoing == row.outgoing
                 }
                 if (idx >= 0) {
                     val old = messages[idx]
@@ -4114,7 +4043,7 @@ internal fun applyIncoming(
             }
         }
         if (row.kind != "removed" && row.kind != "reaction_removed" && row.kind != "deleted") {
-            if (messages.none { it.convId == row.convId && it.convSeq == row.convSeq && it.kind == row.kind }) {
+            if (messages.none { sameStoredRow(it, row) }) {
                 messages.add(row)
             }
         }

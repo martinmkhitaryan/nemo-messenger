@@ -27,6 +27,7 @@ import java.io.File
 private const val SYNC_CHANNEL = "nemo_sync"
 private const val MSG_CHANNEL = "nemo_messages"
 private const val SEEN_FILE = "notify_seen"
+private val seenLock = Any()
 
 /**
  * One wake-up fetch from the home server, notifying for new incoming rows.
@@ -46,20 +47,18 @@ internal fun syncNow(client: NemoClient) {
     // so background fetch cannot steal rows from the open list.
     VaultStores.findByClient(client)?.let { store ->
         // syncNow is blocking; bridge to the suspending store refresh.
-        // Service/Worker call syncStoreAndNotify directly; this covers strays.
+        // The worker calls syncStoreAndNotify directly; this covers strays.
         runCatching {
             kotlinx.coroutines.runBlocking { syncStoreAndNotify(store) }
         }
         return
     }
     val rows = runCatching { client.fetchNow() }.getOrNull() ?: return
-    val seen = loadSeen(ctx)
-    val (pending, next) = pendingNotifies(rows, seen)
-    if (next != seen) saveSeen(ctx, next)
+    val pending = claimPending(ctx, rows)
     if (pending.isEmpty()) return
     val titles = conversationTitles(client)
     for (item in pending) {
-        notifyMessage(ctx, titles[item.convId] ?: shortId(item.convId), item.kind)
+        notifyMessage(ctx, titles[item.convId] ?: shortId(item.convId))
     }
 }
 
@@ -69,7 +68,7 @@ internal fun syncNow(client: NemoClient) {
  * (open list via [NemoVaultStore.messagesFlow], tray here) sees the result.
  *
  * Suppression: foreground rows for [NemoVaultStore.visibleChatId] post no
- * tray (the user already sees them), except calls which always ring.
+ * tray (the user already sees them). Calls use live engine state separately.
  * Suppressed rows still advance the seen mark so leaving the chat does not
  * re-notify.
  *
@@ -78,10 +77,10 @@ internal fun syncNow(client: NemoClient) {
  * before any activity sets it, and a null check here would silently drop
  * background delivery.
  */
-internal suspend fun syncStoreAndNotify(store: NemoVaultStore, ctx: Context) {
-    val rows = runCatching { store.refresh() }.getOrNull() ?: return
-    if (rows.isEmpty()) return
-    notifyStoreRows(ctx, store, rows)
+internal suspend fun syncStoreAndNotify(store: NemoVaultStore, ctx: Context, post: (Context, String) -> Unit = ::notifyMessage) {
+    // The wake loop may have consumed some or all of the delta before this poll.
+    store.refresh()
+    notifyMessagesState(ctx, store, store.messagesFlow.value, post)
 }
 
 /** Overload for call sites that only have the static context (tests, strays). */
@@ -90,39 +89,41 @@ internal suspend fun syncStoreAndNotify(store: NemoVaultStore) {
     syncStoreAndNotify(store, ctx)
 }
 
-/** Filter + post already-fetched [rows] (worker path, no extra fetch). */
-internal fun notifyStoreRows(ctx: Context, store: NemoVaultStore, rows: List<DisplayRow>) {
+/** The service and worker can overlap during a mode switch. Claim each row once before posting. */
+private fun claimPending(ctx: Context, rows: List<DisplayRow>): List<PendingNotify> = synchronized(seenLock) {
     val seen = loadSeen(ctx)
     val (pending, next) = pendingNotifies(rows, seen)
     if (next != seen) saveSeen(ctx, next)
-    if (pending.isEmpty()) return
-    postPending(ctx, store, pending)
+    pending
 }
 
 /**
- * State-based notify for the long-lived service collector. Diffs the full
+ * State-based notify for the service and periodic worker. Diffs the full
  * [messages] snapshot against the persisted mark, so a late subscriber that
  * missed [NemoVaultStore.freshRows] emissions still notifies exactly once.
  */
-internal fun notifyMessagesState(ctx: Context, store: NemoVaultStore, messages: List<DisplayRow>) {
+internal fun notifyMessagesState(
+    ctx: Context,
+    store: NemoVaultStore,
+    messages: List<DisplayRow>,
+    post: (Context, String) -> Unit = ::notifyMessage,
+) {
     if (messages.isEmpty()) return
-    val seen = loadSeen(ctx)
-    val (pending, next) = pendingNotifies(messages, seen)
-    if (next != seen) saveSeen(ctx, next)
+    val pending = claimPending(ctx, messages)
     if (pending.isEmpty()) return
-    postPending(ctx, store, pending)
+    postPending(ctx, store, pending, post)
 }
 
-private fun postPending(ctx: Context, store: NemoVaultStore, pending: List<PendingNotify>) {
+private fun postPending(ctx: Context, store: NemoVaultStore, pending: List<PendingNotify>, post: (Context, String) -> Unit) {
     val visible = store.visibleChatId.value
     val foreground = store.appForeground.value
     for (item in pending) {
         if (!shouldNotifyRow(item.convId, item.kind, visible, foreground)) continue
-        notifyMessage(ctx, notifyTitle(store, item.convId), item.kind)
+        post(ctx, notifyTitle(store, item.convId))
     }
 }
 
-private fun notifyMessage(ctx: Context, title: String, kind: String) {
+private fun notifyMessage(ctx: Context, title: String) {
     ensureChannels(ctx)
     if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) !=
         PackageManager.PERMISSION_GRANTED
@@ -135,15 +136,11 @@ private fun notifyMessage(ctx: Context, title: String, kind: String) {
         Intent(ctx, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP),
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
     )
-    val text = when (kind) {
-        "call_invite", "call_ringing" -> "Incoming call"
-        else -> "New message"
-    }
     val notification = NotificationCompat.Builder(ctx, MSG_CHANNEL)
         .setSmallIcon(R.drawable.ic_nemo_notify)
         .setLargeIcon(BitmapFactory.decodeResource(ctx.resources, R.drawable.nemo_brand_round))
         .setContentTitle(title)
-        .setContentText(text)
+        .setContentText("New message")
         // NOTE: no setOnlyAlertOnce here. The tray row is keyed per
         // conversation (see messageNotifyId), so silencing reposts would make
         // every message after the first one arrive silently until the user
@@ -151,7 +148,7 @@ private fun notifyMessage(ctx: Context, title: String, kind: String) {
         .setAutoCancel(true)
         .setContentIntent(open)
         .build()
-    NotificationManagerCompat.from(ctx).notify(messageNotifyId(title), notification)
+    NotificationManagerCompat.from(ctx).notify(MSG_CHANNEL, messageNotifyId(title), notification)
 }
 
 /**
@@ -173,7 +170,7 @@ internal fun messageNotifyId(store: NemoVaultStore, convId: String): Int = messa
 internal actual fun dismissTrayForChat(store: NemoVaultStore, convId: String) {
     val ctx = appContext ?: return
     runCatching {
-        NotificationManagerCompat.from(ctx).cancel(messageNotifyId(store, convId))
+        NotificationManagerCompat.from(ctx).cancel(MSG_CHANNEL, messageNotifyId(store, convId))
     }
 }
 

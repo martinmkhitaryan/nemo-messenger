@@ -28,6 +28,9 @@ use crate::home::{DiscoveryRow, HomeServer};
 
 /// A4 outer plus a little headroom.
 const BODY_LIMIT: usize = 18_000_000;
+/// Leave room for the CBOR array and per-row map framing in one signed fetch.
+const FETCH_RESPONSE_BUDGET: usize = BODY_LIMIT - 4096;
+const FETCH_ROW_OVERHEAD: usize = 32;
 /// At most one empty wake frame per mailbox connection (ADR-0020 / phase 6).
 const WAKE_COALESCE: Duration = Duration::from_secs(10);
 
@@ -59,13 +62,22 @@ impl AppState {
     }
 
     pub async fn persist(&self) {
+        let _ = self.try_persist().await;
+    }
+
+    /// Like [`persist`](Self::persist) but reports whether the change is durable.
+    pub async fn try_persist(&self) -> bool {
         let Some(pool) = &self.db else {
-            return;
+            return true;
         };
         let mut home = self.home.lock().await;
         let mut groups = self.groups.lock().await;
-        if let Err(e) = crate::pg::persist(pool, &mut home, &mut groups).await {
-            crate::log_ops("nemo-server persist", e);
+        match crate::pg::persist(pool, &mut home, &mut groups).await {
+            Ok(()) => true,
+            Err(e) => {
+                crate::log_ops("nemo-server persist", e);
+                false
+            }
         }
     }
 }
@@ -146,10 +158,12 @@ async fn persist_after(State(st): State<AppState>, req: Request, next: Next) -> 
     let res = next.run(req).await;
     let mutating = (method != Method::GET || path == "/v1/prekeys") && path != "/v1/turn";
     if mutating && res.status().is_success() {
-        st.wakes.notify_waiters();
-        if st.db.is_some() {
-            st.persist().await;
+        // Do not confirm a write that is not durable. The pending change stays
+        // queued in memory and clients retry idempotently.
+        if st.db.is_some() && !st.try_persist().await {
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
         }
+        st.wakes.notify_waiters();
     }
     res
 }
@@ -296,13 +310,23 @@ async fn mailbox_fetch(State(st): State<AppState>, body: Bytes) -> Response {
     };
     let mut home = st.home.lock().await;
     home.now = unix_now();
-    match home.fetch(owner, &auth, unix_now()) {
+    let response = match home.fetch_rows(owner, &auth, unix_now()) {
         Ok(rows) => {
             let mut items = Vec::new();
+            let mut used = 0usize;
             for r in rows {
                 let Ok(inner) = r.inner.encode_padded() else {
                     continue;
                 };
+                // Return a contiguous prefix that the response signer can
+                // still buffer. The client advances its cursor to the last
+                // row, so skipping a large row would lose it.
+                if !items.is_empty()
+                    && used + inner.len() + FETCH_ROW_OVERHEAD > FETCH_RESPONSE_BUDGET
+                {
+                    break;
+                }
+                used += inner.len() + FETCH_ROW_OVERHEAD;
                 items.push(Value::Map(vec![
                     (0, Value::Uint(r.seq)),
                     (1, Value::Bytes(inner)),
@@ -311,7 +335,8 @@ async fn mailbox_fetch(State(st): State<AppState>, body: Bytes) -> Response {
             cbor_ok(cbor::encode(&Value::Array(items)))
         }
         Err(e) => map_err(e).into_response(),
-    }
+    };
+    response
 }
 
 async fn mailbox_ack(State(st): State<AppState>, body: Bytes) -> StatusCode {

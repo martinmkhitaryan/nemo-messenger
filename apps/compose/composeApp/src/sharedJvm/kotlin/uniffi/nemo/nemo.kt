@@ -687,6 +687,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_nemo_ffi_checksum_method_nemoclient_call_state(
     ): Int
+    external fun uniffi_nemo_ffi_checksum_method_nemoclient_call_view(
+    ): Int
     external fun uniffi_nemo_ffi_checksum_method_nemoclient_create_group(
     ): Int
     external fun uniffi_nemo_ffi_checksum_method_nemoclient_delete_message(
@@ -696,6 +698,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_nemo_ffi_checksum_method_nemoclient_disappear_secs(
     ): Int
     external fun uniffi_nemo_ffi_checksum_method_nemoclient_end_call(
+    ): Int
+    external fun uniffi_nemo_ffi_checksum_method_nemoclient_end_call_by_id(
     ): Int
     external fun uniffi_nemo_ffi_checksum_method_nemoclient_expire_now(
     ): Int
@@ -827,6 +831,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_nemo_ffi_fn_method_nemoclient_call_state(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_nemo_ffi_fn_method_nemoclient_call_view(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_nemo_ffi_fn_method_nemoclient_create_group(`ptr`: Long,`nickname`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_nemo_ffi_fn_method_nemoclient_delete_message(`ptr`: Long,`convId`: RustBuffer.ByValue,`target`: Long,uniffi_out_err: UniffiRustCallStatus, 
@@ -836,6 +842,8 @@ internal object UniffiLib {
     external fun uniffi_nemo_ffi_fn_method_nemoclient_disappear_secs(`ptr`: Long,`convId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
     external fun uniffi_nemo_ffi_fn_method_nemoclient_end_call(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_nemo_ffi_fn_method_nemoclient_end_call_by_id(`ptr`: Long,`callIdHex`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_nemo_ffi_fn_method_nemoclient_expire_now(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
@@ -1056,6 +1064,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_nemo_ffi_checksum_method_nemoclient_call_state() and 0xFFFF) != 16303) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_nemo_ffi_checksum_method_nemoclient_call_view() and 0xFFFF) != 10309) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_nemo_ffi_checksum_method_nemoclient_create_group() and 0xFFFF) != 7352) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1069,6 +1080,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nemo_ffi_checksum_method_nemoclient_end_call() and 0xFFFF) != 15225) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nemo_ffi_checksum_method_nemoclient_end_call_by_id() and 0xFFFF) != 18729) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nemo_ffi_checksum_method_nemoclient_expire_now() and 0xFFFF) != 2898) {
@@ -1646,6 +1660,8 @@ public interface NemoClientInterface {
     
     fun `callState`(): kotlin.String
     
+    fun `callView`(): CallView?
+    
     fun `createGroup`(`nickname`: kotlin.String): kotlin.String
     
     /**
@@ -1662,6 +1678,8 @@ public interface NemoClientInterface {
     fun `disappearSecs`(`convId`: kotlin.String): kotlin.ULong
     
     fun `endCall`(): DisplayRow
+    
+    fun `endCallById`(`callIdHex`: kotlin.String): DisplayRow
     
     fun `expireNow`(): List<DisplayRow>
     
@@ -1981,6 +1999,20 @@ open class NemoClient: Disposable, AutoCloseable, NemoClientInterface
     
 
     
+    @Throws(FfiException::class)override fun `callView`(): CallView? {
+            return FfiConverterOptionalTypeCallView.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_nemo_ffi_fn_method_nemoclient_call_view(
+        it,
+        _status)
+}
+    }
+    )
+    }
+    
+
+    
     @Throws(FfiException::class)override fun `createGroup`(`nickname`: kotlin.String): kotlin.String {
             return FfiConverterString.lift(
     callWithHandle {
@@ -2057,6 +2089,21 @@ open class NemoClient: Disposable, AutoCloseable, NemoClientInterface
     UniffiLib.uniffi_nemo_ffi_fn_method_nemoclient_end_call(
         it,
         _status)
+}
+    }
+    )
+    }
+    
+
+    
+    @Throws(FfiException::class)override fun `endCallById`(`callIdHex`: kotlin.String): DisplayRow {
+            return FfiConverterTypeDisplayRow.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_nemo_ffi_fn_method_nemoclient_end_call_by_id(
+        it,
+        
+        FfiConverterString.lower(`callIdHex`),_status)
 }
     }
     )
@@ -2807,6 +2854,57 @@ public object FfiConverterTypeNemoClient: FfiConverter<NemoClient, Long> {
 
 
 /**
+ * Only current, actionable calls are exposed to the UI, never historical rows.
+ */
+data class CallView (
+    var `callId`: kotlin.String
+    , 
+    var `peerId`: kotlin.String
+    , 
+    var `phase`: kotlin.String
+    , 
+    var `expiresAt`: kotlin.ULong
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeCallView: FfiConverterRustBuffer<CallView> {
+    override fun read(buf: ByteBuffer): CallView {
+        return CallView(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterULong.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: CallView) = (
+            FfiConverterString.allocationSize(value.`callId`) +
+            FfiConverterString.allocationSize(value.`peerId`) +
+            FfiConverterString.allocationSize(value.`phase`) +
+            FfiConverterULong.allocationSize(value.`expiresAt`)
+    )
+
+    override fun write(value: CallView, buf: ByteBuffer) {
+            FfiConverterString.write(value.`callId`, buf)
+            FfiConverterString.write(value.`peerId`, buf)
+            FfiConverterString.write(value.`phase`, buf)
+            FfiConverterULong.write(value.`expiresAt`, buf)
+    }
+}
+
+
+
+/**
  * Identity shown before adding a contact. No keys besides the public fingerprint.
  */
 data class ContactPreview (
@@ -3252,6 +3350,38 @@ public object FfiConverterOptionalString: FfiConverterRustBuffer<kotlin.String?>
         } else {
             buf.put(1)
             FfiConverterString.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalTypeCallView: FfiConverterRustBuffer<CallView?> {
+    override fun read(buf: ByteBuffer): CallView? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeCallView.read(buf)
+    }
+
+    override fun allocationSize(value: CallView?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeCallView.allocationSize(value)
+        }
+    }
+
+    override fun write(value: CallView?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeCallView.write(value, buf)
         }
     }
 }

@@ -20,12 +20,24 @@ cd apps/compose && ./gradlew assembleDebug
 
 `desktopTest` registers two vaults on a local `nemo-server`, exchanges text and a file, and joins a group.
 
-Android instrumented tests run on an Android 36 emulator image in CI (`connectedDebugAndroidTest`), minSdk 35 (Android 15), target 36. They are the Android product suite: create-screen copy, QR, vault, 1:1 text/file, group join. They do not listen to a microphone. A live audible call is still a manual check.
+Android instrumented tests run on an Android 36 emulator image in CI (`connectedDebugAndroidTest`), minSdk 35 (Android 15), target 36. They cover create-screen copy, QR, vault, 1:1 text/file, group join and call notification actions. The default tests do not listen to a microphone. A live audible call is still a manual check.
 
 ```text
 # host server the emulator reaches as 10.0.2.2
 NEMO_LISTEN=0.0.0.0:18787 NEMO_S2S_LISTEN=127.0.0.1:19443 cargo run -p nemo-server
 cd apps/compose && ./gradlew connectedDebugAndroidTest
+```
+
+For the optional two-client notification test, use a disposable emulator and a
+test home configured with a working TURN relay reachable from the emulator
+(`NEMO_TURN_URL=turn:10.0.2.2:3478` for a host relay). The test grants the
+test APK notification and microphone access, then dispatches Decline, Answer
+and Hang up from posted notifications. Run from `apps/compose`:
+
+```sh
+./gradlew :composeApp:connectedAndroidDeviceTest \
+  -Pandroid.testInstrumentationRunnerArguments.class=org.nemo.CallNotificationTest \
+  -Pandroid.testInstrumentationRunnerArguments.nemoCallHome=http://10.0.2.2:18787
 ```
 
 An ADB MCP can drive extra taps in a Cursor chat. CI uses Gradle, not MCP.

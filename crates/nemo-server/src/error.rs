@@ -17,6 +17,8 @@ pub enum ServerError {
     NotPinned,
     #[error("peer is refused")]
     PeerRefused,
+    #[error("s2s exchange interrupted or unconfirmed")]
+    S2sUnconfirmed,
     #[error("s2s frame counter gap")]
     CounterGap,
     #[error("s2s hello mismatch")]

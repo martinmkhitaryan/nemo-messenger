@@ -1555,8 +1555,14 @@ impl<T: HomeTransport> HomeSession<T> {
             .mailbox_owner_auth(cursor, limit, now_unix(), scope)
     }
 
+    /// Carries the durable fetch cursor so the home only wakes us for mail
+    /// newer than what this client already consumed.
     fn wakeup_owner_header(&self) -> Result<String> {
-        self.owner_header("GET", "/v1/wakeup", &[])
+        let scope = AuthScope::header(self.bundle.server_id, "GET", "/v1/wakeup", &[]);
+        let auth = self
+            .install
+            .mailbox_owner_auth(self.cursor, 1, now_unix(), scope)?;
+        Ok(ids::to_hex(&auth.encode()))
     }
 }
 

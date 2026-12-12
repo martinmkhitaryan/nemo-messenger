@@ -1,8 +1,10 @@
 package org.nemo
 
+import uniffi.nemo.CallView
 import uniffi.nemo.DisplayRow
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class NotifyDiffTest {
@@ -11,6 +13,22 @@ class NotifyDiffTest {
         val (pending, next) = pendingNotifies(listOf(row(convSeq = 4UL)), emptyMap())
         assertEquals(listOf(PendingNotify(CONV, "")), pending)
         assertEquals(mapOf(CONV to 4UL), next)
+    }
+
+    @Test
+    fun incomingFileAlertsOnceUnlessChatIsVisible() {
+        val files = listOf(
+            row(convSeq = 4UL, kind = "file"),
+            row(convSeq = 5UL, kind = "file", outgoing = true),
+            row(convSeq = 6UL, kind = "file", hidden = true),
+        )
+        val (pending, seen) = pendingNotifies(files, emptyMap())
+        assertEquals(listOf(PendingNotify(CONV, "file")), pending)
+        assertEquals(mapOf(CONV to 4UL), seen)
+        assertTrue(pendingNotifies(files, seen).first.isEmpty())
+        assertFalse(shouldNotifyRow(CONV, "file", CONV, appForeground = true))
+        assertTrue(shouldNotifyRow(CONV, "file", CONV, appForeground = false))
+        assertTrue(shouldNotifyRow(CONV, "file", null, appForeground = true))
     }
 
     @Test
@@ -57,9 +75,23 @@ class NotifyDiffTest {
     }
 
     @Test
-    fun incomingCallNotifiesWithoutContent() {
-        val (pending, _) = pendingNotifies(listOf(row(convSeq = 1UL, kind = "call_invite")), emptyMap())
-        assertEquals(listOf(PendingNotify(CONV, "call_invite")), pending)
+    fun historicalCallsNeverPostAsMessages() {
+        val rows = listOf("call_invite", "call_ringing", "call_cancel", "call_end", "call_reject", "call_answer")
+            .mapIndexed { i, kind -> row(convSeq = (i + 1).toULong(), kind = kind) }
+        val (pending, next) = pendingNotifies(rows, emptyMap())
+        assertTrue(pending.isEmpty())
+        assertEquals(6UL, next[CONV])
+    }
+
+    @Test
+    fun onlyLiveIncomingInvitesCanBeAnswered() {
+        val invite = CallView("id", CONV, "ringing", 60UL)
+        assertEquals(1L, invite.remainingMillis(59_999L))
+        assertTrue(invite.canAnswer(59_999L))
+        assertFalse(invite.canAnswer(60_000L))
+        assertFalse(invite.copy(phase = "calling").canAnswer(1_000L))
+        assertFalse(invite.copy(phase = "live").canAnswer(1_000L))
+        assertEquals("Outgoing call", previewLine(row(kind = "call_invite", outgoing = true)))
     }
 
     @Test
@@ -73,10 +105,10 @@ class NotifyDiffTest {
     fun conversationsTrackedIndependently() {
         val rows = listOf(
             row(convId = "aa", convSeq = 1UL),
-            row(convId = "bb", convSeq = 7UL, kind = "call_ringing"),
+            row(convId = "bb", convSeq = 7UL),
         )
         val (pending, next) = pendingNotifies(rows, mapOf("aa" to 1UL))
-        assertEquals(listOf(PendingNotify("bb", "call_ringing")), pending)
+        assertEquals(listOf(PendingNotify("bb", "")), pending)
         assertEquals(mapOf("aa" to 1UL, "bb" to 7UL), next)
     }
 

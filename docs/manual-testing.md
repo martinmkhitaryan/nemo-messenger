@@ -52,6 +52,16 @@ server federation.
 - 1:1 live call: audible speech with real mic (not silence frames),
   ringing/reject/cancel, mic permission, via coturn on desktop two-pane
   (headphones on one side), emulator, and physical device.
+- Android call notifications: unlock both clients, enable persistent sync
+  and notification permission, then background the callee. Only the callee
+  should see Answer and Decline. Decline without granting microphone access;
+  redial and answer from the notification. Verify the permission prompt,
+  two-way audio after switching apps, and Hang up from the ongoing notification.
+  Cancel while permission is pending and let another invite expire; neither
+  should be answerable afterward. After a missed call, verify the caller's
+  ongoing notification and microphone indicator also disappear. With
+  notifications denied, use the in-app call bar. An idle chat or group menu
+  must not offer call actions.
 - Privacy modes: High cover traffic, Maximum constant-rate slots,
   Tor SOCKS for non-loopback homes.
 - Server federation: two homes with pinned peer bundles
