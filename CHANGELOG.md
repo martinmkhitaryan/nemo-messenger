@@ -53,9 +53,8 @@ versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - RUSTSEC-2026-0620 stays ignored for the `curve25519-dalek` 4.1.3 copy that
   OpenMLS requires: it is affected only on nightly with AVX-512, and no 4.x
   release has a fix.
-- RUSTSEC-2026-0459 stays ignored. It needs a database file written by an
-  untrusted party, and the vault is opened only by its owner. The bundled
-  SQLCipher is still affected in `rusqlite` 0.41.
+- `rusqlite` 0.42 brings SQLCipher 4.20 with SQLite 3.54.1, which fixes
+  RUSTSEC-2026-0459. Vaults created with the previous SQLCipher still open.
 
 ### Known limits
 
