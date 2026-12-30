@@ -36,7 +36,7 @@ No UUID. `conv_seq` is local to the pair or group as the clients agree (start at
 | `delete` | 5 `target` | Delete-for-everyone **request**; cooperating clients hide; not enforcement |
 | `protocol_ack` | 5 `upto` (`conv_seq`) | Batch allowed |
 | `read` | 5 `upto` (`conv_seq`) | Human-viewed watermark. Sent only when the chat is on screen. 1:1: one peer. Groups: one MLS application message per member, no bubble; each member keeps the others' watermarks |
-| `capability` | 5 `contact_capability` (bstr 32) | Recipient's new write token for this conversation |
+| `capability` | 5 `contact_capability` (bstr 32), optional introduction including 14 `home_host` (tstr) | Recipient's new write token for this conversation. `home_host` tells a new contact where the sender lives; without it they can only be reached on the recipient's own server |
 | `binding_gossip` | 5 `identity_id`, 6 `seq`, 7 `server_id` | Gossip home-server binding |
 | `disappear` | 5 `seconds` (uint) or 0 = off | Per-conversation setting; last one wins; show in UI |
 | `group_name` | 5 `group_id` (bstr 32), 6 `name` (tstr, max 128) | 1:1 only, applied silently (no bubble): names/renames the group on receipt; sent automatically on admit when the joiner is a contact |
@@ -58,11 +58,17 @@ Unknown `msg_type`: ignore, do not disconnect the session.
 
 MLS application messages use the same map. Membership changes are MLS Commits, not `msg_type`. Invites/admits are host objects plus MLS Add, not these maps.
 
+Members number their messages independently, so two of them can use the same `conv_seq`. A client MUST tell messages apart by sender as well.
+
+A file that cannot be downloaded from the group host is tried again with growing pauses, until the host refuses it or 30 days have passed.
+
 ---
 
 ## 4. Disappearing messages
 
 After `seconds` from `sent_at` (sender claim) **or** from local display, whichever the setting defines: v1 is **from display**. Delete plaintext and message keys. Envelope `ttl_bucket` SHOULD be 2 or 1 so undelivered ciphertext dies. Not a confidentiality guarantee against the other party.
+
+A `disappear` setting applies to messages with a higher `conv_seq` than its own. It leaves earlier messages alone. Reactions disappear together with their target. `disappear` and `delete` themselves use the default `ttl_bucket`: a contact who is offline for a day must still get them.
 
 ---
 

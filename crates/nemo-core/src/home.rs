@@ -19,7 +19,7 @@ use nemo_wire::{
 use crate::call::TurnConfig;
 use crate::discovery::{resolve_contact, ContactPin, Discovery, DISCOVERY_REFRESH_SECS};
 use crate::error::{CoreError, Result};
-use crate::identity::Installation;
+use crate::identity::{Installation, PREKEY_RESTOCK_BELOW};
 use crate::privacy::{
     calls_allowed, cover_interval_ms, dummy_outer, private_send_delay_ms, PrivacyMode,
     MAXIMUM_SLOT_MS,
@@ -31,6 +31,10 @@ pub const FETCH_LIMIT: u64 = 64;
 /// Idle bound for one `/v1/wakeup` frame wait (see `wait_wakeup`).
 pub const WAKEUP_IDLE_TIMEOUT_SECS: u64 = 90;
 const CARD_TTL_SECS: u64 = 30 * 24 * 3600;
+/// Contacts stop accepting a binding once it expires, so renew at half-life.
+pub const BINDING_RENEW_BEFORE_SECS: u64 = CARD_TTL_SECS / 2;
+/// Wait between attempts at a [`MoveTodo`].
+const MOVE_RETRY_SECS: u64 = 15 * 60;
 
 #[derive(Clone, Debug)]
 pub struct HttpRequest {
@@ -189,6 +193,19 @@ pub struct HomeState {
     /// HTTP origin for [`HttpHome`]; empty when the transport is in-process.
     pub home_base: String,
     pub privacy: PrivacyMode,
+    pub move_todo: MoveTodo,
+}
+
+/// Steps of a move that failed and must be retried. Until they succeed,
+/// messages keep going to a mailbox nobody reads.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MoveTodo {
+    /// Groups whose host still fans out to an earlier home, with the delivery
+    /// capability minted for the new one. A retry uses it again: the home keeps
+    /// every capability it hands out.
+    pub groups: Vec<([u8; KEY_LEN], Option<[u8; KEY_LEN]>)>,
+    /// Origins of earlier homes that still list the old binding.
+    pub homes: Vec<String>,
 }
 
 impl HomeState {
@@ -230,6 +247,29 @@ impl HomeState {
             (4, Value::Array(groups)),
             (5, Value::Text(self.home_base.clone())),
             (6, Value::Uint(privacy_to_u64(self.privacy))),
+            (
+                7,
+                Value::Array(
+                    self.move_todo
+                        .groups
+                        .iter()
+                        .map(|(id, cap)| {
+                            let keys = std::iter::once(id).chain(cap);
+                            Value::Array(keys.map(|k| Value::Bytes(k.to_vec())).collect())
+                        })
+                        .collect(),
+                ),
+            ),
+            (
+                8,
+                Value::Array(
+                    self.move_todo
+                        .homes
+                        .iter()
+                        .map(|h| Value::Text(h.clone()))
+                        .collect(),
+                ),
+            ),
         ])))
     }
 
@@ -349,6 +389,33 @@ impl HomeState {
                 }
                 None => PrivacyMode::Normal,
             },
+            move_todo: MoveTodo {
+                groups: match cbor::map_get_opt(&m, 7) {
+                    Some(v) => cbor::expect_array(v)
+                        .map_err(|_| CoreError::VaultCorrupt)?
+                        .iter()
+                        .map(|g| {
+                            let key = |b: &Value| -> Result<[u8; KEY_LEN]> {
+                                Ok(ids::copy_fixed(cbor::expect_bytes(b)?)?)
+                            };
+                            match cbor::expect_array(g)? {
+                                [id] => Ok((key(id)?, None)),
+                                [id, cap] => Ok((key(id)?, Some(key(cap)?))),
+                                _ => Err(CoreError::VaultCorrupt),
+                            }
+                        })
+                        .collect::<Result<_>>()?,
+                    None => Vec::new(),
+                },
+                homes: match cbor::map_get_opt(&m, 8) {
+                    Some(v) => cbor::expect_array(v)
+                        .map_err(|_| CoreError::VaultCorrupt)?
+                        .iter()
+                        .map(|h| Ok(cbor::expect_text(h)?.to_owned()))
+                        .collect::<Result<_>>()?,
+                    None => Vec::new(),
+                },
+            },
         })
     }
 }
@@ -362,6 +429,9 @@ pub struct HomeSession<T> {
     pub groups: Vec<HostGroup>,
     pub home_base: String,
     pub privacy: PrivacyMode,
+    move_todo: MoveTodo,
+    /// Last look at our own binding on the home. In-memory, so every unlock looks.
+    binding_checked_unix: u64,
     pending_outers: Mutex<Vec<OuterEnvelope>>,
     cover_next_ms: Mutex<u64>,
     last_real_ms: Mutex<u64>,
@@ -375,23 +445,7 @@ impl<T: HomeTransport> HomeSession<T> {
         now_unix: u64,
     ) -> Result<(Self, ContactCard)> {
         let bundle = fetch_bundle(&transport).await?;
-        let card = install.mint_card(
-            bundle.server_hpke_public_key,
-            &bundle.host,
-            now_unix.saturating_add(CARD_TTL_SECS),
-        )?;
-        let res = signed_call(
-            &transport,
-            &bundle,
-            HttpRequest {
-                method: "POST",
-                path: "/v1/register".into(),
-                headers: vec![],
-                body: card.encode()?,
-            },
-        )
-        .await?;
-        check_empty(&res)?;
+        let card = Self::open_mailbox(&transport, &bundle, &mut install, now_unix).await?;
         Ok((
             Self {
                 transport,
@@ -402,12 +456,78 @@ impl<T: HomeTransport> HomeSession<T> {
                 groups: Vec::new(),
                 home_base: String::new(),
                 privacy: PrivacyMode::Normal,
+                move_todo: MoveTodo::default(),
+                binding_checked_unix: 0,
                 pending_outers: Mutex::new(Vec::new()),
                 cover_next_ms: Mutex::new(0),
                 last_real_ms: Mutex::new(0),
             },
             card,
         ))
+    }
+
+    /// Register on a home, or pick up a registration there whose answer was
+    /// lost. Leaves `binding_seq` alone on failure: a card signed ahead of what
+    /// the home lists is refused by everyone who scans it.
+    async fn open_mailbox(
+        transport: &T,
+        bundle: &ServerBundle,
+        install: &mut Installation,
+        now_unix: u64,
+    ) -> Result<ContactCard> {
+        let before = install.binding_seq();
+        let expires_at = now_unix.saturating_add(CARD_TTL_SECS);
+        let card = install.mint_card(bundle.server_hpke_public_key, &bundle.host, expires_at)?;
+        let res = signed_call(
+            transport,
+            bundle,
+            HttpRequest {
+                method: "POST",
+                path: "/v1/register".into(),
+                headers: vec![],
+                body: card.encode()?,
+            },
+        )
+        .await
+        .and_then(|res| check_empty(&res));
+        let opened = match res {
+            Ok(()) => Ok(card),
+            Err(CoreError::AlreadyRegistered) => {
+                Self::resume_mailbox(transport, bundle, install, before, expires_at).await
+            }
+            Err(e) => Err(e),
+        };
+        if opened.is_err() {
+            install.set_binding_seq(before);
+        }
+        opened
+    }
+
+    /// The home already knows this identity. Use that mailbox if it is still ours.
+    async fn resume_mailbox(
+        transport: &T,
+        bundle: &ServerBundle,
+        install: &mut Installation,
+        before: u64,
+        expires_at: u64,
+    ) -> Result<ContactCard> {
+        let disc = Self::discovery_on(transport, bundle, install.identity_id()).await?;
+        if disc.binding.server_id != bundle.server_id {
+            // Moved away earlier; that mailbox is closed for good.
+            return Err(CoreError::Denied);
+        }
+        // Owner-signed, so it also proves the mailbox still answers to us.
+        let share = Self::mint_token_on(transport, bundle, install, "/v1/tokens/share").await?;
+        // Above the previous home's seq, or that home would ignore the move.
+        install.set_binding_seq(disc.binding.seq.max(before + 1));
+        let card = install.card_with_share(
+            bundle.server_hpke_public_key,
+            &bundle.host,
+            expires_at,
+            share,
+        )?;
+        Self::post_binding(transport, &card).await?;
+        Ok(card)
     }
 
     /// Same identity, new mailbox on `new_transport` (README §11). Contacts and
@@ -422,20 +542,10 @@ impl<T: HomeTransport> HomeSession<T> {
         if bundle.server_id == self.bundle.server_id {
             return Err(CoreError::AlreadyRegistered);
         }
-        let card = self.install.mint_card(
-            bundle.server_hpke_public_key,
-            &bundle.host,
-            now_unix.saturating_add(CARD_TTL_SECS),
-        )?;
-        let res = new_transport
-            .call(HttpRequest {
-                method: "POST",
-                path: "/v1/register".into(),
-                headers: vec![],
-                body: card.encode()?,
-            })
-            .await?;
-        check_empty(&res)?;
+        let card =
+            Self::open_mailbox(&new_transport, &bundle, &mut self.install, now_unix).await?;
+        // The new mailbox is live, so the move is made. Nothing below may fail
+        // it: a retry would only hear that we are already registered.
         let old_base = self.home_base.clone();
         for g in &mut self.groups {
             if g.host_base.is_empty() {
@@ -446,16 +556,137 @@ impl<T: HomeTransport> HomeSession<T> {
         self.bundle = bundle;
         self.cursor = 0;
         self.set_home_base(new_base);
-        self.restock_publish().await?;
+        self.binding_checked_unix = now_unix;
+        // The new home has no prekeys of ours yet: the caller saves the vault,
+        // then restocks.
+        self.install.unlist_prekeys();
+        self.move_todo.groups = self.groups.iter().map(|g| (g.group_id, None)).collect();
+        // Groups first: the old home closes the mailbox once it sees the card.
+        self.retry_group_fanout(Some((&old, &old_base))).await;
+        if Self::post_binding(&old, &card).await.is_err() && !old_base.is_empty() {
+            self.move_todo.homes.push(old_base);
+        }
+        let new_base = self.home_base.clone();
+        self.move_todo.homes.retain(|h| *h != new_base);
+        Ok(card)
+    }
+
+    /// Point each group in [`MoveTodo::groups`] at this mailbox. `old` is the
+    /// home just left: its transport reaches the groups it hosts.
+    async fn retry_group_fanout(&mut self, old: Option<(&T, &str)>) {
         let hpke = self.hpke_public();
-        let groups = self.groups.clone();
-        for g in &groups {
-            if let Ok(cap) = self.mint_contact().await {
-                let _ = Self::post_fanout(&old, g.group_id, &g.cred, cap, hpke).await;
+        for (group_id, cap) in std::mem::take(&mut self.move_todo.groups) {
+            let Some(g) = self.groups.iter().find(|g| g.group_id == group_id).cloned() else {
+                continue;
+            };
+            let cap = match cap {
+                Some(cap) => Some(cap),
+                None => self.mint_contact().await.ok(),
+            };
+            let moved = match cap {
+                Some(cap) => match old {
+                    Some((old, base)) if g.host_base == base => {
+                        Self::post_fanout(old, group_id, &g.cred, cap, hpke).await
+                    }
+                    _ if g.host_base.is_empty() || g.host_base == self.home_base => {
+                        Self::post_fanout(&self.transport, group_id, &g.cred, cap, hpke).await
+                    }
+                    _ => match self.transport.redirect(&g.host_base) {
+                        Some(host) => {
+                            Self::post_fanout(&host, group_id, &g.cred, cap, hpke).await
+                        }
+                        None => Err(CoreError::Transport(format!(
+                            "no transport for {}",
+                            g.host_base
+                        ))),
+                    },
+                },
+                None => Err(CoreError::Transport("no capability yet".into())),
+            };
+            // `Denied` is final: we are no longer in that group. A host that
+            // does not know our new home answers 424, and may know it later.
+            if moved.is_err() && !matches!(moved, Err(CoreError::Denied)) {
+                self.move_todo.groups.push((group_id, cap));
             }
         }
-        let _ = Self::post_binding(&old, &card).await;
-        Ok(card)
+    }
+
+    /// Finish steps left over from a move, then renew our binding when it is
+    /// due. Returns true if the session changed and should be saved.
+    ///
+    /// Safe to call on every poll: a clean session looks at its binding once
+    /// per [`DISCOVERY_REFRESH_SECS`].
+    pub async fn maintain_home(&mut self, now_unix: u64) -> Result<bool> {
+        let wait = if self.move_todo == MoveTodo::default() {
+            DISCOVERY_REFRESH_SECS
+        } else {
+            MOVE_RETRY_SECS
+        };
+        if now_unix.saturating_sub(self.binding_checked_unix) < wait {
+            return Ok(false);
+        }
+        let disc = match self.discovery(self.identity_id()).await {
+            Err(CoreError::Denied) => {
+                // This home does not know us. Asking on every poll won't help.
+                self.binding_checked_unix = now_unix;
+                return Ok(false);
+            }
+            disc => disc?,
+        };
+        self.binding_checked_unix = now_unix;
+        let before = self.move_todo.clone();
+        self.retry_group_fanout(None).await;
+        for home in std::mem::take(&mut self.move_todo.homes) {
+            let card = self.install.card_with_share(
+                self.bundle.server_hpke_public_key,
+                &self.bundle.host,
+                now_unix.saturating_add(CARD_TTL_SECS),
+                [0; KEY_LEN],
+            )?;
+            let told = match self.transport.redirect(&home) {
+                Some(old) => Self::post_binding(&old, &card).await,
+                None => Err(CoreError::Transport(format!("no transport for {home}"))),
+            };
+            if told.is_err() && !matches!(told, Err(CoreError::Denied)) {
+                self.move_todo.homes.push(home);
+            }
+        }
+        let retried = self.move_todo != before;
+        let renewed = self.renew_binding(&disc, now_unix).await;
+        if retried {
+            return Ok(true);
+        }
+        renewed
+    }
+
+    async fn renew_binding(&mut self, disc: &Discovery, now_unix: u64) -> Result<bool> {
+        let listed = &disc.binding;
+        if disc.revocation.is_some() || listed.server_id != self.bundle.server_id {
+            return Ok(false);
+        }
+        // Check the signature only; an expired binding is what this repairs.
+        listed.verify(
+            &self.install.verifying_key(),
+            now_unix.min(listed.expires_at),
+        )?;
+        let before = self.install.binding_seq();
+        // A renewal whose answer was lost still counted there.
+        let current = listed.seq.max(before);
+        self.install.set_binding_seq(current);
+        if listed.expires_at > now_unix.saturating_add(BINDING_RENEW_BEFORE_SECS) {
+            return Ok(current != before);
+        }
+        let card = self.install.mint_card(
+            self.bundle.server_hpke_public_key,
+            &self.bundle.host,
+            now_unix.saturating_add(CARD_TTL_SECS),
+        )?;
+        if let Err(e) = Self::post_binding(&self.transport, &card).await {
+            self.install.set_binding_seq(current);
+            self.binding_checked_unix = 0;
+            return Err(e);
+        }
+        Ok(true)
     }
 
     pub fn resume(transport: T, install: Installation, state: HomeState) -> Self {
@@ -468,6 +699,8 @@ impl<T: HomeTransport> HomeSession<T> {
             groups: state.groups,
             home_base: state.home_base,
             privacy: state.privacy,
+            move_todo: state.move_todo,
+            binding_checked_unix: 0,
             pending_outers: Mutex::new(Vec::new()),
             cover_next_ms: Mutex::new(0),
             last_real_ms: Mutex::new(0),
@@ -482,6 +715,7 @@ impl<T: HomeTransport> HomeSession<T> {
             groups: self.groups.clone(),
             home_base: self.home_base.clone(),
             privacy: self.privacy,
+            move_todo: self.move_todo.clone(),
         }
     }
 
@@ -538,24 +772,18 @@ impl<T: HomeTransport> HomeSession<T> {
 
     pub async fn discovery_at(&self, origin: &str, identity_id: IdentityId) -> Result<Discovery> {
         let res = self
-            .call_on(
-                origin,
-                HttpRequest {
-                    method: "GET",
-                    path: format!("/v1/discovery/{}", ids::to_hex(&identity_id)),
-                    headers: vec![],
-                    body: vec![],
-                },
-            )
+            .call_on(origin, discovery_request(identity_id))
             .await?;
-        let body = check_body(&res)?;
-        let rec = DiscoveryRecord::decode(body)?;
-        Ok(Discovery {
-            identity_public_key: rec.identity_public_key,
-            revocation_public_key: rec.revocation_public_key,
-            binding: rec.binding,
-            revocation: rec.revocation,
-        })
+        decode_discovery(&res)
+    }
+
+    async fn discovery_on(
+        transport: &T,
+        bundle: &ServerBundle,
+        identity_id: IdentityId,
+    ) -> Result<Discovery> {
+        let res = signed_call(transport, bundle, discovery_request(identity_id)).await?;
+        decode_discovery(&res)
     }
 
     pub async fn fetch_prekey_at(
@@ -644,6 +872,22 @@ impl<T: HomeTransport> HomeSession<T> {
             }
         }
 
+        // Where to look this identity up. Only a hint: the record found there
+        // must still carry the pinned identity's signature.
+        let hint = intro
+            .home_host
+            .as_deref()
+            .filter(|h| nemo_wire::card::validate_host(h).is_ok())
+            .map(|host| {
+                peer_http_origin(
+                    host,
+                    ids::server_id(&intro.dest_hpke),
+                    &self.bundle.host,
+                    self.bundle.server_id,
+                    &self.home_base,
+                )
+            });
+
         // An existing pin keeps its revocation key and binding seq unless the
         // intro moves forward; the identity key must be the pinned one.
         let (home_origin, revocation_public_key, seq) = match self.contacts.get(&real) {
@@ -652,13 +896,13 @@ impl<T: HomeTransport> HomeSession<T> {
                     return Err(CoreError::IdentityMismatch);
                 }
                 (
-                    c.home_origin.clone(),
+                    hint.unwrap_or_else(|| c.home_origin.clone()),
                     c.pin.revocation_public_key,
                     c.pin.seq.max(intro.binding_seq),
                 )
             }
             None => (
-                String::new(),
+                hint.unwrap_or_default(),
                 intro.revocation_public_key,
                 intro.binding_seq,
             ),
@@ -921,27 +1165,32 @@ impl<T: HomeTransport> HomeSession<T> {
     }
 
     /// Publish one-time prekeys until the stock is above the restock floor.
+    /// With a vault, save between [`Self::mint_restock`] and
+    /// [`Self::publish_prekeys`] instead.
     pub async fn restock_publish(&mut self) -> Result<usize> {
-        let _ = self.install.maybe_rotate_signed_prekey(now_unix())?;
-        let mut n = 0;
-        while self.install.needs_restock() {
-            self.publish_prekey().await?;
-            n += 1;
-        }
-        Ok(n)
+        let blobs = self.mint_restock(PREKEY_RESTOCK_BELOW).await?;
+        self.publish_prekeys(&blobs).await?;
+        Ok(blobs.len())
     }
 
-    /// Publish one-time prekeys until at least `target` are unused. Used for
-    /// the small synchronous stock on register/unlock; the remainder tops up
-    /// in the background (see FFI `spawn_restock`).
-    pub async fn restock_publish_upto(&mut self, target: usize) -> Result<usize> {
+    /// Mint the one-time prekeys missing for a stock of `target`. Save the
+    /// vault before publishing them: a prekey whose private half is lost in a
+    /// crash makes the first message of whoever draws it unreadable.
+    pub async fn mint_restock(&mut self, target: usize) -> Result<Vec<SignedPrekey>> {
         let _ = self.install.maybe_rotate_signed_prekey(now_unix())?;
-        let mut n = 0;
-        while self.install.unused_one_time_prekeys() < target {
-            self.publish_prekey().await?;
-            n += 1;
+        let missing = target.saturating_sub(self.install.unused_one_time_prekeys());
+        if missing > 0 {
+            // Offline: do not pile up prekeys that cannot be published.
+            fetch_bundle(&self.transport).await?;
         }
-        Ok(n)
+        (0..missing).map(|_| self.install.mint_prekey()).collect()
+    }
+
+    pub async fn publish_prekeys(&mut self, blobs: &[SignedPrekey]) -> Result<()> {
+        for blob in blobs {
+            self.upload_prekey(blob).await?;
+        }
+        Ok(())
     }
 
     pub async fn submit_revocation(&self, stmt: &RevocationStatement) -> Result<()> {
@@ -973,6 +1222,11 @@ impl<T: HomeTransport> HomeSession<T> {
 
     pub async fn publish_prekey(&mut self) -> Result<()> {
         let blob = self.install.mint_prekey()?;
+        self.upload_prekey(&blob).await
+    }
+
+    async fn upload_prekey(&mut self, blob: &SignedPrekey) -> Result<()> {
+        let prekey_id = blob.prekey_id as u32;
         let body = blob.encode();
         let auth = self.owner_header("POST", "/v1/prekeys", &body)?;
         let res = signed_call(
@@ -986,7 +1240,9 @@ impl<T: HomeTransport> HomeSession<T> {
             },
         )
         .await?;
-        check_empty(&res)
+        check_empty(&res)?;
+        self.install.prekey_listed(prekey_id);
+        Ok(())
     }
 
     pub async fn fetch_prekey(&self, share_token: [u8; KEY_LEN]) -> Result<SignedPrekey> {
@@ -1032,10 +1288,19 @@ impl<T: HomeTransport> HomeSession<T> {
     }
 
     async fn mint_token(&self, path: &str) -> Result<[u8; KEY_LEN]> {
-        let auth = self.owner_header("POST", path, &[])?;
+        Self::mint_token_on(&self.transport, &self.bundle, &self.install, path).await
+    }
+
+    async fn mint_token_on(
+        transport: &T,
+        bundle: &ServerBundle,
+        install: &Installation,
+        path: &str,
+    ) -> Result<[u8; KEY_LEN]> {
+        let auth = owner_header(install, bundle, "POST", path, &[])?;
         let res = signed_call(
-            &self.transport,
-            &self.bundle,
+            transport,
+            bundle,
             HttpRequest {
                 method: "POST",
                 path: path.into(),
@@ -1537,11 +1802,7 @@ impl<T: HomeTransport> HomeSession<T> {
     }
 
     fn owner_header(&self, method: &str, path: &str, body: &[u8]) -> Result<String> {
-        let scope = AuthScope::header(self.bundle.server_id, method, path, body);
-        let auth = self
-            .install
-            .mailbox_owner_auth(0, 1, now_unix(), scope)?;
-        Ok(ids::to_hex(&auth.encode()))
+        owner_header(&self.install, &self.bundle, method, path, body)
     }
 
     fn mailbox_body_auth(
@@ -1576,6 +1837,37 @@ impl HomeSession<HttpHome> {
         let (home, auth) = self.wakeup_handle()?;
         home.wait_wakeup(&auth).await
     }
+}
+
+fn owner_header(
+    install: &Installation,
+    bundle: &ServerBundle,
+    method: &str,
+    path: &str,
+    body: &[u8],
+) -> Result<String> {
+    let scope = AuthScope::header(bundle.server_id, method, path, body);
+    let auth = install.mailbox_owner_auth(0, 1, now_unix(), scope)?;
+    Ok(ids::to_hex(&auth.encode()))
+}
+
+fn discovery_request(identity_id: IdentityId) -> HttpRequest {
+    HttpRequest {
+        method: "GET",
+        path: format!("/v1/discovery/{}", ids::to_hex(&identity_id)),
+        headers: vec![],
+        body: vec![],
+    }
+}
+
+fn decode_discovery(res: &HttpResponse) -> Result<Discovery> {
+    let rec = DiscoveryRecord::decode(check_body(res)?)?;
+    Ok(Discovery {
+        identity_public_key: rec.identity_public_key,
+        revocation_public_key: rec.revocation_public_key,
+        binding: rec.binding,
+        revocation: rec.revocation,
+    })
 }
 
 async fn fetch_bundle<T: HomeTransport>(transport: &T) -> Result<ServerBundle> {
@@ -1678,6 +1970,11 @@ pub struct HttpHome {
     anonymous: Arc<AtomicBool>,
 }
 
+/// Longest silence from a home that is still accepted.
+const STALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+/// Slowest upload that is still given time to finish.
+const MIN_UPLOAD_BYTES_SEC: u64 = 16 * 1024;
+
 impl HttpHome {
     pub fn new(base: impl Into<String>) -> Result<Self> {
         let base = base.into().trim_end_matches('/').to_string();
@@ -1694,10 +1991,11 @@ impl HttpHome {
         // dead host) hangs every send/fetch — which holds the engine lock
         // and stalls the shell — until TCP gives up minutes later. Fail fast
         // so the UI can report "server unreachable" instead of freezing.
+        // `call` bounds the rest: how long a reply may stall, not how long a
+        // large one may take.
         let client = reqwest::Client::builder()
             .http1_only()
             .connect_timeout(std::time::Duration::from_secs(8))
-            .timeout(std::time::Duration::from_secs(30))
             .use_preconfigured_tls(tls.as_ref().clone())
             .build()
             .map_err(|e| CoreError::Transport(e.to_string()))?;
@@ -1935,11 +2233,9 @@ impl HomeTransport for HttpHome {
         if req.method == "POST" {
             builder = builder.header("content-type", "application/cbor");
         }
-        let res = builder
-            .body(req.body)
-            .send()
-            .await
-            .map_err(|e| CoreError::Transport(e.to_string()))?;
+        // The answer starts after the whole request is up.
+        let upload = std::time::Duration::from_secs(req.body.len() as u64 / MIN_UPLOAD_BYTES_SEC);
+        let mut res = within(STALL_TIMEOUT + upload, builder.body(req.body).send()).await?;
         let status = res.status().as_u16();
         let mut headers = Vec::new();
         for (k, v) in res.headers() {
@@ -1947,17 +2243,26 @@ impl HomeTransport for HttpHome {
                 headers.push((k.as_str().to_string(), v.to_string()));
             }
         }
-        let body = res
-            .bytes()
-            .await
-            .map_err(|e| CoreError::Transport(e.to_string()))?
-            .to_vec();
+        let mut body = Vec::new();
+        while let Some(chunk) = within(STALL_TIMEOUT, res.chunk()).await? {
+            body.extend_from_slice(&chunk);
+        }
         Ok(HttpResponse {
             status,
             body,
             headers,
         })
     }
+}
+
+async fn within<T>(
+    limit: std::time::Duration,
+    step: impl Future<Output = reqwest::Result<T>>,
+) -> Result<T> {
+    tokio::time::timeout(limit, step)
+        .await
+        .map_err(|_| CoreError::Transport("home timed out".into()))?
+        .map_err(|e| CoreError::Transport(e.to_string()))
 }
 
 fn privacy_to_u64(mode: PrivacyMode) -> u64 {

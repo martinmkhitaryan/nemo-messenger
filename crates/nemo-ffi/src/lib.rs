@@ -4,18 +4,19 @@
 uniffi::setup_scaffolding!("nemo");
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use nemo_core::{
     classify_binding_gossip, decode, encode, invite_ttl_bucket, mailbox,
     messages_lost, open_group_file, seal_group_file, AppBody, AppHeader, AppMessage,
-    BindingGossipCheck, Call, CoreError, FileMeta, Group,
-    HomeSession, HostAccept, HostGroup, HttpHome, InboxRow, Installation, LocalSignal, PendingJoin,
-    PrivacyMode, TurnConfig, Vault, DISCOVERY_REFRESH_SECS,
+    BindingGossipCheck, Call, CoreError, FileMeta, Group, GroupOp, GroupOutbox,
+    HomeSession, HostAccept, HostGroup, HttpHome, InboxRow, Installation, Joining, LocalSignal,
+    PendingFile, PendingJoin, PrivacyMode, TimerLog, TurnConfig, Vault, DISCOVERY_REFRESH_SECS,
+    PREKEY_RESTOCK_BELOW,
 };
 use nemo_wire::cbor::{self, Value};
-use nemo_wire::envelope::{MessageType, TtlBucket};
+use nemo_wire::envelope::{MessageType, OuterEnvelope, TtlBucket};
 use nemo_wire::hostframe::AttachmentReserve;
 use nemo_wire::ids::{self, KEY_LEN};
 use nemo_wire::{
@@ -114,6 +115,24 @@ struct LiveGroup {
     host: HostGroup,
     mls: Group,
     nickname: String,
+    outbox: GroupOutbox,
+    refusal: Refusal,
+}
+
+/// The host refused a Commit we made on our own account, most likely because we
+/// are no longer in the group. Wait before the next, or every poll makes one.
+/// In-memory only: a restart tries once more.
+#[derive(Default)]
+struct Refusal {
+    tries: u64,
+    retry_at: u64,
+}
+
+/// Author of an incoming row. Empty for 1:1 and own rows.
+#[derive(Clone, Default)]
+struct Sender {
+    id: String,
+    name: String,
 }
 
 fn group_names(groups: &[LiveGroup]) -> std::collections::HashMap<String, String> {
@@ -169,11 +188,16 @@ struct Inner {
     groups: Vec<LiveGroup>,
     pending: HashMap<[u8; KEY_LEN], PendingEntry>,
     minted: HashMap<[u8; KEY_LEN], GroupInvite>,
-    /// Group display names received before the Welcome was processed.
-    /// Applied when the group joins; deliberately not persisted (the
-    /// admitter's name sync and the Welcome normally arrive together).
-    pending_names: HashMap<[u8; KEY_LEN], String>,
-    disappear: HashMap<String, u64>,
+    /// Names and messages of groups whose Welcome is still on its way.
+    joining: Joining,
+    disappear: HashMap<String, TimerLog>,
+    /// Group files still to be downloaded.
+    files: Vec<PendingFile>,
+    /// Rows that arrived while waiting for the group host. The next
+    /// `fetch_now` returns them; they are in `inbox` already.
+    fresh: Vec<DisplayRow>,
+    /// Revoked group members that are not contacts, until they are removed.
+    revoked_members: std::collections::HashSet<[u8; KEY_LEN]>,
     pending_invites: HashMap<String, PendingInvite>,
     live_call: Option<Arc<Call>>,
     call_peer: Option<String>,
@@ -183,8 +207,9 @@ struct Inner {
     /// Peers we already sent a capability intro to (avoid minting a token every send).
     intro_sent: std::collections::HashSet<[u8; KEY_LEN]>,
     /// Last `(binding_seq, server_id)` gossiped per peer. Binding state only
-    /// changes on rehome, and the transport is reliable, so repeats carry no
-    /// new information; the ADR-0006 tripwire still fires on every change.
+    /// changes on rehome and renewal, and the transport is reliable, so
+    /// repeats carry no new information; the ADR-0006 tripwire still fires on
+    /// every change.
     /// Deliberately not persisted: after a restart each peer gets one extra
     /// gossip on next contact (self-healing).
     gossip_sent: HashMap<ids::IdentityId, (u64, ids::ServerId)>,
@@ -197,6 +222,9 @@ struct Inner {
 #[derive(uniffi::Object)]
 pub struct NemoClient {
     inner: Arc<Mutex<Inner>>,
+    /// The current call, for audio. `inner` stays locked during network
+    /// requests, and sound cannot wait for those.
+    audio: Mutex<Weak<Call>>,
 }
 
 fn runtime() -> &'static tokio::runtime::Runtime {
@@ -228,17 +256,32 @@ fn lock_err() -> FfiError {
     FfiError::Core("lock".into())
 }
 
+/// Send our audio until the call ends. Start it once both sides have signaled:
+/// connecting is given only a limited time.
 fn pump_call(call: Arc<Call>) {
     runtime().spawn(async move {
-        if call.wait_connected().await.is_ok() {
-            let _ = call.start_audio_io();
-            loop {
-                if call.send_capture_frames(5).await.is_err() {
-                    break;
-                }
+        if call.wait_connected().await.is_err() {
+            // Never got through. `expire_now` reports the end.
+            let _ = call.close().await;
+            return;
+        }
+        let _ = call.start_audio_io();
+        while !call.is_closed() {
+            // A frame can fail while the network is switching.
+            if call.send_capture_frames(5).await.is_err() {
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
             }
         }
     });
+}
+
+/// End a call whose connection is gone, so that a new one can start.
+fn release_dead_call(inner: &mut Inner) {
+    if inner.live_call.as_ref().is_some_and(|c| c.is_closed()) {
+        if let Ok(end) = end_active_call(inner, now_unix()) {
+            inner.fresh.push(end);
+        }
+    }
 }
 
 fn pump_trickle(inner: Arc<Mutex<Inner>>, call: Arc<Call>, peer_hex: String) {
@@ -309,14 +352,22 @@ fn spawn_restock(inner: Arc<Mutex<Inner>>) {
             Ok(g) => g,
             Err(_) => return,
         };
-        let session = match guard.state.as_mut() {
-            Some(ClientState::Registered(session)) => session,
-            _ => return,
-        };
-        if block_on(session.restock_publish()).unwrap_or(0) > 0 {
-            let _ = persist(&guard);
-        }
+        let _ = restock(&mut guard, PREKEY_RESTOCK_BELOW);
     });
+}
+
+/// Bring the one-time prekey stock on the home server to `target`. They are
+/// saved before they are published, so a crash cannot leave the server handing
+/// out prekeys we no longer have.
+fn restock(inner: &mut Inner, target: usize) -> Result<(), FfiError> {
+    let blobs = block_on(inner.registered()?.mint_restock(target))?;
+    if blobs.is_empty() {
+        return Ok(());
+    }
+    persist(inner)?;
+    let published = block_on(inner.registered()?.publish_prekeys(&blobs));
+    persist(inner)?;
+    Ok(published?)
 }
 
 fn parse_card(card_or_uri: &str) -> Result<ContactCard, FfiError> {
@@ -473,6 +524,10 @@ fn send_own_contact_capability(
     now: u64,
 ) -> Result<(), FfiError> {
     let cap = block_on(session.mint_contact())?;
+    let mut intro = session
+        .install
+        .sign_capability_intro(peer, cap, session.hpke_public())?;
+    intro.home_host = Some(session.bundle.host.clone());
     let ptext = encode(&AppMessage {
         header: AppHeader {
             conv_seq: 0,
@@ -481,11 +536,7 @@ fn send_own_contact_capability(
         },
         body: AppBody::Capability {
             contact_capability: cap,
-            intro: Some(session.install.sign_capability_intro(
-                peer,
-                cap,
-                session.hpke_public(),
-            )?),
+            intro: Some(intro),
         },
     })?;
     block_on(session.send_to(&peer, TtlBucket::DEFAULT, &ptext, now))?;
@@ -508,7 +559,7 @@ fn ensure_intro_sent(
 
 /// Send our home-server binding gossip unless this exact `(binding_seq,
 /// server_id)` was already sent to this peer. Binding state only changes on
-/// rehome and delivery is reliable, so a repeat carries no new information —
+/// rehome and renewal, and delivery is reliable, so a repeat carries no new information —
 /// but every change is still broadcast immediately, preserving the
 /// anti-equivocation tripwire (ADR-0006). Returns whether a message was sent.
 fn send_cached_binding_gossip(
@@ -530,7 +581,7 @@ fn remap_conv_id(
     inbox: &mut [DisplayRow],
     next_seq: &mut HashMap<String, u64>,
     nicknames: &mut HashMap<String, String>,
-    disappear: &mut HashMap<String, u64>,
+    disappear: &mut HashMap<String, TimerLog>,
     from: &str,
     to: &str,
 ) {
@@ -549,8 +600,8 @@ fn remap_conv_id(
     if let Some(nick) = nicknames.remove(from) {
         nicknames.entry(to.to_string()).or_insert(nick);
     }
-    if let Some(secs) = disappear.remove(from) {
-        disappear.entry(to.to_string()).or_insert(secs);
+    if let Some(log) = disappear.remove(from) {
+        disappear.entry(to.to_string()).or_insert(log);
     }
 }
 
@@ -594,7 +645,12 @@ fn apply_binding_gossip(
     let conflict = match check {
         BindingGossipCheck::Match => false,
         BindingGossipCheck::Ahead => {
-            let _ = block_on(session.refresh_contact(&identity_id, now_unix()));
+            match block_on(session.refresh_contact(&identity_id, now_unix())) {
+                Ok(()) | Err(CoreError::BindingDowngrade | CoreError::IdentityMismatch) => {}
+                // Lookup failed, so there is nothing to compare. The next
+                // refresh or gossip settles it; do not alarm the user.
+                Err(_) => return None,
+            }
             match session.contacts.get(&identity_id) {
                 Some(contact)
                     if classify_binding_gossip(
@@ -630,6 +686,10 @@ fn persist(inner: &Inner) -> Result<(), FfiError> {
     let Some(vault) = inner.vault.as_ref() else {
         return Ok(());
     };
+    vault.atomically(|| save_all(inner, vault))
+}
+
+fn save_all(inner: &Inner, vault: &Vault) -> Result<(), FfiError> {
     match inner.state.as_ref() {
         Some(ClientState::Registered(session)) => {
             vault.save_home(&session.install, &session.snapshot())?;
@@ -654,6 +714,9 @@ fn persist(inner: &Inner) -> Result<(), FfiError> {
             vault.save_pending(&pending)?;
             let invites: Vec<_> = inner.minted.values().cloned().collect();
             vault.save_invites(&invites)?;
+            vault.save_group_outboxes(inner.groups.iter().map(|g| (&g.host.group_id, &g.outbox)))?;
+            vault.save_pending_files(&inner.files)?;
+            vault.save_joining(&inner.joining)?;
         }
         Some(ClientState::Local(install)) => {
             vault.save(install)?;
@@ -723,25 +786,58 @@ fn from_inbox_row(row: InboxRow) -> DisplayRow {
     }
 }
 
-/// Apply disappear timers to in-memory rows. Returns true if any row changed.
-fn apply_expire_inbox(inner: &mut Inner) -> bool {
+/// Record a change of the disappearing-message setting. It applies to messages
+/// after `seq`; earlier ones keep the setting they were sent with.
+fn set_timer(timers: &mut HashMap<String, TimerLog>, conv: &str, seq: u64, seconds: u64) {
+    let log = timers.entry(conv.to_owned()).or_default();
+    log.retain(|(s, _)| *s != seq);
+    let at = log.partition_point(|(s, _)| *s < seq);
+    log.insert(at, (seq, seconds));
+}
+
+/// Setting for new messages, in seconds. 0 = off.
+fn current_timer(timers: &HashMap<String, TimerLog>, conv: &str) -> u64 {
+    timers
+        .get(conv)
+        .and_then(|log| log.last())
+        .map_or(0, |(_, secs)| *secs)
+}
+
+/// Setting that was in force for the message `seq`.
+fn timer_of(timers: &HashMap<String, TimerLog>, conv: &str, seq: u64) -> u64 {
+    timers
+        .get(conv)
+        .and_then(|log| log.iter().rev().find(|(s, _)| *s < seq))
+        .map_or(0, |(_, secs)| *secs)
+}
+
+/// Blank the rows whose time is up and return them.
+fn expire_rows(inner: &mut Inner) -> Vec<DisplayRow> {
     let now = now_unix();
-    let timers = inner.disappear.clone();
-    let mut changed = false;
+    let mut expired = Vec::new();
     for row in inner.inbox.iter_mut() {
-        if row.hidden {
+        // A reaction goes together with the message it belongs to.
+        if row.hidden || row.kind == "reaction" {
             continue;
         }
-        let secs = timers.get(&row.conv_id).copied().unwrap_or(0);
+        let secs = timer_of(&inner.disappear, &row.conv_id, row.conv_seq);
         if secs > 0 && now.saturating_sub(row.displayed_at) >= secs {
             row.hidden = true;
             row.kind = "expired".into();
             row.text.clear();
             row.file_bytes.clear();
-            changed = true;
+            expired.push(row.clone());
         }
     }
-    changed
+    if !expired.is_empty() {
+        inner.inbox.retain(|r| {
+            r.kind != "reaction"
+                || !expired
+                    .iter()
+                    .any(|e| e.conv_id == r.conv_id && e.conv_seq == r.target)
+        });
+    }
+    expired
 }
 
 fn empty_inner(
@@ -762,8 +858,11 @@ fn empty_inner(
         groups: Vec::new(),
         pending: HashMap::new(),
         minted: HashMap::new(),
-        pending_names: HashMap::new(),
+        joining: Joining::default(),
         disappear: HashMap::new(),
+        files: Vec::new(),
+        fresh: Vec::new(),
+        revoked_members: std::collections::HashSet::new(),
         pending_invites: HashMap::new(),
         live_call: None,
         call_peer: None,
@@ -778,14 +877,17 @@ fn empty_inner(
 
 fn load_live_groups(vault: &Vault, install: &Installation, hosts: &[HostGroup]) -> Vec<LiveGroup> {
     let mls = vault.load_groups(install).unwrap_or_default();
+    let mut outboxes = vault.load_group_outboxes().unwrap_or_default();
     hosts
         .iter()
         .cloned()
         .zip(mls)
         .map(|(host, mls)| LiveGroup {
+            outbox: outboxes.remove(&host.group_id).unwrap_or_default(),
             host,
             mls,
             nickname: String::new(),
+            refusal: Refusal::default(),
         })
         .collect()
 }
@@ -845,6 +947,8 @@ fn mint_invite(
 }
 
 const MAILBOX_MLS_RETRIES: u8 = 8;
+/// Bound on [`Joining::early`], for a join that is never answered.
+const EARLY_ROWS_MAX: usize = 1000;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum MlsRowFate {
@@ -856,11 +960,12 @@ fn apply_group_mailbox_row(
     session: &mut HomeSession<HttpHome>,
     groups: &mut Vec<LiveGroup>,
     pending: &mut HashMap<[u8; KEY_LEN], PendingEntry>,
-    pending_names: &mut HashMap<[u8; KEY_LEN], String>,
+    joining: &mut Joining,
     inbox: &mut Vec<DisplayRow>,
     next_seq: &mut HashMap<String, u64>,
     nicknames: &HashMap<String, String>,
-    disappear: &mut HashMap<String, u64>,
+    disappear: &mut HashMap<String, TimerLog>,
+    files: &mut Vec<PendingFile>,
     group_read: &mut HashMap<String, HashMap<String, u64>>,
     self_id: &str,
     new_rows: &mut Vec<DisplayRow>,
@@ -891,12 +996,34 @@ fn apply_group_mailbox_row(
                                 host_base: session.home_base.clone(),
                             };
                             session.remember_group(live.clone());
-                            let nickname = pending_names.remove(&gid).unwrap_or_default();
+                            let nickname = joining.names.remove(&gid).unwrap_or_default();
+                            let mls_id = mls.mls_group_id().to_vec();
                             groups.push(LiveGroup {
                                 host: live,
                                 mls,
                                 nickname,
+                                outbox: GroupOutbox::default(),
+                                refusal: Refusal::default(),
                             });
+                            let (ours, rest) = std::mem::take(&mut joining.early)
+                                .into_iter()
+                                .partition::<Vec<_>, _>(|e| {
+                                    Group::stream_position(e).is_ok_and(|(id, _)| id == mls_id)
+                                });
+                            if !pending.is_empty() {
+                                joining.early = rest;
+                            }
+                            let mut lost = false;
+                            for inner in ours {
+                                let early = nemo_core::MailboxRow { seq: row.seq, inner };
+                                lost |= apply_group_mailbox_row(
+                                    session, groups, pending, joining, inbox, next_seq, nicknames,
+                                    disappear, files, group_read, self_id, new_rows, &early,
+                                ) == MlsRowFate::Retry;
+                            }
+                            if lost {
+                                new_rows.push(lost_marker(inbox, next_seq));
+                            }
                             return MlsRowFate::Done;
                         }
                         Err(_) => {
@@ -920,28 +1047,6 @@ fn apply_group_mailbox_row(
                 return MlsRowFate::Done;
             }
         }
-        let mut retry = false;
-        let msg_epoch = Group::handshake_message_epoch(&row.inner).ok();
-        for g in groups.iter_mut() {
-            match g
-                .mls
-                .apply_handshake_from_mailbox(session.install.mls_provider(), &row.inner)
-            {
-                Ok(_) => return MlsRowFate::Done,
-                // An own Commit is merged before the host echo comes back.
-                // That echo is a past epoch and will never apply; retrying it
-                // blocks every later mailbox row, including group read marks.
-                Err(CoreError::MlsWrongEpoch)
-                    if msg_epoch.is_some_and(|ep| ep < g.mls.epoch()) => {}
-                Err(e) if e.mls_retryable() => retry = true,
-                Err(_) => {}
-            }
-        }
-        return if retry {
-            MlsRowFate::Retry
-        } else {
-            MlsRowFate::Done
-        };
     }
     if ty == MessageType::SigningKeyReplace {
         if let Ok(body) = mailbox::expect_type(&row.inner, MessageType::SigningKeyReplace) {
@@ -951,32 +1056,54 @@ fn apply_group_mailbox_row(
         }
         return MlsRowFate::Done;
     }
-    if ty == MessageType::MlsApp {
-        let mut retry = false;
-        let mut opened = None;
-        for g in groups.iter_mut() {
-            match g.mls.decrypt_from_mailbox_with_sender(
-                session.install.mls_provider(),
-                &row.inner,
-            ) {
-                Ok((plaintext, sender)) => {
-                    opened = Some((g.host.clone(), plaintext, sender));
-                    break;
-                }
-                Err(e) if e.mls_retryable() => retry = true,
-                Err(_) => {}
+    if !matches!(
+        ty,
+        MessageType::MlsHandshake | MessageType::RemoveBundle | MessageType::MlsApp
+    ) {
+        return MlsRowFate::Done;
+    }
+    let Ok((mls_id, epoch)) = Group::stream_position(&row.inner) else {
+        return MlsRowFate::Done;
+    };
+    let Some(g) = groups.iter_mut().find(|g| g.mls.mls_group_id() == mls_id) else {
+        // The host sends us copies as soon as we are admitted, but the Welcome
+        // waits for the member who admits us. Keep them until it comes.
+        if !pending.is_empty() {
+            if joining.early.len() >= EARLY_ROWS_MAX {
+                joining.early.remove(0);
             }
+            joining.early.push(row.inner.clone());
         }
-        if opened.is_none() {
-            return if retry {
-                MlsRowFate::Retry
-            } else {
-                MlsRowFate::Done
-            };
-        }
-        let Some((host, plaintext, sender)) = opened else {
+        return MlsRowFate::Done;
+    };
+    if ty != MessageType::MlsApp {
+        // The first Commit of an epoch counts. This one came second, or it is
+        // one of ours that was appended twice.
+        if epoch < g.mls.epoch() {
             return MlsRowFate::Done;
+        }
+        let provider = session.install.mls_provider();
+        let applied = if ty == MessageType::RemoveBundle {
+            g.mls
+                .apply_remove_from_mailbox(provider, &g.host.group_id, &row.inner)
+        } else {
+            g.mls.apply_handshake_from_mailbox(provider, &row.inner)
         };
+        return match applied.and_then(|outcome| g.outbox.settle(outcome)) {
+            Err(e) if e.mls_retryable() => MlsRowFate::Retry,
+            _ => MlsRowFate::Done,
+        };
+    }
+    {
+        let (plaintext, sender) = match g
+            .mls
+            .decrypt_from_mailbox_with_sender(session.install.mls_provider(), &row.inner)
+        {
+            Ok(opened) => opened,
+            Err(e) if e.mls_retryable() => return MlsRowFate::Retry,
+            Err(_) => return MlsRowFate::Done,
+        };
+        let host = g.host.clone();
         let sender_hex = ids::to_hex(&sender);
         let sender_name = nicknames.get(&sender_hex).cloned().unwrap_or_default();
         match decode(&plaintext) {
@@ -984,7 +1111,7 @@ fn apply_group_mailbox_row(
                 header,
                 body: AppBody::Text { text },
             }) => {
-                let mut out = push_text(
+                new_rows.push(push_text(
                     inbox,
                     next_seq,
                     ids::to_hex(&host.group_id),
@@ -993,10 +1120,11 @@ fn apply_group_mailbox_row(
                     header.sent_at,
                     header.reply_to.unwrap_or(0),
                     false,
-                );
-                out.sender_id = sender_hex;
-                out.sender_name = sender_name;
-                new_rows.push(out);
+                    Sender {
+                        id: sender_hex,
+                        name: sender_name,
+                    },
+                ));
             }
             Ok(AppMessage {
                 header,
@@ -1007,25 +1135,23 @@ fn apply_group_mailbox_row(
                         fetch_token: Some(token),
                     },
             }) => {
-                if let Ok(blob) = block_on(session.fetch_file(host.group_id, &host.cred, token)) {
-                    if let Ok(bytes) = open_group_file(&enc_file, &blob) {
-                        let mut out = push_file(
-                            inbox,
-                            next_seq,
-                            ids::to_hex(&host.group_id),
-                            header.conv_seq,
-                            header.sent_at,
-                            meta,
-                            bytes,
-                            ids::to_hex(&token),
-                            header.reply_to.unwrap_or(0),
-                            false,
-                        );
-                        out.sender_id = sender_hex;
-                        out.sender_name = sender_name;
-                        new_rows.push(out);
-                    }
-                }
+                note_seq(next_seq, &ids::to_hex(&host.group_id), header.conv_seq);
+                files.push(PendingFile {
+                    group_id: host.group_id,
+                    token,
+                    key: enc_file,
+                    meta,
+                    conv_seq: header.conv_seq,
+                    sent_at: header.sent_at,
+                    reply_to: header.reply_to.unwrap_or(0),
+                    sender_id: sender_hex,
+                    since: now_unix(),
+                    tries: 0,
+                    retry_at: 0,
+                });
+                new_rows.extend(fetch_group_files(
+                    session, groups, files, inbox, next_seq, nicknames,
+                ));
             }
             Ok(AppMessage {
                 header,
@@ -1074,6 +1200,7 @@ fn apply_group_mailbox_row(
                 body: AppBody::Delete { target },
             }) => {
                 let conv = ids::to_hex(&host.group_id);
+                files.retain(|f| f.group_id != host.group_id || f.conv_seq != target);
                 remove_target(inbox, &conv, target);
                 let seq = *next_seq.get(&conv).unwrap_or(&0);
                 if header.conv_seq > seq {
@@ -1086,7 +1213,7 @@ fn apply_group_mailbox_row(
                 body: AppBody::Disappear { seconds },
             }) => {
                 let conv = ids::to_hex(&host.group_id);
-                disappear.insert(conv.clone(), seconds);
+                set_timer(disappear, &conv, header.conv_seq, seconds);
                 new_rows.push(push_control(
                     inbox,
                     next_seq,
@@ -1144,51 +1271,844 @@ fn apply_group_mailbox_row(
             }
             _ => {}
         }
-        return MlsRowFate::Done;
-    }
-    if ty == MessageType::RemoveBundle {
-        let mut retry = false;
-        for g in groups.iter_mut() {
-            match g.mls.apply_remove_from_mailbox(
-                session.install.mls_provider(),
-                &g.host.group_id,
-                &row.inner,
-            ) {
-                Ok(_) => return MlsRowFate::Done,
-                Err(e) if e.mls_retryable() => retry = true,
-                Err(_) => {}
-            }
-        }
-        return if retry {
-            MlsRowFate::Retry
-        } else {
-            MlsRowFate::Done
-        };
     }
     MlsRowFate::Done
 }
 
-fn flush_mls_update(
-    session: &mut HomeSession<HttpHome>,
-    g: &mut LiveGroup,
-) -> Result<(), FfiError> {
-    if g.mls.has_pending_commit() {
-        return Ok(());
+/// A group file nobody could download for this long is not coming.
+const FILE_GIVE_UP_SECS: u64 = 30 * 24 * 3600;
+
+/// The server understood the request and said no. Asking again will not help.
+fn refused(err: &CoreError) -> bool {
+    match err {
+        CoreError::Denied | CoreError::AlreadyRegistered => true,
+        CoreError::HomeHttp(status) => {
+            (400..500).contains(status) && !matches!(status, 408 | 425 | 429)
+        }
+        _ => false,
     }
-    if let Some(hs) = g
+}
+
+/// Wait before attempt `tries + 1`: doubles from `first` up to an hour.
+fn backoff_secs(first: u64, tries: u64) -> u64 {
+    (first << tries.min(12)).min(3600)
+}
+
+/// Download the group files that are due. A file whose download fails is tried
+/// again later; one that is gone for good is shown without its content.
+fn fetch_group_files(
+    session: &HomeSession<HttpHome>,
+    groups: &[LiveGroup],
+    files: &mut Vec<PendingFile>,
+    inbox: &mut Vec<DisplayRow>,
+    next_seq: &mut HashMap<String, u64>,
+    nicknames: &HashMap<String, String>,
+) -> Vec<DisplayRow> {
+    let mut rows = Vec::new();
+    files.retain_mut(|f| {
+        let now = now_unix();
+        if now < f.retry_at {
+            return true;
+        }
+        let host = groups
+            .iter()
+            .map(|g| &g.host)
+            .find(|h| h.group_id == f.group_id);
+        let bytes = match host {
+            Some(h) => match block_on(session.fetch_file(h.group_id, &h.cred, f.token)) {
+                Ok(blob) => open_group_file(&f.key, &blob).unwrap_or_default(),
+                Err(e) if !refused(&e) && now.saturating_sub(f.since) < FILE_GIVE_UP_SECS => {
+                    f.retry_at = now + backoff_secs(5, f.tries);
+                    f.tries += 1;
+                    return true;
+                }
+                Err(_) => Vec::new(),
+            },
+            None => Vec::new(),
+        };
+        rows.push(push_file(
+            inbox,
+            next_seq,
+            ids::to_hex(&f.group_id),
+            f.conv_seq,
+            f.sent_at,
+            f.meta.clone(),
+            bytes,
+            ids::to_hex(&f.token),
+            f.reply_to,
+            false,
+            Sender {
+                name: nicknames.get(&f.sender_id).cloned().unwrap_or_default(),
+                id: f.sender_id.clone(),
+            },
+        ));
+        false
+    });
+    rows
+}
+
+fn retry_group_files(inner: &mut Inner) -> Vec<DisplayRow> {
+    let Inner {
+        state,
+        groups,
+        files,
+        inbox,
+        next_seq,
+        nicknames,
+        ..
+    } = inner;
+    match state {
+        Some(ClientState::Registered(session)) => {
+            fetch_group_files(session, groups, files, inbox, next_seq, nicknames)
+        }
+        _ => Vec::new(),
+    }
+}
+
+// Commits (ADR-0017). The host decides their order, so an own Commit takes
+// effect only when it comes back in the stream. Until then `LiveGroup::outbox`
+// remembers it: it can be appended again if it got lost on the way, and staged
+// again if another member's Commit came first.
+
+/// The Commit is in the stream, but did not come back.
+const ECHO_OVERDUE_SECS: u64 = 600;
+
+fn group_parts<'a>(
+    inner: &'a mut Inner,
+    group_id: &[u8; KEY_LEN],
+) -> Result<(&'a mut HomeSession<HttpHome>, &'a mut LiveGroup), FfiError> {
+    let Inner { state, groups, .. } = inner;
+    let session = match state {
+        Some(ClientState::Registered(session)) => session,
+        Some(ClientState::Local(_)) => return Err(CoreError::NotRegistered.into()),
+        None => return Err(FfiError::Core("busy".into())),
+    };
+    let g = groups
+        .iter_mut()
+        .find(|g| g.host.group_id == *group_id)
+        .ok_or_else(|| FfiError::Core("unknown group".into()))?;
+    Ok((session, g))
+}
+
+/// Tells the user that something could not be received.
+fn lost_marker(inbox: &mut Vec<DisplayRow>, next_seq: &mut HashMap<String, u64>) -> DisplayRow {
+    push_control(
+        inbox,
+        next_seq,
+        "system".into(),
+        0,
+        now_unix(),
+        "lost",
+        String::new(),
+        0,
+        false,
+    )
+}
+
+fn change_under_way(inner: &mut Inner, group_id: &[u8; KEY_LEN]) -> bool {
+    group_parts(inner, group_id).is_ok_and(|(_, g)| g.outbox.change.is_some())
+}
+
+/// Stage a Commit, save it, and append it to the group stream. It is saved
+/// first because the echo of a Commit this vault does not know cannot be
+/// applied, which would cut us off from the group.
+fn start_change(
+    inner: &mut Inner,
+    group_id: &[u8; KEY_LEN],
+    op: GroupOp,
+) -> Result<(), FfiError> {
+    let (session, g) = group_parts(inner, group_id)?;
+    if g.outbox.change.is_some() {
+        return Err(CoreError::PendingCommit.into());
+    }
+    g.outbox.change = g
         .mls
-        .maybe_self_update(session.install.mls_provider(), SystemTime::now())?
-    {
-        block_on(session.group_append(
-            g.host.group_id,
-            &g.host.cred,
-            MessageType::MlsHandshake,
-            hs.clone(),
-        ))?;
-        g.mls
-            .apply_handshake(session.install.mls_provider(), &hs)?;
+        .stage(session.install.mls_provider(), *group_id, op)?;
+    if let Err(e) = persist(inner) {
+        drop_change(inner, group_id);
+        return Err(e);
+    }
+    append_change(inner, group_id)
+}
+
+fn append_change(inner: &mut Inner, group_id: &[u8; KEY_LEN]) -> Result<(), FfiError> {
+    let (session, g) = group_parts(inner, group_id)?;
+    let Some(change) = g.outbox.change.as_mut() else {
+        return Ok(());
+    };
+    let sent = block_on(session.group_append(
+        *group_id,
+        &g.host.cred,
+        change.message_type(),
+        change.body.clone(),
+    ));
+    let wait = match &sent {
+        Ok(_) => ECHO_OVERDUE_SECS,
+        // It may or may not be in the stream. Appending it twice is harmless:
+        // everyone skips the second copy.
+        Err(_) => backoff_secs(30, change.tries),
+    };
+    change.retry_at = now_unix() + wait;
+    change.tries += 1;
+    match sent {
+        Ok(_) => {
+            g.refusal = Refusal::default();
+            Ok(())
+        }
+        Err(e) => {
+            if refused(&e) {
+                g.refusal.retry_at = now_unix() + backoff_secs(60, g.refusal.tries);
+                g.refusal.tries += 1;
+                drop_change(inner, group_id);
+            }
+            Err(e.into())
+        }
+    }
+}
+
+fn drop_change(inner: &mut Inner, group_id: &[u8; KEY_LEN]) {
+    if let Ok((session, g)) = group_parts(inner, group_id) {
+        let _ = g.mls.discard_pending(session.install.mls_provider());
+        g.outbox.change = None;
+    }
+    let _ = persist(inner);
+}
+
+/// Take an unfinished change one step further.
+fn advance_change(inner: &mut Inner, group_id: &[u8; KEY_LEN]) -> Result<(), FfiError> {
+    let (_, g) = group_parts(inner, group_id)?;
+    if let Some(change) = &g.outbox.change {
+        if change.body.is_empty() {
+            // Another member's Commit came first. A key update can wait for
+            // the next one; the rest is staged again on top of it.
+            let op = change.op.clone();
+            g.outbox.change = None;
+            if op != GroupOp::Update {
+                start_change(inner, group_id, op)?;
+            }
+        } else if now_unix() >= change.retry_at {
+            append_change(inner, group_id)?;
+        }
+    }
+    send_welcomes(inner, group_id)
+}
+
+fn send_welcomes(inner: &mut Inner, group_id: &[u8; KEY_LEN]) -> Result<(), FfiError> {
+    let (session, g) = group_parts(inner, group_id)?;
+    g.outbox.welcomes.retain(|bytes| {
+        let Ok(outer) = OuterEnvelope::decode(bytes) else {
+            return false;
+        };
+        matches!(block_on(session.post_envelope(&outer)), Err(e) if !refused(&e))
+    });
+    Ok(())
+}
+
+/// Fetch until our Commit is back from the host, for about two seconds at most.
+/// Usually the first fetch has it. If not, a later poll finishes the change.
+fn await_change(inner: &mut Inner, group_id: &[u8; KEY_LEN]) {
+    for pause_ms in [0, 50, 150, 300, 500, 1000] {
+        if !change_under_way(inner, group_id) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(pause_ms));
+        let Ok((rows, _)) = fetch_mailbox_rows(inner) else {
+            return;
+        };
+        inner.fresh.extend(rows);
+        let _ = advance_change(inner, group_id);
+    }
+}
+
+/// Make room for a new Commit: there can be only one at a time.
+fn finish_change(inner: &mut Inner, group_id: &[u8; KEY_LEN]) -> Result<(), FfiError> {
+    await_change(inner, group_id);
+    if change_under_way(inner, group_id) {
+        return Err(CoreError::PendingCommit.into());
     }
     Ok(())
+}
+
+/// Commits staged by an earlier version that never reached the host. They
+/// would block every later change. Call only when no echo is waiting.
+fn discard_untracked_commits(inner: &mut Inner) {
+    let Some(ClientState::Registered(session)) = inner.state.as_ref() else {
+        return;
+    };
+    for g in inner.groups.iter_mut() {
+        if g.outbox.change.is_none() && g.mls.has_pending_commit() {
+            let _ = g.mls.discard_pending(session.install.mls_provider());
+        }
+    }
+}
+
+/// Start our periodic key update if it is due and nothing else is under way.
+fn update_if_due(inner: &mut Inner, group_id: &[u8; KEY_LEN]) -> Result<(), FfiError> {
+    let (_, g) = group_parts(inner, group_id)?;
+    let now = SystemTime::now();
+    let due = g.mls.needs_scheduled_update(now) || g.mls.needs_online_update(now);
+    let refused = now_unix() < g.refusal.retry_at;
+    if !due || refused || g.outbox.change.is_some() || g.mls.has_pending_commit() {
+        return Ok(());
+    }
+    start_change(inner, group_id, GroupOp::Update)
+}
+
+/// Before a message goes out: check the members and update our keys if due.
+/// This can fetch mail, so pick the message's `conv_seq` afterwards.
+fn prepare_group_send(inner: &mut Inner, group_id_hex: &str) -> Result<(), FfiError> {
+    let group_id = parse_identity_id(group_id_hex)?;
+    let (session, g) = group_parts(inner, &group_id)?;
+    refresh_group_members(session, &g.mls)?;
+    update_if_due(inner, &group_id)?;
+    await_change(inner, &group_id);
+    Ok(())
+}
+
+/// Fetch and apply one batch of mailbox rows, save them, then acknowledge them.
+/// The flag is true when the mailbox had nothing more.
+fn fetch_mailbox_rows(inner: &mut Inner) -> Result<(Vec<DisplayRow>, bool), FfiError> {
+    let (new_rows, ack_needed) = {
+        let Inner {
+            state,
+            groups,
+            pending,
+            inbox,
+            next_seq,
+            acked,
+            read,
+            group_read,
+            nicknames,
+            disappear,
+            files,
+            pending_invites,
+            live_call,
+            call_peer,
+            call_connected,
+            gossip_sent,
+            joining,
+            mailbox_retries,
+            ..
+        } = &mut *inner;
+        let session = match state {
+            Some(ClientState::Registered(session)) => session,
+            Some(ClientState::Local(_)) => return Err(CoreError::NotRegistered.into()),
+            None => return Err(FfiError::Core("busy".into())),
+        };
+        let self_hex = ids::to_hex(&session.identity_id());
+        let last_acked = session.cursor;
+        let _ = block_on(session.pump_cover());
+        let rows = block_on(session.fetch_mailbox())?;
+        if rows.is_empty() {
+            return Ok((Vec::new(), true));
+        }
+        {
+            let contacts: Vec<_> = session.contacts.keys().copied().collect();
+            let mut new_rows = Vec::new();
+            if let Some(first) = rows.first() {
+                if messages_lost(last_acked, first.seq) {
+                    new_rows.push(lost_marker(inbox, next_seq));
+                }
+            }
+            let mut ack_upto = last_acked;
+            for row in &rows {
+                match apply_group_mailbox_row(
+                    session,
+                    groups,
+                    pending,
+                    joining,
+                    inbox,
+                    next_seq,
+                    nicknames,
+                    disappear,
+                    files,
+                    group_read,
+                    &self_hex,
+                    &mut new_rows,
+                    row,
+                ) {
+                    MlsRowFate::Done => {
+                        mailbox_retries.remove(&row.seq);
+                        ack_upto = row.seq;
+                    }
+                    MlsRowFate::Retry => {
+                        let n = mailbox_retries.entry(row.seq).or_insert(0);
+                        *n = n.saturating_add(1);
+                        if *n >= MAILBOX_MLS_RETRIES {
+                            mailbox_retries.remove(&row.seq);
+                            new_rows.push(lost_marker(inbox, next_seq));
+                            ack_upto = row.seq;
+                        } else {
+                            break;
+                        }
+                    }
+                }
+            }
+            session.cursor = ack_upto;
+            let mut gossip = Vec::new();
+            let mut acks: HashMap<[u8; KEY_LEN], u64> = HashMap::new();
+            for row in &rows {
+                if row.seq > ack_upto {
+                    continue;
+                }
+                match block_on(session.install.decrypt_incoming(&row.inner, &contacts)) {
+                    Ok((peer, plaintext)) => match decode(&plaintext) {
+                        Ok(AppMessage {
+                            header,
+                            body: AppBody::Text { text },
+                        }) => {
+                            gossip.push(peer);
+                            let upto = header.conv_seq;
+                            acks.entry(peer)
+                                .and_modify(|u| {
+                                    if upto > *u {
+                                        *u = upto;
+                                    }
+                                })
+                                .or_insert(upto);
+                            new_rows.push(push_text(
+                                inbox,
+                                next_seq,
+                                ids::to_hex(&peer),
+                                header.conv_seq,
+                                text,
+                                header.sent_at,
+                                header.reply_to.unwrap_or(0),
+                                false,
+                                Sender::default(),
+                            ));
+                        }
+                        Ok(AppMessage {
+                            header,
+                            body:
+                                AppBody::Attachment {
+                                    enc_file,
+                                    meta,
+                                    fetch_token: None,
+                                },
+                        }) => {
+                            new_rows.push(push_file(
+                                inbox,
+                                next_seq,
+                                ids::to_hex(&peer),
+                                header.conv_seq,
+                                header.sent_at,
+                                meta,
+                                enc_file,
+                                String::new(),
+                                header.reply_to.unwrap_or(0),
+                                false,
+                                Sender::default(),
+                            ));
+                        }
+                        Ok(AppMessage {
+                            body: AppBody::Capability {
+                                contact_capability,
+                                intro,
+                            },
+                            ..
+                        }) => {
+                            let from_hex = ids::to_hex(&peer);
+                            match session.apply_contact_capability(
+                                peer,
+                                contact_capability,
+                                intro,
+                                now_unix(),
+                            ) {
+                                Ok(real) => {
+                                    let real_hex = ids::to_hex(&real);
+                                    remap_conv_id(
+                                        inbox,
+                                        next_seq,
+                                        nicknames,
+                                        disappear,
+                                        &from_hex,
+                                        &real_hex,
+                                    );
+                                    for row in new_rows.iter_mut() {
+                                        if row.conv_id == from_hex {
+                                            row.conv_id = real_hex.clone();
+                                        }
+                                    }
+                                }
+                                Err(_) => {}
+                            }
+                        }
+                        Ok(AppMessage {
+                            header,
+                            body: AppBody::Reaction { target, emoji },
+                        }) => {
+                            let peer_hex = ids::to_hex(&peer);
+                            let sender_name =
+                                nicknames.get(&peer_hex).cloned().unwrap_or_default();
+                            // Toggle-off: same author + emoji already present removes it.
+                            if take_matching_reaction(
+                                inbox,
+                                &peer_hex,
+                                target,
+                                &emoji,
+                                false,
+                                &peer_hex,
+                            ) {
+                                // Advance the seq cursor so receipts stay correct,
+                                // but return only a transient marker (never stored,
+                                // never a bubble).
+                                let seq = *next_seq.get(&peer_hex).unwrap_or(&0);
+                                if header.conv_seq > seq {
+                                    next_seq.insert(peer_hex.clone(), header.conv_seq);
+                                }
+                                new_rows.push(reaction_removed_marker(
+                                    peer_hex,
+                                    target,
+                                    emoji,
+                                    header.sent_at,
+                                    false,
+                                ));
+                            } else {
+                                let mut out = push_control(
+                                    inbox,
+                                    next_seq,
+                                    peer_hex.clone(),
+                                    header.conv_seq,
+                                    header.sent_at,
+                                    "reaction",
+                                    emoji.clone(),
+                                    target,
+                                    false,
+                                );
+                                out.sender_id = peer_hex;
+                                out.sender_name = sender_name;
+                                // Patch the stored row too (push_control leaves it empty).
+                                if let Some(stored) = inbox.iter_mut().find(|r| {
+                                    r.conv_id == out.conv_id
+                                        && r.conv_seq == out.conv_seq
+                                        && r.kind == "reaction"
+                                }) {
+                                    stored.sender_id = out.sender_id.clone();
+                                    stored.sender_name = out.sender_name.clone();
+                                }
+                                new_rows.push(out);
+                            }
+                        }
+                        Ok(AppMessage {
+                            header,
+                            body: AppBody::Delete { target },
+                        }) => {
+                            let peer_hex = ids::to_hex(&peer);
+                            remove_target(inbox, &peer_hex, target);
+                            // Advance cursor without storing a bubble: the
+                            // deleted message is gone and must not be
+                            // fetched back.
+                            let seq = *next_seq.get(&peer_hex).unwrap_or(&0);
+                            if header.conv_seq > seq {
+                                next_seq.insert(peer_hex.clone(), header.conv_seq);
+                            }
+                            new_rows.push(removed_marker(
+                                peer_hex,
+                                target,
+                                header.sent_at,
+                                false,
+                            ));
+                        }
+                        Ok(AppMessage {
+                            header,
+                            body: AppBody::Disappear { seconds },
+                        }) => {
+                            let conv = ids::to_hex(&peer);
+                            set_timer(disappear, &conv, header.conv_seq, seconds);
+                            new_rows.push(push_control(
+                                inbox,
+                                next_seq,
+                                conv,
+                                header.conv_seq,
+                                header.sent_at,
+                                "disappear",
+                                seconds.to_string(),
+                                0, false
+                            ));
+                        }
+                        Ok(AppMessage {
+                            body: AppBody::GroupName { group_id, name },
+                            ..
+                        }) => {
+                            // Silent metadata sync (no bubble): name the
+                            // group if already joined, else stash until
+                            // the Welcome is processed below.
+                            if !name.is_empty() {
+                                if let Some(g) = groups
+                                    .iter_mut()
+                                    .find(|g| g.host.group_id == group_id)
+                                {
+                                    g.nickname = name;
+                                } else {
+                                    joining.names.insert(group_id, name);
+                                }
+                            }
+                        }
+                        Ok(AppMessage {
+                            body: AppBody::ProtocolAck { upto },
+                            ..
+                        }) => {
+                            // Read receipt: peer decrypted everything up to
+                            // `upto` in this conversation. Clamp to what
+                            // exists locally so a faulty peer cannot mark
+                            // unsent messages delivered.
+                            let peer_hex = ids::to_hex(&peer);
+                            let known = *next_seq.get(&peer_hex).unwrap_or(&0);
+                            let mark = upto.min(known);
+                            acked
+                                .entry(peer_hex)
+                                .and_modify(|u| *u = (*u).max(mark))
+                                .or_insert(mark);
+                        }
+                        Ok(AppMessage {
+                            body: AppBody::Read { upto },
+                            ..
+                        }) => {
+                            // Human-read receipt: peer viewed everything up
+                            // to `upto`. Same clamp as protocol_ack.
+                            // Group reads arrive on the MLS path above.
+                            let peer_hex = ids::to_hex(&peer);
+                            let known = *next_seq.get(&peer_hex).unwrap_or(&0);
+                            let mark = upto.min(known);
+                            read
+                                .entry(peer_hex)
+                                .and_modify(|u| *u = (*u).max(mark))
+                                .or_insert(mark);
+                        }
+                        Ok(AppMessage {
+                            header,
+                            body:
+                                AppBody::CallInvite {
+                                    call_id,
+                                    sdp,
+                                    dtls_fp,
+                                    ice,
+                                    expires_at,
+                                },
+                        }) => {
+                            let hex = ids::to_hex(&call_id);
+                            let peer_hex = ids::to_hex(&peer);
+                            if expires_at > now_unix() && session.calls_allowed() {
+                                pending_invites.insert(
+                                    hex.clone(),
+                                    PendingInvite {
+                                        peer: peer_hex.clone(),
+                                        signal: LocalSignal {
+                                            call_id,
+                                            sdp,
+                                            dtls_fp,
+                                            ice,
+                                        },
+                                        expires_at,
+                                    },
+                                );
+                                let _ = emit_call(
+                                    session,
+                                    inbox,
+                                    next_seq,
+                                    peer_hex.clone(),
+                                    AppBody::CallRinging { call_id },
+                                    "call_ringing",
+                                    now_unix(),
+                                    false,
+                                );
+                            }
+                            new_rows.push(push_control(
+                                inbox,
+                                next_seq,
+                                peer_hex,
+                                header.conv_seq,
+                                header.sent_at,
+                                "call_invite",
+                                hex,
+                                0, false
+                            ));
+                        }
+                        Ok(AppMessage {
+                            header,
+                            body:
+                                AppBody::CallAnswer {
+                                    call_id,
+                                    sdp,
+                                    dtls_fp,
+                                    ice,
+                                },
+                        }) => {
+                            if let Some(call) = live_call.as_ref().filter(|call| {
+                                call.call_id() == call_id && *call_peer == Some(ids::to_hex(&peer))
+                            }) {
+                                let sig = LocalSignal {
+                                    call_id,
+                                    sdp,
+                                    dtls_fp,
+                                    ice,
+                                };
+                                if !*call_connected && block_on(call.apply_answer(&sig)).is_ok() {
+                                    *call_connected = true;
+                                    pump_call(Arc::clone(call));
+                                }
+                            }
+                            new_rows.push(push_control(
+                                inbox,
+                                next_seq,
+                                ids::to_hex(&peer),
+                                header.conv_seq,
+                                header.sent_at,
+                                "call_answer",
+                                ids::to_hex(&call_id),
+                                0, false
+                            ));
+                        }
+                        Ok(AppMessage {
+                            body: AppBody::CallIce { call_id, ice },
+                            ..
+                        }) => {
+                            if let Some(call) = live_call.as_ref() {
+                                if call.call_id() == call_id {
+                                    let _ = block_on(call.add_remote_ice(&ice));
+                                }
+                            }
+                        }
+                        Ok(AppMessage {
+                            header,
+                            body: AppBody::CallRinging { call_id },
+                        }) => {
+                            new_rows.push(push_control(
+                                inbox,
+                                next_seq,
+                                ids::to_hex(&peer),
+                                header.conv_seq,
+                                header.sent_at,
+                                "call_ringing",
+                                ids::to_hex(&call_id),
+                                0, false
+                            ));
+                        }
+                        Ok(AppMessage {
+                            header,
+                            body: AppBody::CallEnd { call_id },
+                        }) => {
+                            finish_matching_call(
+                                &ids::to_hex(&peer), &call_id, pending_invites,
+                                live_call, call_peer, call_connected,
+                            );
+                            new_rows.push(push_control(
+                                inbox,
+                                next_seq,
+                                ids::to_hex(&peer),
+                                header.conv_seq,
+                                header.sent_at,
+                                "call_end",
+                                ids::to_hex(&call_id),
+                                0, false
+                            ));
+                        }
+                        Ok(AppMessage {
+                            header,
+                            body: AppBody::CallReject { call_id },
+                        }) => {
+                            finish_matching_call(
+                                &ids::to_hex(&peer), &call_id, pending_invites,
+                                live_call, call_peer, call_connected,
+                            );
+                            new_rows.push(push_control(
+                                inbox,
+                                next_seq,
+                                ids::to_hex(&peer),
+                                header.conv_seq,
+                                header.sent_at,
+                                "call_reject",
+                                ids::to_hex(&call_id),
+                                0, false
+                            ));
+                        }
+                        Ok(AppMessage {
+                            header,
+                            body: AppBody::CallCancel { call_id },
+                        }) => {
+                            finish_matching_call(
+                                &ids::to_hex(&peer), &call_id, pending_invites,
+                                live_call, call_peer, call_connected,
+                            );
+                            new_rows.push(push_control(
+                                inbox,
+                                next_seq,
+                                ids::to_hex(&peer),
+                                header.conv_seq,
+                                header.sent_at,
+                                "call_cancel",
+                                ids::to_hex(&call_id),
+                                0, false
+                            ));
+                        }
+                        Ok(AppMessage {
+                            header,
+                            body:
+                                AppBody::BindingGossip {
+                                    identity_id,
+                                    seq,
+                                    server_id,
+                                },
+                        }) => {
+                            if let Some(row) = apply_binding_gossip(
+                                session,
+                                inbox,
+                                next_seq,
+                                peer,
+                                identity_id,
+                                seq,
+                                server_id,
+                                header.conv_seq,
+                                header.sent_at,
+                            ) {
+                                new_rows.push(row);
+                            }
+                        }
+                        _ => {}
+                    },
+                    Err(CoreError::WrongMailboxType) => {}
+                    Err(_) => {}
+                }
+            }
+
+            let ack_needed = ack_upto > last_acked;
+            let now = now_unix();
+            for (peer, upto) in acks {
+                if !session.contacts.contains_key(&peer) {
+                    continue;
+                }
+                if let Ok(bytes) = encode(&AppMessage {
+                    header: AppHeader {
+                        conv_seq: 0,
+                        sent_at: now,
+                        reply_to: None,
+                    },
+                    body: AppBody::ProtocolAck { upto },
+                }) {
+                    let _ = block_on(session.send_to(&peer, TtlBucket::DEFAULT, &bytes, now));
+                }
+            }
+            for peer in gossip {
+                if !session.contacts.contains_key(&peer) {
+                    continue;
+                }
+                let _ = send_own_contact_capability(session, peer, now);
+                let _ = send_cached_binding_gossip(session, gossip_sent, peer, now);
+            }
+            (new_rows, ack_needed)
+        }
+    };
+    persist(inner)?;
+    // The server deletes acknowledged rows, so the durable copy must exist
+    // first. The saved cursor already skips these rows if the ack is lost,
+    // and the next successful ack covers them.
+    if ack_needed {
+        if let Some(ClientState::Registered(session)) = inner.state.as_ref() {
+            let _ = block_on(session.ack());
+        }
+    }
+    Ok((new_rows, false))
 }
 
 fn refresh_group_members(session: &mut HomeSession<HttpHome>, g: &Group) -> Result<(), FfiError> {
@@ -1197,91 +2117,92 @@ fn refresh_group_members(session: &mut HomeSession<HttpHome>, g: &Group) -> Resu
     Ok(())
 }
 
-fn idle_maintenance(
-    session: &mut HomeSession<HttpHome>,
-    groups: &mut [LiveGroup],
-    inbox: &mut Vec<DisplayRow>,
-    next_seq: &mut HashMap<String, u64>,
-    group_discovery_at: &mut HashMap<[u8; KEY_LEN], u64>,
-) -> Result<Vec<DisplayRow>, FfiError> {
+/// Best-effort upkeep. Whatever fails is tried again on a later poll.
+fn idle_maintenance(inner: &mut Inner) -> Vec<DisplayRow> {
     let now = now_unix();
-    let own = session.identity_id();
-    let mut newly: Vec<_> = block_on(session.refresh_idle_discovery(now));
-    let mut to_remove: Vec<_> = newly.clone();
-    to_remove.extend(session.revoked_contact_ids());
+    let (newly, revoked, group_ids) = {
+        let Inner {
+            state,
+            groups,
+            group_discovery_at,
+            revoked_members,
+            ..
+        } = &mut *inner;
+        let Some(ClientState::Registered(session)) = state else {
+            return Vec::new();
+        };
+        let own = session.identity_id();
+        let _ = block_on(session.maintain_home(now));
+        let mut newly: Vec<_> = block_on(session.refresh_idle_discovery(now));
 
-    let extras: Vec<_> = groups
+        let extras: Vec<_> = groups
+            .iter()
+            .flat_map(|g| g.mls.member_identity_ids())
+            .filter(|id| *id != own && !session.contacts.contains_key(id))
+            .collect();
+        for id in extras {
+            let stale = group_discovery_at
+                .get(&id)
+                .map(|t| now.saturating_sub(*t) >= DISCOVERY_REFRESH_SECS)
+                .unwrap_or(true);
+            if !stale {
+                continue;
+            }
+            if block_on(session.identity_is_revoked(id, now)) && revoked_members.insert(id) {
+                newly.push(id);
+            }
+            group_discovery_at.insert(id, now);
+        }
+        let mut revoked = session.revoked_contact_ids();
+        revoked.extend(newly.iter().chain(revoked_members.iter()).copied());
+        revoked.sort();
+        revoked.dedup();
+        let group_ids: Vec<_> = groups.iter().map(|g| g.host.group_id).collect();
+        (newly, revoked, group_ids)
+    };
+
+    for group_id in group_ids {
+        let _ = maintain_group(inner, &group_id, &revoked);
+    }
+    newly
         .iter()
-        .flat_map(|g| g.mls.member_identity_ids())
-        .filter(|id| *id != own && !session.contacts.contains_key(id))
-        .collect();
-    for id in extras {
-        let stale = group_discovery_at
-            .get(&id)
-            .map(|t| now.saturating_sub(*t) >= DISCOVERY_REFRESH_SECS)
-            .unwrap_or(true);
-        if !stale {
-            continue;
-        }
-        if block_on(session.identity_is_revoked(id, now)) {
-            newly.push(id);
-            to_remove.push(id);
-        }
-        group_discovery_at.insert(id, now);
-    }
+        .map(|id| {
+            push_control(
+                &mut inner.inbox,
+                &mut inner.next_seq,
+                ids::to_hex(id),
+                0,
+                now,
+                "revoked",
+                String::new(),
+                0,
+                false,
+            )
+        })
+        .collect()
+}
 
-    let mut rows = Vec::new();
-    let mut seen = HashMap::new();
-    for id in &to_remove {
-        if seen.insert(*id, ()).is_some() {
+fn maintain_group(
+    inner: &mut Inner,
+    group_id: &[u8; KEY_LEN],
+    revoked: &[ids::IdentityId],
+) -> Result<(), FfiError> {
+    advance_change(inner, group_id)?;
+    for id in revoked {
+        let (_, g) = group_parts(inner, group_id)?;
+        let Some(credential_id) = g.mls.credential_id_for_identity(id) else {
+            continue;
+        };
+        if credential_id == g.mls.credential_id() {
             continue;
         }
-        for g in groups.iter_mut() {
-            let Some(cred) = g.mls.credential_id_for_identity(id) else {
-                continue;
-            };
-            if cred == g.mls.credential_id() {
-                continue;
-            }
-            if let Ok(bundle) = g
-                .mls
-                .remove(session.install.mls_provider(), g.host.group_id, cred)
-            {
-                if block_on(session.group_append(
-                    g.host.group_id,
-                    &g.host.cred,
-                    MessageType::RemoveBundle,
-                    bundle.encode()?,
-                ))
-                .is_ok()
-                {
-                    let _ = g.mls.apply_remove_bundle(
-                        session.install.mls_provider(),
-                        &g.host.group_id,
-                        &bundle,
-                    );
-                } else {
-                    let _ = g.mls.discard_pending(session.install.mls_provider());
-                }
-            }
+        if g.outbox.change.is_some() || now_unix() < g.refusal.retry_at {
+            break;
         }
+        start_change(inner, group_id, GroupOp::Remove { credential_id })?;
+        await_change(inner, group_id);
     }
-    for id in newly {
-        rows.push(push_control(
-            inbox,
-            next_seq,
-            ids::to_hex(&id),
-            0,
-            now,
-            "revoked",
-            String::new(),
-            0, false
-        ));
-    }
-    for g in groups.iter_mut() {
-        let _ = flush_mls_update(session, g);
-    }
-    Ok(rows)
+    update_if_due(inner, group_id)
 }
 
 fn turn_config(inner: &Inner) -> Result<TurnConfig, FfiError> {
@@ -1407,6 +2328,55 @@ impl Inner {
     }
 }
 
+impl NemoClient {
+    fn set_audio_call(&self, call: &Arc<Call>) {
+        if let Ok(mut slot) = self.audio.lock() {
+            *slot = Arc::downgrade(call);
+        }
+    }
+
+    fn audio_call(&self) -> Result<Option<Arc<Call>>, FfiError> {
+        let slot = self.audio.lock().map_err(|_| lock_err())?;
+        Ok(slot.upgrade().filter(|call| !call.is_closed()))
+    }
+
+    /// Collect waiting mail before moving to `new_base`: the old home deletes
+    /// the mailbox as soon as it learns about the move.
+    fn drain_mailbox_before_move(&self, new_base: &str) -> Result<(), FfiError> {
+        let mut failures = 0;
+        // A dead home may be the very reason for the move.
+        while failures < 2 {
+            let mut inner = self.inner.lock().map_err(|_| lock_err())?;
+            let before = match inner.state.as_ref() {
+                Some(ClientState::Registered(s))
+                    if s.home_base.trim_end_matches('/') != new_base.trim_end_matches('/') =>
+                {
+                    s.cursor
+                }
+                _ => return Ok(()),
+            };
+            match fetch_mailbox_rows(&mut inner) {
+                Ok((rows, drained)) => {
+                    inner.fresh.extend(rows);
+                    if drained {
+                        return Ok(());
+                    }
+                    failures = 0;
+                }
+                Err(_) => failures += 1,
+            }
+            let stuck = inner.registered()?.cursor == before;
+            drop(inner);
+            if stuck {
+                // A message that waits for another one. It is given up after
+                // `MAILBOX_MLS_RETRIES`, so that the mail behind it is not lost.
+                std::thread::sleep(std::time::Duration::from_millis(250));
+            }
+        }
+        Ok(())
+    }
+}
+
 #[uniffi::export]
 impl NemoClient {
     #[uniffi::constructor]
@@ -1418,6 +2388,7 @@ impl NemoClient {
                 None,
                 Some(export.mnemonic),
             ))),
+            audio: Mutex::default(),
         }))
     }
 
@@ -1444,6 +2415,7 @@ impl NemoClient {
                 Some(vault),
                 Some(export.mnemonic),
             ))),
+            audio: Mutex::default(),
         }))
     }
 
@@ -1493,6 +2465,16 @@ impl NemoClient {
             inner.read = read;
             inner.group_read = group_read;
         }
+        inner.files = inner
+            .vault
+            .as_ref()
+            .and_then(|v| v.load_pending_files().ok())
+            .unwrap_or_default();
+        inner.joining = inner
+            .vault
+            .as_ref()
+            .and_then(|v| v.load_joining().ok())
+            .unwrap_or_default();
         let invites = inner
             .vault
             .as_ref()
@@ -1513,16 +2495,15 @@ impl NemoClient {
         for (gid, pending, host) in pending_rows {
             inner.pending.insert(gid, PendingEntry { pending, host });
         }
-        if apply_expire_inbox(&mut inner) {
+        if !expire_rows(&mut inner).is_empty() {
             persist(&inner)?;
         }
-        if let Some(ClientState::Registered(session)) = inner.state.as_mut() {
-            // Small synchronous stock so contact adds work immediately; the
-            // remainder tops up in the background without blocking unlock.
-            let _ = block_on(session.restock_publish_upto(SYNC_PREKEY_STOCK));
-        }
+        // Small synchronous stock so contact adds work immediately; the
+        // remainder tops up in the background without blocking unlock.
+        let _ = restock(&mut inner, SYNC_PREKEY_STOCK);
         let client = Arc::new(Self {
             inner: Arc::new(Mutex::new(inner)),
+            audio: Mutex::default(),
         });
         spawn_restock(Arc::clone(&client.inner));
         Ok(client)
@@ -1585,23 +2566,26 @@ impl NemoClient {
     }
 
     pub fn register(&self, home_https_base: String) -> Result<(), FfiError> {
+        // A refused address must fail before the state is taken below.
+        let transport = HttpHome::new(&home_https_base)?;
+        self.drain_mailbox_before_move(&home_https_base)?;
         let mut inner = self.inner.lock().map_err(|_| lock_err())?;
         let now = now_unix();
         match inner.state.take() {
             Some(ClientState::Local(install)) => {
-                let transport = HttpHome::new(&home_https_base)?;
                 match block_on(async {
                     let (mut session, _) = HomeSession::register(transport, install, now).await?;
                     session.set_home_base(&home_https_base);
-                    // Small synchronous stock so contact adds work immediately;
-                    // the remainder tops up in the background (register used
-                    // to block on the full restock here).
-                    session.restock_publish_upto(SYNC_PREKEY_STOCK).await?;
                     Ok::<_, CoreError>(session)
                 }) {
                     Ok(session) => {
                         inner.state = Some(ClientState::Registered(session));
                         persist(&inner)?;
+                        // Small synchronous stock so contact adds work
+                        // immediately; the rest follows in the background. The
+                        // mailbox exists by now, so a dropped connection here
+                        // must not undo it.
+                        let _ = restock(&mut inner, SYNC_PREKEY_STOCK);
                         spawn_restock(Arc::clone(&self.inner));
                         Ok(())
                     }
@@ -1627,12 +2611,11 @@ impl NemoClient {
                     inner.state = Some(ClientState::Registered(session));
                     return Err(CoreError::AlreadyRegistered.into());
                 }
-                match block_on(session.rehome(
-                    HttpHome::new(&home_https_base)?,
-                    &home_https_base,
-                    now,
-                )) {
+                match block_on(session.rehome(transport, &home_https_base, now)) {
                     Ok(_) => {
+                        // The move itself is done: save it before the slower
+                        // round of telling contacts.
+                        inner.intro_sent.clear();
                         for live in inner.groups.iter_mut() {
                             if let Some(h) = session
                                 .groups
@@ -1642,18 +2625,28 @@ impl NemoClient {
                                 live.host = h.clone();
                             }
                         }
-                        let peers: Vec<_> = session.contacts.keys().copied().collect();
-                        for peer in peers {
-                            let _ = send_own_contact_capability(&mut session, peer, now);
-                            let _ = send_cached_binding_gossip(
-                                &mut session,
-                                &mut inner.gossip_sent,
-                                peer,
-                                now,
-                            );
-                        }
                         inner.state = Some(ClientState::Registered(session));
                         persist(&inner)?;
+                        let _ = restock(&mut inner, SYNC_PREKEY_STOCK);
+                        {
+                            let Inner {
+                                state,
+                                intro_sent,
+                                gossip_sent,
+                                ..
+                            } = &mut *inner;
+                            if let Some(ClientState::Registered(session)) = state {
+                                let peers: Vec<_> = session.contacts.keys().copied().collect();
+                                for peer in peers {
+                                    // One that fails goes out with the next message.
+                                    let _ = ensure_intro_sent(session, intro_sent, peer, now);
+                                    let _ =
+                                        send_cached_binding_gossip(session, gossip_sent, peer, now);
+                                }
+                            }
+                        }
+                        persist(&inner)?;
+                        spawn_restock(Arc::clone(&self.inner));
                         Ok(())
                     }
                     Err(err) => {
@@ -1774,570 +2767,16 @@ impl NemoClient {
 
     pub fn fetch_now(&self) -> Result<Vec<DisplayRow>, FfiError> {
         let mut inner = self.inner.lock().map_err(|_| lock_err())?;
-        let (new_rows, ack_needed) = {
-            let Inner {
-                state,
-                groups,
-                pending,
-                inbox,
-                next_seq,
-                acked,
-                read,
-                group_read,
-                nicknames,
-                disappear,
-                pending_invites,
-                live_call,
-                call_peer,
-                call_connected,
-                group_discovery_at,
-                gossip_sent,
-                pending_names,
-                mailbox_retries,
-                ..
-            } = &mut *inner;
-            let session = match state {
-                Some(ClientState::Registered(session)) => session,
-                Some(ClientState::Local(_)) => return Err(CoreError::NotRegistered.into()),
-                None => return Err(FfiError::Core("busy".into())),
-            };
-            let self_hex = ids::to_hex(&session.identity_id());
-            let last_acked = session.cursor;
-            let _ = block_on(session.pump_cover());
-            let rows = block_on(session.fetch_mailbox())?;
-            let mut ack_needed = false;
-            let mut new_rows = if rows.is_empty() {
-                Vec::new()
-            } else {
-                let contacts: Vec<_> = session.contacts.keys().copied().collect();
-                let mut new_rows = Vec::new();
-                if let Some(first) = rows.first() {
-                    if messages_lost(last_acked, first.seq) {
-                        new_rows.push(push_control(
-                            inbox,
-                            next_seq,
-                            "system".into(),
-                            0,
-                            now_unix(),
-                            "lost",
-                            String::new(),
-                            0, false
-                        ));
-                    }
-                }
-                let mut ack_upto = last_acked;
-                for row in &rows {
-                    match apply_group_mailbox_row(
-                        session,
-                        groups,
-                        pending,
-                        pending_names,
-                        inbox,
-                        next_seq,
-                        nicknames,
-                        disappear,
-                        group_read,
-                        &self_hex,
-                        &mut new_rows,
-                        row,
-                    ) {
-                        MlsRowFate::Done => {
-                            mailbox_retries.remove(&row.seq);
-                            ack_upto = row.seq;
-                        }
-                        MlsRowFate::Retry => {
-                            let n = mailbox_retries.entry(row.seq).or_insert(0);
-                            *n = n.saturating_add(1);
-                            if *n >= MAILBOX_MLS_RETRIES {
-                                mailbox_retries.remove(&row.seq);
-                                new_rows.push(push_control(
-                                    inbox,
-                                    next_seq,
-                                    "system".into(),
-                                    0,
-                                    now_unix(),
-                                    "lost",
-                                    String::new(),
-                                    0,
-                                    false,
-                                ));
-                                ack_upto = row.seq;
-                            } else {
-                                break;
-                            }
-                        }
-                    }
-                }
-                session.cursor = ack_upto;
-                let mut gossip = Vec::new();
-                let mut acks: HashMap<[u8; KEY_LEN], u64> = HashMap::new();
-                for row in &rows {
-                    if row.seq > ack_upto {
-                        continue;
-                    }
-                    match block_on(session.install.decrypt_incoming(&row.inner, &contacts)) {
-                        Ok((peer, plaintext)) => match decode(&plaintext) {
-                            Ok(AppMessage {
-                                header,
-                                body: AppBody::Text { text },
-                            }) => {
-                                gossip.push(peer);
-                                let upto = header.conv_seq;
-                                acks.entry(peer)
-                                    .and_modify(|u| {
-                                        if upto > *u {
-                                            *u = upto;
-                                        }
-                                    })
-                                    .or_insert(upto);
-                                new_rows.push(push_text(
-                                    inbox,
-                                    next_seq,
-                                    ids::to_hex(&peer),
-                                    header.conv_seq,
-                                    text,
-                                    header.sent_at,
-                                    header.reply_to.unwrap_or(0),
-                                    false
-                                ));
-                            }
-                            Ok(AppMessage {
-                                header,
-                                body:
-                                    AppBody::Attachment {
-                                        enc_file,
-                                        meta,
-                                        fetch_token: None,
-                                    },
-                            }) => {
-                                new_rows.push(push_file(
-                                    inbox,
-                                    next_seq,
-                                    ids::to_hex(&peer),
-                                    header.conv_seq,
-                                    header.sent_at,
-                                    meta,
-                                    enc_file,
-                                    String::new(),
-                                    header.reply_to.unwrap_or(0),
-                                    false
-                                ));
-                            }
-                            Ok(AppMessage {
-                                body: AppBody::Capability {
-                                    contact_capability,
-                                    intro,
-                                },
-                                ..
-                            }) => {
-                                let from_hex = ids::to_hex(&peer);
-                                match session.apply_contact_capability(
-                                    peer,
-                                    contact_capability,
-                                    intro,
-                                    now_unix(),
-                                ) {
-                                    Ok(real) => {
-                                        let real_hex = ids::to_hex(&real);
-                                        remap_conv_id(
-                                            inbox,
-                                            next_seq,
-                                            nicknames,
-                                            disappear,
-                                            &from_hex,
-                                            &real_hex,
-                                        );
-                                        for row in new_rows.iter_mut() {
-                                            if row.conv_id == from_hex {
-                                                row.conv_id = real_hex.clone();
-                                            }
-                                        }
-                                    }
-                                    Err(_) => {}
-                                }
-                            }
-                            Ok(AppMessage {
-                                header,
-                                body: AppBody::Reaction { target, emoji },
-                            }) => {
-                                let peer_hex = ids::to_hex(&peer);
-                                let sender_name =
-                                    nicknames.get(&peer_hex).cloned().unwrap_or_default();
-                                // Toggle-off: same author + emoji already present removes it.
-                                if take_matching_reaction(
-                                    inbox,
-                                    &peer_hex,
-                                    target,
-                                    &emoji,
-                                    false,
-                                    &peer_hex,
-                                ) {
-                                    // Advance the seq cursor so receipts stay correct,
-                                    // but return only a transient marker (never stored,
-                                    // never a bubble).
-                                    let seq = *next_seq.get(&peer_hex).unwrap_or(&0);
-                                    if header.conv_seq > seq {
-                                        next_seq.insert(peer_hex.clone(), header.conv_seq);
-                                    }
-                                    new_rows.push(reaction_removed_marker(
-                                        peer_hex,
-                                        target,
-                                        emoji,
-                                        header.sent_at,
-                                        false,
-                                    ));
-                                } else {
-                                    let mut out = push_control(
-                                        inbox,
-                                        next_seq,
-                                        peer_hex.clone(),
-                                        header.conv_seq,
-                                        header.sent_at,
-                                        "reaction",
-                                        emoji.clone(),
-                                        target,
-                                        false,
-                                    );
-                                    out.sender_id = peer_hex;
-                                    out.sender_name = sender_name;
-                                    // Patch the stored row too (push_control leaves it empty).
-                                    if let Some(stored) = inbox.iter_mut().find(|r| {
-                                        r.conv_id == out.conv_id
-                                            && r.conv_seq == out.conv_seq
-                                            && r.kind == "reaction"
-                                    }) {
-                                        stored.sender_id = out.sender_id.clone();
-                                        stored.sender_name = out.sender_name.clone();
-                                    }
-                                    new_rows.push(out);
-                                }
-                            }
-                            Ok(AppMessage {
-                                header,
-                                body: AppBody::Delete { target },
-                            }) => {
-                                let peer_hex = ids::to_hex(&peer);
-                                remove_target(inbox, &peer_hex, target);
-                                // Advance cursor without storing a bubble: the
-                                // deleted message is gone and must not be
-                                // fetched back.
-                                let seq = *next_seq.get(&peer_hex).unwrap_or(&0);
-                                if header.conv_seq > seq {
-                                    next_seq.insert(peer_hex.clone(), header.conv_seq);
-                                }
-                                new_rows.push(removed_marker(
-                                    peer_hex,
-                                    target,
-                                    header.sent_at,
-                                    false,
-                                ));
-                            }
-                            Ok(AppMessage {
-                                header,
-                                body: AppBody::Disappear { seconds },
-                            }) => {
-                                let conv = ids::to_hex(&peer);
-                                disappear.insert(conv.clone(), seconds);
-                                new_rows.push(push_control(
-                                    inbox,
-                                    next_seq,
-                                    conv,
-                                    header.conv_seq,
-                                    header.sent_at,
-                                    "disappear",
-                                    seconds.to_string(),
-                                    0, false
-                                ));
-                            }
-                            Ok(AppMessage {
-                                body: AppBody::GroupName { group_id, name },
-                                ..
-                            }) => {
-                                // Silent metadata sync (no bubble): name the
-                                // group if already joined, else stash until
-                                // the Welcome is processed below.
-                                if !name.is_empty() {
-                                    if let Some(g) = groups
-                                        .iter_mut()
-                                        .find(|g| g.host.group_id == group_id)
-                                    {
-                                        g.nickname = name;
-                                    } else {
-                                        pending_names.insert(group_id, name);
-                                    }
-                                }
-                            }
-                            Ok(AppMessage {
-                                body: AppBody::ProtocolAck { upto },
-                                ..
-                            }) => {
-                                // Read receipt: peer decrypted everything up to
-                                // `upto` in this conversation. Clamp to what
-                                // exists locally so a faulty peer cannot mark
-                                // unsent messages delivered.
-                                let peer_hex = ids::to_hex(&peer);
-                                let known = *next_seq.get(&peer_hex).unwrap_or(&0);
-                                let mark = upto.min(known);
-                                acked
-                                    .entry(peer_hex)
-                                    .and_modify(|u| *u = (*u).max(mark))
-                                    .or_insert(mark);
-                            }
-                            Ok(AppMessage {
-                                body: AppBody::Read { upto },
-                                ..
-                            }) => {
-                                // Human-read receipt: peer viewed everything up
-                                // to `upto`. Same clamp as protocol_ack.
-                                // Group reads arrive on the MLS path above.
-                                let peer_hex = ids::to_hex(&peer);
-                                let known = *next_seq.get(&peer_hex).unwrap_or(&0);
-                                let mark = upto.min(known);
-                                read
-                                    .entry(peer_hex)
-                                    .and_modify(|u| *u = (*u).max(mark))
-                                    .or_insert(mark);
-                            }
-                            Ok(AppMessage {
-                                header,
-                                body:
-                                    AppBody::CallInvite {
-                                        call_id,
-                                        sdp,
-                                        dtls_fp,
-                                        ice,
-                                        expires_at,
-                                    },
-                            }) => {
-                                let hex = ids::to_hex(&call_id);
-                                let peer_hex = ids::to_hex(&peer);
-                                if expires_at > now_unix() && session.calls_allowed() {
-                                    pending_invites.insert(
-                                        hex.clone(),
-                                        PendingInvite {
-                                            peer: peer_hex.clone(),
-                                            signal: LocalSignal {
-                                                call_id,
-                                                sdp,
-                                                dtls_fp,
-                                                ice,
-                                            },
-                                            expires_at,
-                                        },
-                                    );
-                                    let _ = emit_call(
-                                        session,
-                                        inbox,
-                                        next_seq,
-                                        peer_hex.clone(),
-                                        AppBody::CallRinging { call_id },
-                                        "call_ringing",
-                                        now_unix(),
-                                        false,
-                                    );
-                                }
-                                new_rows.push(push_control(
-                                    inbox,
-                                    next_seq,
-                                    peer_hex,
-                                    header.conv_seq,
-                                    header.sent_at,
-                                    "call_invite",
-                                    hex,
-                                    0, false
-                                ));
-                            }
-                            Ok(AppMessage {
-                                header,
-                                body:
-                                    AppBody::CallAnswer {
-                                        call_id,
-                                        sdp,
-                                        dtls_fp,
-                                        ice,
-                                    },
-                            }) => {
-                                if let Some(call) = live_call.as_ref().filter(|call| {
-                                    call.call_id() == call_id && *call_peer == Some(ids::to_hex(&peer))
-                                }) {
-                                    let sig = LocalSignal {
-                                        call_id,
-                                        sdp,
-                                        dtls_fp,
-                                        ice,
-                                    };
-                                    if block_on(call.apply_answer(&sig)).is_ok() {
-                                        *call_connected = true;
-                                    }
-                                }
-                                new_rows.push(push_control(
-                                    inbox,
-                                    next_seq,
-                                    ids::to_hex(&peer),
-                                    header.conv_seq,
-                                    header.sent_at,
-                                    "call_answer",
-                                    ids::to_hex(&call_id),
-                                    0, false
-                                ));
-                            }
-                            Ok(AppMessage {
-                                body: AppBody::CallIce { call_id, ice },
-                                ..
-                            }) => {
-                                if let Some(call) = live_call.as_ref() {
-                                    if call.call_id() == call_id {
-                                        let _ = block_on(call.add_remote_ice(&ice));
-                                    }
-                                }
-                            }
-                            Ok(AppMessage {
-                                header,
-                                body: AppBody::CallRinging { call_id },
-                            }) => {
-                                new_rows.push(push_control(
-                                    inbox,
-                                    next_seq,
-                                    ids::to_hex(&peer),
-                                    header.conv_seq,
-                                    header.sent_at,
-                                    "call_ringing",
-                                    ids::to_hex(&call_id),
-                                    0, false
-                                ));
-                            }
-                            Ok(AppMessage {
-                                header,
-                                body: AppBody::CallEnd { call_id },
-                            }) => {
-                                finish_matching_call(
-                                    &ids::to_hex(&peer), &call_id, pending_invites,
-                                    live_call, call_peer, call_connected,
-                                );
-                                new_rows.push(push_control(
-                                    inbox,
-                                    next_seq,
-                                    ids::to_hex(&peer),
-                                    header.conv_seq,
-                                    header.sent_at,
-                                    "call_end",
-                                    ids::to_hex(&call_id),
-                                    0, false
-                                ));
-                            }
-                            Ok(AppMessage {
-                                header,
-                                body: AppBody::CallReject { call_id },
-                            }) => {
-                                finish_matching_call(
-                                    &ids::to_hex(&peer), &call_id, pending_invites,
-                                    live_call, call_peer, call_connected,
-                                );
-                                new_rows.push(push_control(
-                                    inbox,
-                                    next_seq,
-                                    ids::to_hex(&peer),
-                                    header.conv_seq,
-                                    header.sent_at,
-                                    "call_reject",
-                                    ids::to_hex(&call_id),
-                                    0, false
-                                ));
-                            }
-                            Ok(AppMessage {
-                                header,
-                                body: AppBody::CallCancel { call_id },
-                            }) => {
-                                finish_matching_call(
-                                    &ids::to_hex(&peer), &call_id, pending_invites,
-                                    live_call, call_peer, call_connected,
-                                );
-                                new_rows.push(push_control(
-                                    inbox,
-                                    next_seq,
-                                    ids::to_hex(&peer),
-                                    header.conv_seq,
-                                    header.sent_at,
-                                    "call_cancel",
-                                    ids::to_hex(&call_id),
-                                    0, false
-                                ));
-                            }
-                            Ok(AppMessage {
-                                header,
-                                body:
-                                    AppBody::BindingGossip {
-                                        identity_id,
-                                        seq,
-                                        server_id,
-                                    },
-                            }) => {
-                                if let Some(row) = apply_binding_gossip(
-                                    session,
-                                    inbox,
-                                    next_seq,
-                                    peer,
-                                    identity_id,
-                                    seq,
-                                    server_id,
-                                    header.conv_seq,
-                                    header.sent_at,
-                                ) {
-                                    new_rows.push(row);
-                                }
-                            }
-                            _ => {}
-                        },
-                        Err(CoreError::WrongMailboxType) => {}
-                        Err(_) => {}
-                    }
-                }
-
-                ack_needed = ack_upto > last_acked;
-                let now = now_unix();
-                for (peer, upto) in acks {
-                    if !session.contacts.contains_key(&peer) {
-                        continue;
-                    }
-                    if let Ok(bytes) = encode(&AppMessage {
-                        header: AppHeader {
-                            conv_seq: 0,
-                            sent_at: now,
-                            reply_to: None,
-                        },
-                        body: AppBody::ProtocolAck { upto },
-                    }) {
-                        let _ = block_on(session.send_to(&peer, TtlBucket::DEFAULT, &bytes, now));
-                    }
-                }
-                for peer in gossip {
-                    if !session.contacts.contains_key(&peer) {
-                        continue;
-                    }
-                    let _ = send_own_contact_capability(session, peer, now);
-                    let _ = send_cached_binding_gossip(session, gossip_sent, peer, now);
-                }
-                new_rows
-            };
-            new_rows.extend(idle_maintenance(
-                session,
-                groups,
-                inbox,
-                next_seq,
-                group_discovery_at,
-            )?);
-            (new_rows, ack_needed)
-        };
-        persist(&inner)?;
-        // The server deletes acknowledged rows, so the durable copy must exist
-        // first. The saved cursor already skips these rows if the ack is lost,
-        // and the next successful ack covers them.
-        if ack_needed {
-            if let Some(ClientState::Registered(session)) = inner.state.as_ref() {
-                let _ = block_on(session.ack());
-            }
+        let (mut rows, drained) = fetch_mailbox_rows(&mut inner)?;
+        if drained {
+            discard_untracked_commits(&mut inner);
         }
-        Ok(new_rows)
+        rows.extend(retry_group_files(&mut inner));
+        rows.extend(idle_maintenance(&mut inner));
+        persist(&inner)?;
+        let mut fresh = std::mem::take(&mut inner.fresh);
+        fresh.extend(rows);
+        Ok(fresh)
     }
 
     pub fn create_group(&self, nickname: String) -> Result<String, FfiError> {
@@ -2358,6 +2797,8 @@ impl NemoClient {
                 host,
                 mls,
                 nickname,
+                outbox: GroupOutbox::default(),
+                refusal: Refusal::default(),
             });
             id
         };
@@ -2436,13 +2877,11 @@ impl NemoClient {
     pub fn admit_join(&self, join_request_uri: String) -> Result<String, FfiError> {
         let req = parse_join_request(&join_request_uri)?;
         let mut inner = self.inner.lock().map_err(|_| lock_err())?;
-        {
+        let (invitee_id, credential_id) = {
             let Inner {
                 state,
                 groups,
                 minted,
-                next_seq,
-                disappear,
                 ..
             } = &mut *inner;
             let session = match state {
@@ -2483,17 +2922,17 @@ impl NemoClient {
                 proof.verify(&vk)?;
             }
             let _ = (minted, req.nonce, req.invitee_binding);
-            let g = groups
-                .iter_mut()
-                .find(|g| g.host.group_id == req.group_id)
-                .ok_or_else(|| FfiError::Core("unknown group".into()))?;
-            flush_mls_update(session, g)?;
+            (invitee_id, looked.credential_id)
+        };
+        finish_change(&mut inner, &req.group_id)?;
+        {
+            let (session, g) = group_parts(&mut inner, &req.group_id)?;
+            // A key package that cannot be added must fail before the host
+            // lets the member in.
+            let provider = session.install.mls_provider();
+            g.mls.admit(provider, &req.key_package, credential_id)?;
+            g.mls.discard_pending(provider)?;
             let admit = g.mls.sign_admit(req.group_id, req.pending_id)?;
-            let (commit, welcome) = g.mls.admit(
-                session.install.mls_provider(),
-                &req.key_package,
-                looked.credential_id,
-            )?;
             block_on(session.admit(
                 req.group_id,
                 &g.host.cred,
@@ -2502,16 +2941,34 @@ impl NemoClient {
                 req.cap,
                 req.hpke,
             ))?;
-            block_on(session.group_append(
-                req.group_id,
-                &g.host.cred,
-                MessageType::MlsHandshake,
-                commit.clone(),
-            ))?;
-            g.mls
-                .apply_handshake(session.install.mls_provider(), &commit)?;
-            let outer = Group::wrap_handshake(&req.hpke, req.cap, TtlBucket::DEFAULT, welcome)?;
-            block_on(session.post_envelope(&outer))?;
+        }
+        // The member is in. If the Commit does not get through now, it is
+        // repeated in the background, and the Welcome follows it.
+        let started = start_change(
+            &mut inner,
+            &req.group_id,
+            GroupOp::Add {
+                key_package: req.key_package.clone(),
+                credential_id,
+                hpke: req.hpke,
+                cap: req.cap,
+            },
+        );
+        if started.is_err() && !change_under_way(&mut inner, &req.group_id) {
+            started?;
+        }
+        await_change(&mut inner, &req.group_id);
+        {
+            let Inner {
+                state,
+                groups,
+                next_seq,
+                disappear,
+                ..
+            } = &mut *inner;
+            let Some(ClientState::Registered(session)) = state else {
+                return Err(CoreError::NotRegistered.into());
+            };
             // Sync the group display name to the joiner over 1:1
             // (best-effort, silent on receipt). Strangers without a
             // contact entry are skipped by `send_to`.
@@ -2559,6 +3016,7 @@ impl NemoClient {
         reply_to: u64,
     ) -> Result<DisplayRow, FfiError> {
         let mut inner = self.inner.lock().map_err(|_| lock_err())?;
+        prepare_group_send(&mut inner, &group_id_hex)?;
         let now = now_unix();
         let row = {
             let seq = bump_seq(&mut inner.next_seq, &group_id_hex);
@@ -2578,8 +3036,6 @@ impl NemoClient {
                 None => return Err(FfiError::Core("busy".into())),
             };
             let g = find_group_mut(groups, &group_id_hex)?;
-            refresh_group_members(session, &g.mls)?;
-            flush_mls_update(session, g)?;
             let body = g.mls.encrypt(session.install.mls_provider(), &ptext)?;
             block_on(session.group_append(
                 g.host.group_id,
@@ -2617,31 +3073,23 @@ impl NemoClient {
         group_id_hex: String,
         credential_id_hex: String,
     ) -> Result<(), FfiError> {
-        let cred = parse_identity_id(&credential_id_hex)?;
+        let group_id = parse_identity_id(&group_id_hex)?;
+        let op = GroupOp::Remove {
+            credential_id: parse_identity_id(&credential_id_hex)?,
+        };
         let mut inner = self.inner.lock().map_err(|_| lock_err())?;
-        {
-            let Inner { state, groups, .. } = &mut *inner;
-            let session = match state {
-                Some(ClientState::Registered(session)) => session,
-                Some(ClientState::Local(_)) => return Err(CoreError::NotRegistered.into()),
-                None => return Err(FfiError::Core("busy".into())),
-            };
-            let g = find_group_mut(groups, &group_id_hex)?;
-            let bundle = g
-                .mls
-                .remove(session.install.mls_provider(), g.host.group_id, cred)?;
-            block_on(session.group_append(
-                g.host.group_id,
-                &g.host.cred,
-                MessageType::RemoveBundle,
-                bundle.encode()?,
-            ))?;
-            g.mls.apply_remove_bundle(
-                session.install.mls_provider(),
-                &g.host.group_id,
-                &bundle,
-            )?;
+        await_change(&mut inner, &group_id);
+        let (_, g) = group_parts(&mut inner, &group_id)?;
+        match g.outbox.change.as_mut() {
+            // Asked again while the first request is unconfirmed: send it now.
+            Some(change) if change.op == op => {
+                change.retry_at = 0;
+                advance_change(&mut inner, &group_id)?;
+            }
+            Some(_) => return Err(CoreError::PendingCommit.into()),
+            None => start_change(&mut inner, &group_id, op)?,
         }
+        await_change(&mut inner, &group_id);
         persist(&inner)?;
         Ok(())
     }
@@ -2713,6 +3161,7 @@ impl NemoClient {
             String::new(),
             reply_to,
             true,
+            Sender::default(),
         );
         persist(&inner)?;
         Ok(row)
@@ -2737,6 +3186,7 @@ impl NemoClient {
         reply_to: u64,
     ) -> Result<DisplayRow, FfiError> {
         let mut inner = self.inner.lock().map_err(|_| lock_err())?;
+        prepare_group_send(&mut inner, &group_id_hex)?;
         let now = now_unix();
         let token = mailbox::random_token();
         let (key, bucket, blob) = seal_group_file(&bytes)?;
@@ -2754,8 +3204,6 @@ impl NemoClient {
                 None => return Err(FfiError::Core("busy".into())),
             };
             let g = find_group_mut(groups, &group_id_hex)?;
-            refresh_group_members(session, &g.mls)?;
-            flush_mls_update(session, g)?;
             let reserve = AttachmentReserve {
                 fetch_token: token,
                 size_bucket: bucket,
@@ -2971,63 +3419,39 @@ impl NemoClient {
 
     pub fn set_disappear(&self, conv_id: String, seconds: u64) -> Result<DisplayRow, FfiError> {
         let mut inner = self.inner.lock().map_err(|_| lock_err())?;
-        inner.disappear.insert(conv_id.clone(), seconds);
         let now = now_unix();
         let row = send_app(&mut inner, &conv_id, AppBody::Disappear { seconds }, now)?;
+        set_timer(&mut inner.disappear, &conv_id, row.conv_seq, seconds);
         persist(&inner)?;
         Ok(row)
     }
 
     pub fn disappear_secs(&self, conv_id: String) -> Result<u64, FfiError> {
         let inner = self.inner.lock().map_err(|_| lock_err())?;
-        Ok(inner.disappear.get(&conv_id).copied().unwrap_or(0))
+        Ok(current_timer(&inner.disappear, &conv_id))
     }
 
     pub fn expire_now(&self) -> Result<Vec<DisplayRow>, FfiError> {
         let mut inner = self.inner.lock().map_err(|_| lock_err())?;
-        let mut expired = Vec::new();
-        let timers = inner.disappear.clone();
+        let mut expired = expire_rows(&mut inner);
         let now = now_unix();
-        for row in inner.inbox.iter_mut() {
-            if row.hidden {
-                continue;
-            }
-            let secs = timers.get(&row.conv_id).copied().unwrap_or(0);
-            if secs > 0 && now.saturating_sub(row.displayed_at) >= secs {
-                row.hidden = true;
-                row.kind = "expired".into();
-                row.text.clear();
-                row.file_bytes.clear();
-                expired.push(row.clone());
-            }
-        }
         inner
             .pending_invites
             .retain(|_, invite| invite.expires_at > now);
         // A missed invite has no remote reject/cancel. Release the local call
         // and microphone even if the peer is offline or signaling fails.
-        if inner.live_call.is_some() && !inner.call_connected && inner.dial_deadline <= now {
-            if let Ok(cancel) = end_active_call(&mut inner, now) {
-                expired.push(cancel);
+        let missed = !inner.call_connected && inner.dial_deadline <= now;
+        // The same goes for a call whose connection broke for good.
+        if inner
+            .live_call
+            .as_ref()
+            .is_some_and(|call| missed || call.is_closed())
+        {
+            if let Ok(end) = end_active_call(&mut inner, now) {
+                expired.push(end);
             }
         }
-        let extra = {
-            let Inner {
-                state,
-                groups,
-                inbox,
-                next_seq,
-                group_discovery_at,
-                ..
-            } = &mut *inner;
-            match state {
-                Some(ClientState::Registered(session)) => {
-                    idle_maintenance(session, groups, inbox, next_seq, group_discovery_at)?
-                }
-                _ => Vec::new(),
-            }
-        };
-        expired.extend(extra);
+        expired.extend(idle_maintenance(&mut inner));
         persist(&inner)?;
         Ok(expired)
     }
@@ -3050,7 +3474,8 @@ impl NemoClient {
 
     pub fn start_call(&self, peer_id_hex: String) -> Result<DisplayRow, FfiError> {
         let (turn, cbr) = {
-            let inner = self.inner.lock().map_err(|_| lock_err())?;
+            let mut inner = self.inner.lock().map_err(|_| lock_err())?;
+            release_dead_call(&mut inner);
             if inner.live_call.is_some() {
                 return Err(FfiError::Core("call already live".into()));
             }
@@ -3095,7 +3520,8 @@ impl NemoClient {
         inner.call_peer = Some(peer_id_hex.clone());
         inner.call_connected = false;
         inner.dial_deadline = expires_at;
-        pump_call(Arc::clone(&call));
+        self.set_audio_call(&call);
+        // Our audio starts with the answer.
         pump_trickle(Arc::clone(&self.inner), call, peer_id_hex.clone());
         let Inner {
             inbox, next_seq, ..
@@ -3116,6 +3542,7 @@ impl NemoClient {
     pub fn answer_call(&self, call_id_hex: String) -> Result<DisplayRow, FfiError> {
         let (pending, turn, cbr) = {
             let mut inner = self.inner.lock().map_err(|_| lock_err())?;
+            release_dead_call(&mut inner);
             if inner.live_call.is_some() || !inner.registered()?.calls_allowed() {
                 return Err(CoreError::CallsUnavailable.into());
             }
@@ -3167,6 +3594,7 @@ impl NemoClient {
         inner.live_call = Some(Arc::clone(&call));
         inner.call_peer = Some(pending.peer.clone());
         inner.call_connected = true;
+        self.set_audio_call(&call);
         pump_call(Arc::clone(&call));
         pump_trickle(Arc::clone(&self.inner), call, pending.peer.clone());
         let Inner {
@@ -3228,7 +3656,8 @@ impl NemoClient {
 
     pub fn call_view(&self) -> Result<Option<CallView>, FfiError> {
         let inner = self.inner.lock().map_err(|_| lock_err())?;
-        if let (Some(call), Some(peer)) = (&inner.live_call, &inner.call_peer) {
+        let live = inner.live_call.as_ref().filter(|call| !call.is_closed());
+        if let (Some(call), Some(peer)) = (live, &inner.call_peer) {
             return Ok(Some(CallView {
                 call_id: ids::to_hex(&call.call_id()),
                 peer_id: peer.clone(),
@@ -3266,18 +3695,15 @@ impl NemoClient {
         sample_rate: u32,
         channels: u32,
     ) -> Result<(), FfiError> {
-        let inner = self.inner.lock().map_err(|_| lock_err())?;
-        if let Some(call) = inner.live_call.as_ref() {
+        if let Some(call) = self.audio_call()? {
             call.push_capture_pcm(&samples, sample_rate, channels);
         }
         Ok(())
     }
 
     pub fn pull_playback_pcm(&self, max_samples: u32) -> Result<Vec<i16>, FfiError> {
-        let inner = self.inner.lock().map_err(|_| lock_err())?;
-        Ok(inner
-            .live_call
-            .as_ref()
+        Ok(self
+            .audio_call()?
             .map(|c| c.pull_playback_pcm(max_samples))
             .unwrap_or_default())
     }
@@ -3344,19 +3770,12 @@ impl NemoClient {
             if upto == 0 {
                 return Ok(());
             }
+            if find_group_mut(&mut inner.groups, &conv_id)?.mls.member_count() <= 1 {
+                return Ok(());
+            }
+            prepare_group_send(&mut inner, &conv_id)?;
             {
-                let Inner { state, groups, .. } = &mut *inner;
-                let session = match state {
-                    Some(ClientState::Registered(session)) => session,
-                    Some(ClientState::Local(_)) => return Err(CoreError::NotRegistered.into()),
-                    None => return Err(FfiError::Core("busy".into())),
-                };
-                let g = find_group_mut(groups, &conv_id)?;
-                if g.mls.member_count() <= 1 {
-                    return Ok(());
-                }
-                refresh_group_members(session, &g.mls)?;
-                flush_mls_update(session, g)?;
+                let (session, g) = group_parts(&mut inner, &peer)?;
                 let ptext = encode(&AppMessage {
                     header: AppHeader {
                         conv_seq: 0,
@@ -3447,6 +3866,13 @@ fn group_view_of(inner: &Inner, group_id_hex: &str) -> Result<GroupView, FfiErro
     })
 }
 
+/// Our next message in this conversation is numbered after `seq`.
+fn note_seq(next_seq: &mut HashMap<String, u64>, conv_id: &str, seq: u64) {
+    if seq > next_seq.get(conv_id).copied().unwrap_or(0) {
+        next_seq.insert(conv_id.to_owned(), seq);
+    }
+}
+
 fn push_text(
     inbox: &mut Vec<DisplayRow>,
     next_seq: &mut HashMap<String, u64>,
@@ -3456,11 +3882,9 @@ fn push_text(
     sent_at: u64,
     reply_to: u64,
     outgoing: bool,
+    sender: Sender,
 ) -> DisplayRow {
-    let seq = *next_seq.get(&conv_id).unwrap_or(&0);
-    if conv_seq > seq {
-        next_seq.insert(conv_id.clone(), conv_seq);
-    }
+    note_seq(next_seq, &conv_id, conv_seq);
     let row = DisplayRow {
         conv_id,
         conv_seq,
@@ -3478,8 +3902,8 @@ fn push_text(
         // (protocol/07 §4), not at the sender's claimed time.
         displayed_at: if outgoing { sent_at } else { now_unix() },
         outgoing,
-        sender_id: String::new(),
-        sender_name: String::new(),
+        sender_id: sender.id,
+        sender_name: sender.name,
         reply_to,
     };
     inbox.push(row.clone());
@@ -3497,11 +3921,9 @@ fn push_file(
     fetch_token: String,
     reply_to: u64,
     outgoing: bool,
+    sender: Sender,
 ) -> DisplayRow {
-    let seq = *next_seq.get(&conv_id).unwrap_or(&0);
-    if conv_seq > seq {
-        next_seq.insert(conv_id.clone(), conv_seq);
-    }
+    note_seq(next_seq, &conv_id, conv_seq);
     let row = DisplayRow {
         conv_id,
         conv_seq,
@@ -3519,16 +3941,16 @@ fn push_file(
         // (protocol/07 §4), not at the sender's claimed time.
         displayed_at: if outgoing { sent_at } else { now_unix() },
         outgoing,
-        sender_id: String::new(),
-        sender_name: String::new(),
+        sender_id: sender.id,
+        sender_name: sender.name,
         reply_to,
     };
     inbox.push(row.clone());
     row
 }
 
-fn ttl_for(disappear: &HashMap<String, u64>, conv: &str) -> TtlBucket {
-    match disappear.get(conv).copied().unwrap_or(0) {
+fn ttl_for(disappear: &HashMap<String, TimerLog>, conv: &str) -> TtlBucket {
+    match current_timer(disappear, conv) {
         0 => TtlBucket::DEFAULT,
         1..=60 => TtlBucket::SECONDS_60,
         _ => TtlBucket::HOUR,
@@ -3715,6 +4137,12 @@ fn transmit_app(
     now: u64,
     seq: u64,
 ) -> Result<(), FfiError> {
+    // A setting or a delete request must also reach someone who is offline for
+    // longer than the messages it is about.
+    let ttl = match body {
+        AppBody::Disappear { .. } | AppBody::Delete { .. } => TtlBucket::DEFAULT,
+        _ => ttl_for(&inner.disappear, conv_id),
+    };
     let ptext = encode(&AppMessage {
         header: AppHeader {
             conv_seq: seq,
@@ -3723,7 +4151,6 @@ fn transmit_app(
         },
         body,
     })?;
-    let ttl = ttl_for(&inner.disappear, conv_id);
     let Inner { state, groups, .. } = &mut *inner;
     let session = match state {
         Some(ClientState::Registered(session)) => session,
@@ -3781,6 +4208,7 @@ fn send_app(
 mod tests {
     use super::*;
     use nemo_server::{router, AppState};
+    use nemo_wire::envelope::{InnerEnvelope, PaddedMessage};
     use rand::Rng;
     use std::fs;
     use std::sync::Arc;
@@ -3949,6 +4377,164 @@ mod tests {
     }
 
     #[test]
+    fn refused_address_does_not_leave_the_client_busy() {
+        let dir = temp_dir("nemo-ffi-http-home");
+        let client = client_at(&dir);
+        let plain = || "http://nemo.example".to_string();
+        // Before registration...
+        client.register(plain()).unwrap_err();
+        assert!(!client
+            .register(plain())
+            .unwrap_err()
+            .to_string()
+            .contains("busy"));
+        // ...and when moving.
+        client.register(serve_home()).unwrap();
+        client.register(plain()).unwrap_err();
+        client.mint_share_uri().unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn interrupted_first_registration_can_be_repeated() {
+        let home = serve_home();
+        let dir = temp_dir("nemo-ffi-interrupted");
+        let again = client_at(&dir);
+        // The home registers the identity, but this vault never hears back.
+        {
+            let inner = again.inner.lock().unwrap();
+            let install = inner.vault.as_ref().unwrap().load_installation().unwrap();
+            let transport = HttpHome::new(&home).unwrap();
+            block_on(HomeSession::register(transport, install, now_unix())).unwrap();
+        }
+        again.register(home.clone()).unwrap();
+
+        // Fully working: others can add it and write to it.
+        let bob_dir = temp_dir("nemo-ffi-interrupted-bob");
+        let bob = client_at(&bob_dir);
+        bob.register(home).unwrap();
+        let peer = bob
+            .add_contact(again.mint_share_uri().unwrap(), "A".into())
+            .unwrap();
+        bob.send_text(peer, "hi".into()).unwrap();
+        assert!(again.fetch_now().unwrap().iter().any(|r| r.text == "hi"));
+        for d in [dir, bob_dir] {
+            let _ = fs::remove_dir_all(d);
+        }
+    }
+
+    #[test]
+    fn moving_home_keeps_waiting_mail_and_lets_new_people_add_us() {
+        let (a_base, a_state) = serve_home_state();
+        let (b_base, b_state) = serve_home_state();
+        pin_servers(&a_state, &b_state);
+        let dirs = ["a", "b", "c"].map(|n| temp_dir(&format!("nemo-ffi-move-{n}")));
+        let [alice, bob, cara] = [0, 1, 2].map(|i| client_at(&dirs[i]));
+        alice.register(a_base.clone()).unwrap();
+        bob.register(a_base).unwrap();
+        cara.register(b_base.clone()).unwrap();
+        let peer = bob
+            .add_contact(alice.mint_share_uri().unwrap(), "A".into())
+            .unwrap();
+        bob.send_text(peer, "sent before the move".into()).unwrap();
+
+        alice.register(b_base).unwrap();
+        assert!(alice
+            .inbox()
+            .unwrap()
+            .iter()
+            .any(|r| r.text == "sent before the move"));
+
+        let peer = cara
+            .add_contact(alice.mint_share_uri().unwrap(), "A".into())
+            .expect("prekeys on the new home");
+        cara.send_text(peer, "welcome".into()).unwrap();
+        assert!(alice.fetch_now().unwrap().iter().any(|r| r.text == "welcome"));
+        for d in dirs {
+            let _ = fs::remove_dir_all(d);
+        }
+    }
+
+    #[test]
+    fn stuck_group_message_does_not_cost_the_mail_behind_it() {
+        let ([alice, bob], dirs, gid) = crew("stuck-move");
+        let peer = alice
+            .add_contact(bob.mint_share_uri().unwrap(), "B".into())
+            .unwrap();
+        // Alice is an epoch ahead: Bob never gets the Commit for it.
+        alice.test_group(&gid, |inner, id| {
+            let (session, g) = group_parts(inner, id).unwrap();
+            let provider = session.install.mls_provider();
+            let change = g.mls.stage(provider, *id, GroupOp::Update).unwrap().unwrap();
+            let echo = InnerEnvelope {
+                delivery_capability: [0; KEY_LEN],
+                ttl_bucket: TtlBucket::DEFAULT,
+                idempotency_token: [0; KEY_LEN],
+                padded_message: PaddedMessage::pad(change.message_type(), change.body).unwrap(),
+            };
+            g.mls.apply_handshake_from_mailbox(provider, &echo).unwrap();
+        });
+        alice.send_text_unprepared(&gid, "cannot be read");
+        alice.send_text(peer, "behind it".into()).unwrap();
+
+        bob.register(serve_home()).unwrap();
+        assert!(bob.inbox().unwrap().iter().any(|r| r.text == "behind it"));
+        cleanup(dirs);
+    }
+
+    #[test]
+    fn messages_that_arrive_before_the_welcome_are_kept() {
+        let (a_base, a_state) = serve_home_state();
+        let (b_base, b_state) = serve_home_state();
+        pin_servers(&a_state, &b_state);
+        let dirs = ["a", "b", "c"].map(|n| temp_dir(&format!("nemo-ffi-early-{n}")));
+        let [alice, bob, cara] = [0, 1, 2].map(|i| client_at(&dirs[i]));
+        for c in [&alice, &bob, &cara] {
+            c.register(a_base.clone()).unwrap();
+        }
+        let gid = alice.create_group("crew".into()).unwrap();
+        let join = bob
+            .accept_group_invite(alice.mint_group_invite(gid.clone()).unwrap())
+            .unwrap();
+        alice.admit_join(join).unwrap();
+        bob.fetch_now().unwrap();
+        // Bob, who lets Cara in, moves away from the server of the group.
+        bob.register(b_base).unwrap();
+
+        // Bob's own Commit has not come back to him, so Cara has no Welcome.
+        let join = cara
+            .accept_group_invite(alice.mint_group_invite(gid.clone()).unwrap())
+            .unwrap();
+        bob.admit_join(join).unwrap();
+        alice.fetch_now().unwrap();
+        alice.send_group_text(gid.clone(), "hi Cara".into()).unwrap();
+        alice.remove_group_member(gid.clone(), {
+            let cred = bob.test_group(&gid, |inner, id| {
+                group_parts(inner, id).unwrap().1.mls.credential_id()
+            });
+            ids::to_hex(&cred)
+        })
+        .unwrap();
+        alice.send_group_text(gid.clone(), "only us now".into()).unwrap();
+        assert!(cara.fetch_now().unwrap().is_empty());
+        assert!(cara.list_groups().unwrap().is_empty());
+
+        let cara = reopen(cara, &dirs[2]);
+        pump_servers(&a_state, &b_state);
+        bob.fetch_now().unwrap();
+        pump_servers(&b_state, &a_state);
+        let texts: Vec<_> = cara
+            .fetch_now()
+            .unwrap()
+            .into_iter()
+            .map(|r| r.text)
+            .collect();
+        assert_eq!(texts, ["hi Cara", "only us now"]);
+        assert_eq!(cara.test_epoch(&gid), alice.test_epoch(&gid));
+        cleanup(dirs);
+    }
+
+    #[test]
     fn failed_register_keeps_identity_retryable() {
         // A refused first connect must not poison the client: the identity
         // stays Local so the address can be fixed and register retried
@@ -4014,6 +4600,42 @@ mod tests {
         let _ = row.text;
     }
 
+    fn reopen(client: Arc<NemoClient>, dir: &std::path::Path) -> Arc<NemoClient> {
+        drop(client);
+        NemoClient::open_at(
+            dir.to_string_lossy().into_owned(),
+            "correct horse".into(),
+            Vec::new(),
+        )
+        .unwrap()
+    }
+
+    /// Clients in one group, the first of which made it.
+    fn crew<const N: usize>(name: &str) -> ([Arc<NemoClient>; N], [std::path::PathBuf; N], String) {
+        let base = serve_home();
+        let dirs: [_; N] = std::array::from_fn(|i| temp_dir(&format!("nemo-ffi-{name}-{i}")));
+        let clients: [_; N] = std::array::from_fn(|i| client_at(&dirs[i]));
+        for c in &clients {
+            c.register(base.clone()).unwrap();
+        }
+        let gid = clients[0].create_group("crew".into()).unwrap();
+        for i in 1..N {
+            let invite = clients[0].mint_group_invite(gid.clone()).unwrap();
+            let join = clients[i].accept_group_invite(invite).unwrap();
+            clients[0].admit_join(join).unwrap();
+            for c in &clients[1..=i] {
+                c.fetch_now().unwrap();
+            }
+        }
+        (clients, dirs, gid)
+    }
+
+    fn cleanup(dirs: impl IntoIterator<Item = std::path::PathBuf>) {
+        for d in dirs {
+            let _ = fs::remove_dir_all(d);
+        }
+    }
+
     fn client_at(dir: &std::path::Path) -> Arc<NemoClient> {
         NemoClient::create_at(
             dir.to_string_lossy().into_owned(),
@@ -4024,6 +4646,25 @@ mod tests {
     }
 
     impl NemoClient {
+        fn test_home_base(&self) -> String {
+            self.inner
+                .lock()
+                .unwrap()
+                .registered()
+                .unwrap()
+                .home_base
+                .clone()
+        }
+
+        /// Send at the current epoch, without waiting for our own Commit.
+        fn send_text_unprepared(&self, gid: &str, text: &str) {
+            self.test_group(gid, |inner, id| {
+                let seq = bump_seq(&mut inner.next_seq, gid);
+                let body = AppBody::Text { text: text.into() };
+                transmit_app(inner, &ids::to_hex(id), body, now_unix(), seq).unwrap();
+            });
+        }
+
         fn test_mark_discovery_stale(&self) {
             let mut inner = self.inner.lock().unwrap();
             if let Some(ClientState::Registered(session)) = inner.state.as_mut() {
@@ -4032,6 +4673,16 @@ mod tests {
                 }
             }
             inner.group_discovery_at.clear();
+        }
+
+        /// Run `f` on one group, as the engine's own code does.
+        fn test_group<T>(&self, gid: &str, f: impl FnOnce(&mut Inner, &[u8; KEY_LEN]) -> T) -> T {
+            let id = parse_identity_id(gid).unwrap();
+            f(&mut self.inner.lock().unwrap(), &id)
+        }
+
+        fn test_epoch(&self, gid: &str) -> u64 {
+            self.test_group(gid, |inner, id| group_parts(inner, id).unwrap().1.mls.epoch())
         }
 
         fn test_publish_revocation(&self, mnemonic: String, identity_hex: String) {
@@ -4105,6 +4756,193 @@ mod tests {
         let _ = fs::remove_dir_all(&alice_dir);
         let _ = fs::remove_dir_all(&bob_dir);
         let _ = fs::remove_dir_all(&carol_dir);
+    }
+
+    #[test]
+    fn simultaneous_commits_do_not_split_the_group() {
+        let ([alice, bob, cara], dirs, gid) = crew("race");
+        // Both change the group before either has seen the other's Commit.
+        // Alice's lands first; Bob has written a message in between.
+        let cara_cred = cara.test_group(&gid, |inner, id| {
+            group_parts(inner, id).unwrap().1.mls.credential_id()
+        });
+        alice.test_group(&gid, |inner, id| {
+            start_change(inner, id, GroupOp::Update).unwrap()
+        });
+        bob.test_group(&gid, |inner, id| {
+            start_change(inner, id, GroupOp::Remove { credential_id: cara_cred }).unwrap()
+        });
+        bob.send_text_unprepared(&gid, "crossing");
+
+        for _ in 0..3 {
+            for c in [&alice, &bob] {
+                c.fetch_now().unwrap();
+            }
+        }
+        // Bob's removal was staged again on top of Alice's Commit.
+        assert_eq!(alice.test_epoch(&gid), bob.test_epoch(&gid));
+        assert_eq!(alice.list_groups().unwrap()[0].member_count, 2);
+        assert_eq!(bob.list_groups().unwrap()[0].member_count, 2);
+        assert!(alice.inbox().unwrap().iter().any(|r| r.text == "crossing"));
+
+        alice.send_group_text(gid.clone(), "from alice".into()).unwrap();
+        bob.send_group_text(gid.clone(), "from bob".into()).unwrap();
+        bob.fetch_now().unwrap();
+        alice.fetch_now().unwrap();
+        assert!(bob.inbox().unwrap().iter().any(|r| r.text == "from alice"));
+        assert!(alice.inbox().unwrap().iter().any(|r| r.text == "from bob"));
+        for c in [&alice, &bob] {
+            assert!(c.inbox().unwrap().iter().all(|r| r.kind != "lost"));
+        }
+        cleanup(dirs);
+    }
+
+    #[test]
+    fn group_change_that_never_reached_the_host_is_repeated() {
+        let ([alice, bob], dirs, gid) = crew("lost-commit");
+        let bob_cred = bob.test_group(&gid, |inner, id| {
+            group_parts(inner, id).unwrap().1.mls.credential_id()
+        });
+        // Staged and saved, but the connection dropped before the append.
+        alice.test_group(&gid, |inner, id| {
+            let (session, g) = group_parts(inner, id).unwrap();
+            let op = GroupOp::Remove { credential_id: bob_cred };
+            g.outbox.change = g.mls.stage(session.install.mls_provider(), *id, op).unwrap();
+            persist(inner).unwrap();
+        });
+        let alice = reopen(alice, &dirs[0]);
+        alice.fetch_now().unwrap();
+        alice.fetch_now().unwrap();
+        assert_eq!(alice.list_groups().unwrap()[0].member_count, 1);
+
+        // The group is free for the next change.
+        let invite = alice.mint_group_invite(gid.clone()).unwrap();
+        let cara_dir = temp_dir("nemo-ffi-lost-commit-c");
+        let cara = client_at(&cara_dir);
+        cara.register(alice.test_home_base()).unwrap();
+        alice
+            .admit_join(cara.accept_group_invite(invite).unwrap())
+            .unwrap();
+        cara.fetch_now().unwrap();
+        assert_eq!(cara.list_groups().unwrap()[0].member_count, 2);
+        cleanup(dirs);
+        cleanup([cara_dir]);
+    }
+
+    #[test]
+    fn refused_or_forgotten_commit_does_not_block_the_group() {
+        let ([alice, bob], dirs, gid) = crew("stuck");
+        // An earlier version left a Commit staged without a record of it.
+        alice.test_group(&gid, |inner, id| {
+            let (session, g) = group_parts(inner, id).unwrap();
+            g.mls.self_update(session.install.mls_provider()).unwrap();
+        });
+        alice.fetch_now().unwrap();
+        let bob_cred = bob.test_group(&gid, |inner, id| {
+            group_parts(inner, id).unwrap().1.mls.credential_id()
+        });
+        alice
+            .remove_group_member(gid.clone(), ids::to_hex(&bob_cred))
+            .unwrap();
+        assert_eq!(alice.list_groups().unwrap()[0].member_count, 1);
+
+        // The host refuses a removed member.
+        let err = bob.test_group(&gid, |inner, id| {
+            start_change(inner, id, GroupOp::Update).unwrap_err()
+        });
+        assert!(err.to_string().contains("denied"));
+        bob.test_group(&gid, |inner, id| {
+            let (_, g) = group_parts(inner, id).unwrap();
+            assert!(g.outbox.change.is_none() && !g.mls.has_pending_commit());
+            // The next key update waits instead of being refused on every poll.
+            g.mls.set_last_own_update_for_test(SystemTime::UNIX_EPOCH);
+            update_if_due(inner, id).unwrap();
+            let (_, g) = group_parts(inner, id).unwrap();
+            assert_eq!(g.refusal.tries, 1);
+            g.refusal.retry_at = 0;
+            update_if_due(inner, id).unwrap_err();
+            assert_eq!(group_parts(inner, id).unwrap().1.refusal.tries, 2);
+        });
+        cleanup(dirs);
+    }
+
+    #[test]
+    fn group_file_is_downloaded_later_when_the_host_is_away() {
+        let ([alice, bob], dirs, gid) = crew("file-later");
+        alice
+            .send_group_file(gid.clone(), "crew.bin".into(), "x/y".into(), b"bytes".to_vec())
+            .unwrap();
+        let home = bob.test_home_base();
+        let set_host = |c: &NemoClient, base: &str| {
+            c.test_group(&gid, |inner, id| {
+                let session = inner.registered().unwrap();
+                let g = session.groups.iter_mut().find(|g| g.group_id == *id);
+                g.unwrap().host_base = base.to_owned();
+            });
+        };
+        set_host(&bob, "https://127.0.0.1:9");
+        assert!(bob.fetch_now().unwrap().iter().all(|r| r.kind != "file"));
+
+        // The message itself is gone from the mailbox; the file still comes.
+        let bob = reopen(bob, &dirs[1]);
+        set_host(&bob, &home);
+        bob.inner.lock().unwrap().files[0].retry_at = 0;
+        let rows = bob.fetch_now().unwrap();
+        let file = rows.iter().find(|r| r.kind == "file").expect("the file");
+        assert_eq!(file.file_bytes, b"bytes");
+        assert!(!file.sender_id.is_empty());
+        assert!(bob.fetch_now().unwrap().is_empty());
+        cleanup(dirs);
+    }
+
+    #[test]
+    fn group_sender_survives_reopen() {
+        let ([alice, bob], dirs, gid) = crew("sender");
+        let alice_id = alice.identity_id_hex().unwrap();
+        bob.add_contact(alice.mint_share_uri().unwrap(), "Alice".into())
+            .unwrap();
+        alice.send_group_text(gid.clone(), "hi".into()).unwrap();
+        alice
+            .send_group_file(gid, "a.txt".into(), "text/plain".into(), b"a".to_vec())
+            .unwrap();
+        bob.fetch_now().unwrap();
+        let bob = reopen(bob, &dirs[1]);
+        let rows = bob.inbox().unwrap();
+        for text in ["hi", "a.txt"] {
+            let row = rows.iter().find(|r| r.text == text).unwrap();
+            assert_eq!(row.sender_id, alice_id);
+            assert_eq!(row.sender_name, "Alice");
+        }
+        cleanup(dirs);
+    }
+
+    #[test]
+    fn disappearing_messages_leave_earlier_ones_alone() {
+        let ([alice, bob], dirs, gid) = crew("timer");
+        alice.send_group_text(gid.clone(), "keep".into()).unwrap();
+        let old = alice.send_group_text(gid.clone(), "keep too".into()).unwrap();
+        alice.set_disappear(gid.clone(), 1).unwrap();
+        alice.react(gid.clone(), old.conv_seq, "👍".into()).unwrap();
+        alice.send_group_text(gid.clone(), "gone".into()).unwrap();
+        alice.set_disappear(gid.clone(), 0).unwrap();
+        alice.send_group_text(gid.clone(), "after".into()).unwrap();
+        bob.fetch_now().unwrap();
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        for (c, dir) in [(alice, &dirs[0]), (bob, &dirs[1])] {
+            c.expire_now().unwrap();
+            let c = reopen(c, dir);
+            c.expire_now().unwrap();
+            let rows = c.inbox().unwrap();
+            let shown: Vec<_> = rows
+                .iter()
+                .filter(|r| !r.hidden && r.kind.is_empty())
+                .map(|r| r.text.as_str())
+                .collect();
+            assert_eq!(shown, ["keep", "keep too", "after"]);
+            assert!(rows.iter().any(|r| r.kind == "reaction" && !r.hidden));
+            assert_eq!(c.disappear_secs(gid.clone()).unwrap(), 0);
+        }
+        cleanup(dirs);
     }
 
     #[test]
@@ -4536,6 +5374,62 @@ mod tests {
         drop(bob2);
         let _ = fs::remove_dir_all(&alice_dir);
         let _ = fs::remove_dir_all(&bob_dir);
+    }
+
+    /// Needs a relay. Run with `NEMO_TEST_TURN=1` and the `NEMO_TURN_URL`,
+    /// `NEMO_TURN_SECRET`, and `NEMO_ICE_BIND` of a coturn.
+    #[test]
+    fn call_answered_late_has_audio_and_ends_when_the_peer_dies() {
+        if std::env::var("NEMO_TEST_TURN").is_err() {
+            eprintln!("skip relay call test: NEMO_TEST_TURN is not set");
+            return;
+        }
+        let wait_for = |secs: u64, what: &str, done: &mut dyn FnMut() -> bool| {
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(secs);
+            while !done() {
+                assert!(std::time::Instant::now() < end, "timed out: {what}");
+                std::thread::sleep(std::time::Duration::from_millis(200));
+            }
+        };
+        let base = serve_home();
+        let dirs = [0, 1].map(|i| temp_dir(&format!("nemo-ffi-relay-{i}")));
+        let [alice, bob] = [0, 1].map(|i| client_at(&dirs[i]));
+        alice.register(base.clone()).unwrap();
+        bob.register(base).unwrap();
+        let bob_id = alice
+            .add_contact(bob.mint_share_uri().unwrap(), "B".into())
+            .unwrap();
+        bob.add_contact(alice.mint_share_uri().unwrap(), "A".into())
+            .unwrap();
+
+        alice.start_call(bob_id).unwrap();
+        // Longer than a connection attempt may take once it has started.
+        std::thread::sleep(std::time::Duration::from_secs(22));
+        bob.fetch_now().unwrap();
+        let ringing = bob.call_view().unwrap().expect("ringing");
+        bob.answer_call(ringing.call_id).unwrap();
+        alice.fetch_now().unwrap();
+        wait_for(20, "audio from the caller", &mut || bob.received_rtp().unwrap() > 0);
+        wait_for(20, "audio from the callee", &mut || alice.received_rtp().unwrap() > 0);
+
+        // Audio does not wait for the engine.
+        {
+            let _busy = alice.inner.lock().unwrap();
+            alice.push_capture_pcm(vec![0; 960], 48_000, 1).unwrap();
+            alice.pull_playback_pcm(960).unwrap();
+        }
+
+        // Bob's app dies without a word.
+        let call = bob.inner.lock().unwrap().live_call.take().unwrap();
+        block_on(call.close()).unwrap();
+        let mut rows = Vec::new();
+        wait_for(60, "the dead call to end", &mut || {
+            rows.extend(alice.expire_now().unwrap());
+            rows.iter().any(|r| r.kind == "call_end")
+        });
+        assert!(alice.call_view().unwrap().is_none());
+        assert!(alice.audio_call().unwrap().is_none());
+        cleanup(dirs);
     }
 
     #[test]

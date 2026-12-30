@@ -120,11 +120,11 @@ impl PeerConnectionEventHandler for Handler {
         if state == RTCPeerConnectionState::Connected {
             self.events.connected_done.store(true, Ordering::SeqCst);
         }
+        // `Disconnected` is a pause: the connection comes back, or it turns
+        // into `Failed`.
         if matches!(
             state,
-            RTCPeerConnectionState::Failed
-                | RTCPeerConnectionState::Closed
-                | RTCPeerConnectionState::Disconnected
+            RTCPeerConnectionState::Failed | RTCPeerConnectionState::Closed
         ) {
             self.events.closed.store(true, Ordering::SeqCst);
         }

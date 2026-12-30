@@ -1,5 +1,6 @@
 package org.nemo
 
+import android.app.ForegroundServiceStartNotAllowedException
 import android.app.Service
 import android.content.Context
 import android.content.Intent
@@ -57,7 +58,7 @@ internal class SyncService : Service() {
     override fun onCreate() {
         super.onCreate()
         ensureChannels(this)
-        startForegroundLocked(false)
+        if (!startForegroundLocked(false)) return
         loop = scope.launch {
             while (isActive) {
                 try {
@@ -141,13 +142,23 @@ internal class SyncService : Service() {
         return START_STICKY
     }
 
+    /** The system ends the foreground service. It crashes the app if we do not stop. */
+    override fun onTimeout(startId: Int, fgsType: Int) = fallBackToPoll()
+
+    /** Late messages are better than none. The next time the app opens it starts this service again. */
+    private fun fallBackToPoll() {
+        schedulePoll(applicationContext)
+        stopSelf()
+    }
+
     override fun onDestroy() {
         loop?.cancel()
         scope.cancel()
         super.onDestroy()
     }
 
-    private fun startForegroundLocked(connected: Boolean) {
+    /** False when Android refuses, as it may after restarting us in the background. */
+    private fun startForegroundLocked(connected: Boolean): Boolean {
         val text = if (connected) {
             "Listening for messages"
         } else {
@@ -166,12 +177,19 @@ internal class SyncService : Service() {
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .build()
-        ServiceCompat.startForeground(
-            this,
-            SYNC_NOTIFICATION_ID,
-            notification,
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
-        )
+        return try {
+            ServiceCompat.startForeground(
+                this,
+                SYNC_NOTIFICATION_ID,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
+            )
+            true
+        } catch (e: ForegroundServiceStartNotAllowedException) {
+            Log.w(TAG, "foreground start refused, polling instead", e)
+            fallBackToPoll()
+            false
+        }
     }
 
     companion object {

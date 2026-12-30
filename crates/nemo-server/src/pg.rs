@@ -79,14 +79,22 @@ pub async fn load_or_init(
             Ok((home, groups))
         }
         None => {
-            let mut home = if let Some((hpke, sign)) = file_keys {
-                HomeServer::from_identity(hpke, sign, host.to_string(), s2s_port)
-            } else {
-                let h = HomeServer::advertise(host.to_string(), s2s_port);
-                let (hpke, sign) = h.identity_keys();
-                crate::identity::save(identity_path, &hpke, &sign)?;
-                h
-            };
+            if let Some((hpke, sign)) = file_keys {
+                // Key file restored next to a database without the identity
+                // row. Write the row first: `load_keys` finds accounts only
+                // through it, so without it the next start would come up empty.
+                let keys = (hpke.clone(), sign.clone());
+                let mut home =
+                    HomeServer::from_identity(hpke, sign, host.to_string(), s2s_port);
+                home.dirty.server_identity = true;
+                persist(pool, &mut home, &mut GroupHost::new()).await?;
+                return load_keys(pool, Some(keys))
+                    .await?
+                    .ok_or(PersistError::Corrupt("server identity row missing"));
+            }
+            let mut home = HomeServer::advertise(host.to_string(), s2s_port);
+            let (hpke, sign) = home.identity_keys();
+            crate::identity::save(identity_path, &hpke, &sign)?;
             let mut groups = GroupHost::new();
             persist(pool, &mut home, &mut groups).await?;
             Ok((home, groups))
@@ -177,6 +185,12 @@ async fn persist_inner(
         rewrite_pending(&mut tx, groups, gid).await?;
     }
     insert_stream_new(&mut tx, groups, &gd.stream_new).await?;
+    for (gid, upto) in &gd.stream_dropped {
+        delete_stream_upto(&mut tx, gid, *upto).await?;
+    }
+    for token in &gd.files_dropped {
+        delete_file(&mut tx, token).await?;
+    }
     for token in &gd.files {
         upsert_file(&mut tx, groups, token).await?;
     }
@@ -517,14 +531,15 @@ async fn rewrite_outbound(
         return Ok(());
     }
     let mut qb = sqlx::QueryBuilder::new(
-        "INSERT INTO outbound (dest, outer_cbor, enqueued_at, next_attempt, backoff_secs) ",
+        "INSERT INTO outbound (dest, outer_cbor, enqueued_at, next_attempt, backoff_secs, lane) ",
     );
     qb.push_values(home.outbound.iter(), |mut b, row| {
         b.push_bind(row.dest.as_slice())
             .push_bind(row.outer.encode())
             .push_bind(row.enqueued_at as i64)
             .push_bind(row.next_attempt as i64)
-            .push_bind(row.backoff_secs as i64);
+            .push_bind(row.backoff_secs as i64)
+            .push_bind(row.lane.map(|l| l.to_vec()));
     });
     qb.build().execute(&mut **tx).await?;
     Ok(())
@@ -716,6 +731,30 @@ async fn insert_stream_new(
             .push_bind(v.4);
     });
     qb.build().execute(&mut **tx).await?;
+    Ok(())
+}
+
+async fn delete_stream_upto(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    gid: &GroupId,
+    upto: u64,
+) -> Result<()> {
+    sqlx::query("DELETE FROM group_stream WHERE group_id = $1 AND seq <= $2")
+        .bind(gid.0.as_slice())
+        .bind(upto as i64)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
+async fn delete_file(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    token: &[u8; KEY_LEN],
+) -> Result<()> {
+    sqlx::query("DELETE FROM group_files WHERE fetch_token = $1")
+        .bind(token.as_slice())
+        .execute(&mut **tx)
+        .await?;
     Ok(())
 }
 
@@ -1087,7 +1126,8 @@ pub async fn load_keys(
     }
 
     let out_rows = sqlx::query(
-        "SELECT dest, outer_cbor, enqueued_at, next_attempt, backoff_secs FROM outbound ORDER BY id",
+        "SELECT dest, outer_cbor, enqueued_at, next_attempt, backoff_secs, lane \
+         FROM outbound ORDER BY id",
     )
     .fetch_all(pool)
     .await?;
@@ -1099,6 +1139,11 @@ pub async fn load_keys(
             enqueued_at: row.try_get::<i64, _>("enqueued_at")? as u64,
             next_attempt: row.try_get::<i64, _>("next_attempt")? as u64,
             backoff_secs: row.try_get::<i64, _>("backoff_secs")? as u64,
+            lane: match row.try_get::<Option<Vec<u8>>, _>("lane")? {
+                Some(lane) => Some(key32(&lane)?),
+                None => None,
+            },
+            refused_since: None,
         });
     }
 

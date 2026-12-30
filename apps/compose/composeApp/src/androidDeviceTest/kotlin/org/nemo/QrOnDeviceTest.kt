@@ -10,9 +10,9 @@ import kotlin.test.assertNull
 class QrOnDeviceTest {
     @Test
     fun contactQrRoundtrip() {
-        val payload = byteArrayOf(0x01, 0x02, 0xFE.toByte(), 0x00, 0x7F)
-        val (pixels, w, h) = qrMatrixToArgb(encodeContactQr(payload))
-        assertEquals(String(payload, Charsets.ISO_8859_1), decodeQrArgb(pixels, w, h))
+        val link = "nemo:1:" + "aZ09-_".repeat(60) + "#" + "0f".repeat(32)
+        val (pixels, w, h) = qrMatrixToArgb(encodeContactQr(link))
+        assertEquals(link, decodeQrArgb(pixels, w, h))
         assertNull(decodeQrArgb(intArrayOf(), 0, 0))
     }
 }

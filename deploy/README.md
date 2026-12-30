@@ -132,6 +132,7 @@ These are capability- and peer-scoped. Excess is a generic failure, never "rate 
 | Limit | Default |
 | --- | --- |
 | Contact-capability mailbox appends | 30 / minute / capability |
+| Group messages from another server | 600 / minute / capability |
 | Federation inners accepted | 100 / second / peer |
 | Mailbox owner `ts` | rejected if older than 120 s or more than 120 s in the future |
 | Mailbox retention | 14 days / 500 MiB |

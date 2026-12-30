@@ -197,6 +197,28 @@ ICE UDP on Android binds `0.0.0.0`. TURN must be the same LAN address you set in
 
 Walk the same checklist as desktop: register, 1:1 text, group invite→accept→admit, then a live call with the mic.
 
+### Release signing
+
+Android updates an app only from an APK signed with the same key. The release workflow takes the key from four repository secrets:
+
+| Secret | Value |
+| --- | --- |
+| `ANDROID_KEYSTORE_BASE64` | the keystore file, base64 |
+| `ANDROID_KEYSTORE_PASSWORD` | its password |
+| `ANDROID_KEY_ALIAS` | the key's name, `nemo` below |
+| `ANDROID_KEY_PASSWORD` | the key's password (the same one, with the command below) |
+
+Create the keystore once, outside the repository, and back it up. A lost key means that everyone has to uninstall the app, and with it their vault, to get the next version.
+
+```text
+keytool -genkeypair -v -keystore nemo-release.jks -alias nemo -keyalg RSA -keysize 4096 -validity 10000
+base64 < nemo-release.jks | tr -d '\n'
+```
+
+Without the secrets the APKs are signed with a debug key that is new for every release. The first release with the real key also needs one reinstall.
+
+For a local build, set `NEMO_ANDROID_KEYSTORE` (path), `NEMO_ANDROID_KEYSTORE_PASSWORD`, `NEMO_ANDROID_KEY_ALIAS`, and `NEMO_ANDROID_KEY_PASSWORD`.
+
 ---
 
 ## Failures that are setup, not product bugs

@@ -119,6 +119,9 @@ pub fn classify_binding_gossip(
         BindingGossipCheck::Match
     } else if gossip_seq > pin_seq {
         BindingGossipCheck::Ahead
+    } else if gossip_seq < pin_seq && gossip_server == pin_server {
+        // Sent before the peer renewed the same home. Old news, not a split.
+        BindingGossipCheck::Match
     } else {
         BindingGossipCheck::Conflict
     }
@@ -229,6 +232,10 @@ mod tests {
         );
         assert_eq!(
             classify_binding_gossip(2, server_a, 1, server_a),
+            BindingGossipCheck::Match
+        );
+        assert_eq!(
+            classify_binding_gossip(2, server_a, 1, server_b),
             BindingGossipCheck::Conflict
         );
     }

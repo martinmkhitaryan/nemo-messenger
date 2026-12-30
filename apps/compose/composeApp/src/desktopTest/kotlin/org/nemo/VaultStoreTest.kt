@@ -44,6 +44,32 @@ class VaultStoreTest {
     }
 
     @Test
+    fun groupMembersWithTheSameSequenceBothSurvive() {
+        val ann = row(convSeq = 2UL, text = "ann", senderId = "a1")
+        val bob = row(convSeq = 2UL, text = "bob", senderId = "b2")
+        val merged = mergeDisplayRows(listOf(ann), listOf(bob))
+        assertEquals(listOf("ann", "bob"), merged.map { it.text })
+        assertEquals(2, mergeDisplayRows(merged, listOf(ann, bob)).size)
+        assertTrue(messageListKey(ann) != messageListKey(bob))
+        // Saved card marks use the 1:1 keys.
+        val direct = row(convSeq = 2UL, senderId = "ab".repeat(32))
+        assertEquals(messageListKey(row(convSeq = 2UL)), messageListKey(direct))
+
+        val expired = mergeDisplayRows(merged, listOf(bob.copy(kind = "expired", text = "", hidden = true)))
+        assertEquals(listOf("ann", ""), expired.map { it.text })
+    }
+
+    @Test
+    fun expiryTakesTheReactionsAlong() {
+        val base = listOf(
+            row(convSeq = 3UL, text = "hello"),
+            row(convSeq = 9UL, kind = "reaction", target = 3UL, emoji = "👍"),
+        )
+        val merged = mergeDisplayRows(base, listOf(row(convSeq = 3UL, kind = "expired", text = "")))
+        assertEquals(listOf("expired"), merged.map { it.kind })
+    }
+
+    @Test
     fun expiryReplacesTheOriginalTextRow() {
         // Rust marks a text row expired with the original sequence and target 0.
         val merged = mergeDisplayRows(
@@ -109,6 +135,7 @@ class VaultStoreTest {
         emoji: String = "",
         replyTo: ULong = 0UL,
         outgoing: Boolean = false,
+        senderId: String = "",
     ) = DisplayRow(
         convId = convId,
         convSeq = convSeq,
@@ -125,7 +152,7 @@ class VaultStoreTest {
         displayedAt = 1UL,
         outgoing = outgoing,
 
-        senderId = "",
+        senderId = senderId,
         senderName = "",
         replyTo = replyTo,
     )

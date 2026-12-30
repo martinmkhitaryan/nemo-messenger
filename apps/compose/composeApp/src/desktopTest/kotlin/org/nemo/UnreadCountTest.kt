@@ -96,6 +96,21 @@ class UnreadCountTest {
     }
 
     @Test
+    fun messageThatCrossedAReadOneStaysUnread() {
+        val rows = listOf(
+            row(convSeq = 6UL, senderId = "a1"),
+            row(convSeq = 7UL, outgoing = true),
+        )
+        val lastRead = mutableMapOf<String, ULong>()
+        assertTrue(markConversationRead(lastRead, rows, CONV))
+        val late = rows + row(convSeq = 6UL, senderId = "b2")
+        assertEquals(1, unreadCount(CONV, late, lastRead))
+        assertEquals(6UL, firstUnreadSeq(late, CONV, lastRead))
+        assertTrue(markConversationRead(lastRead, late, CONV))
+        assertEquals(0, unreadCount(CONV, late, lastRead))
+    }
+
+    @Test
     fun firstUnreadIsOldestCountable() {
         val rows = listOf(
             row(convSeq = 1UL, kind = ""),
@@ -103,10 +118,10 @@ class UnreadCountTest {
             row(convSeq = 3UL, kind = "call_ringing"),
             row(convSeq = 4UL, kind = ""),
         )
-        assertEquals(1UL, firstUnreadSeq(rows, CONV, 0UL))
-        assertEquals(4UL, firstUnreadSeq(rows, CONV, 1UL))
-        assertEquals(4UL, firstUnreadSeq(rows, CONV, 3UL))
-        assertEquals(null, firstUnreadSeq(rows, CONV, 4UL))
+        assertEquals(1UL, firstUnreadSeq(rows, CONV, mapOf(CONV to 0UL)))
+        assertEquals(4UL, firstUnreadSeq(rows, CONV, mapOf(CONV to 1UL)))
+        assertEquals(4UL, firstUnreadSeq(rows, CONV, mapOf(CONV to 3UL)))
+        assertEquals(null, firstUnreadSeq(rows, CONV, mapOf(CONV to 4UL)))
     }
 
     @Test
@@ -115,9 +130,9 @@ class UnreadCountTest {
             row(convSeq = 1UL, kind = ""),
             row(convSeq = 2UL, kind = ""),
         )
-        assertEquals(1UL, firstUnreadSeqCapped(rows, CONV, 0UL, 2UL))
-        assertEquals(null, firstUnreadSeqCapped(rows, CONV, 0UL, 0UL))
-        assertEquals(null, firstUnreadSeqCapped(rows, CONV, 2UL, 2UL))
+        assertEquals(1UL, firstUnreadSeqCapped(rows, CONV, mapOf(CONV to 0UL), 2UL))
+        assertEquals(null, firstUnreadSeqCapped(rows, CONV, mapOf(CONV to 0UL), 0UL))
+        assertEquals(null, firstUnreadSeqCapped(rows, CONV, mapOf(CONV to 2UL), 2UL))
     }
 
     @Test
@@ -125,9 +140,9 @@ class UnreadCountTest {
         // Chronological 1..5, mark 2 → anchor seq 3 at chrono 2, newest-first
         // index 2, divider at 3.
         val rows = (1UL..5UL).map { row(convSeq = it) }
-        assertEquals(3, unreadDividerAt(rows, CONV, 2UL, 5UL))
-        assertEquals(null, unreadDividerAt(rows, CONV, 5UL, 5UL))
-        assertEquals(null, unreadDividerAt(rows, CONV, 2UL, 2UL))
+        assertEquals(3, unreadDividerAt(rows, CONV, mapOf(CONV to 2UL), 5UL))
+        assertEquals(null, unreadDividerAt(rows, CONV, mapOf(CONV to 5UL), 5UL))
+        assertEquals(null, unreadDividerAt(rows, CONV, mapOf(CONV to 2UL), 2UL))
     }
 
     @Test
@@ -144,11 +159,11 @@ class UnreadCountTest {
         // Chronological 1..5, nothing read, viewport bottom at display 1:
         // rows at display 0 only (seq 5) sit below it.
         val rows = (1UL..5UL).map { row(convSeq = it) }
-        assertEquals(1, belowUnreadCount(rows, CONV, 0UL, null, 1))
-        assertEquals(0, belowUnreadCount(rows, CONV, 0UL, null, 0))
-        assertEquals(0, belowUnreadCount(rows, CONV, 5UL, null, 1))
+        assertEquals(1, belowUnreadCount(rows, CONV, mapOf(CONV to 0UL), null, 1))
+        assertEquals(0, belowUnreadCount(rows, CONV, mapOf(CONV to 0UL), null, 0))
+        assertEquals(0, belowUnreadCount(rows, CONV, mapOf(CONV to 5UL), null, 1))
         // Marker slot shifts rows at/above it up by one.
-        assertEquals(1, belowUnreadCount(rows, CONV, 0UL, 5, 1))
+        assertEquals(1, belowUnreadCount(rows, CONV, mapOf(CONV to 0UL), 5, 1))
     }
 
     private fun row(
@@ -159,6 +174,7 @@ class UnreadCountTest {
         hidden: Boolean = false,
         fetchToken: String = "",
         fileName: String = "",
+        senderId: String = "",
     ) = DisplayRow(
         convId = convId,
         convSeq = convSeq,
@@ -175,7 +191,7 @@ class UnreadCountTest {
         displayedAt = 1UL,
         outgoing = outgoing,
 
-        senderId = "",
+        senderId = senderId,
         senderName = "",
         replyTo = 0UL,
     )

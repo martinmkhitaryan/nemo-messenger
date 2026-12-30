@@ -8,12 +8,14 @@ use std::path::{Path, PathBuf};
 
 use argon2::{Algorithm, Argon2, Params, Version};
 use nemo_wire::cbor::{self, Value};
+use nemo_wire::envelope::InnerEnvelope;
 use nemo_wire::ids;
 use rand::Rng;
 use rusqlite::{params, Connection};
 
+use crate::app::FileMeta;
 use crate::error::{CoreError, Result};
-use crate::group::{Group, PendingJoin};
+use crate::group::{Group, GroupOutbox, PendingJoin};
 use crate::home::{HomeState, HostAccept};
 use crate::identity::Installation;
 
@@ -36,6 +38,86 @@ const DISPLAY_KEY: &str = "display";
 const INBOX_KEY: &str = "inbox";
 const PENDING_KEY: &str = "pending_joins";
 const INVITES_KEY: &str = "minted_invites";
+const OUTBOX_KEY: &str = "group_outboxes";
+const FILES_KEY: &str = "pending_files";
+const JOINING_KEY: &str = "joining";
+
+/// Disappearing-message settings of one conversation, oldest first:
+/// `(conv_seq of the change, seconds)`. A message has the setting that was in
+/// force when it was sent, which is the last change below its own `conv_seq`.
+pub type TimerLog = Vec<(u64, u64)>;
+
+/// What arrived for groups we are still joining. The mailbox has forgotten it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Joining {
+    /// Group messages that came before our Welcome, in order.
+    pub early: Vec<InnerEnvelope>,
+    /// Display names, by group id.
+    pub names: HashMap<[u8; KEY_LEN], String>,
+}
+
+/// A group file that was announced but could not be downloaded yet. The MLS
+/// message opens only once, so everything needed to try again is kept here.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingFile {
+    pub group_id: [u8; KEY_LEN],
+    pub token: [u8; KEY_LEN],
+    pub key: Vec<u8>,
+    pub meta: FileMeta,
+    pub conv_seq: u64,
+    pub sent_at: u64,
+    pub reply_to: u64,
+    pub sender_id: String,
+    /// When the message arrived (Unix).
+    pub since: u64,
+    pub tries: u64,
+    pub retry_at: u64,
+}
+
+impl PendingFile {
+    fn encode(&self) -> Value {
+        Value::Array(vec![
+            Value::Bytes(self.group_id.to_vec()),
+            Value::Bytes(self.token.to_vec()),
+            Value::Bytes(self.key.clone()),
+            Value::Text(self.meta.name.clone()),
+            Value::Text(self.meta.mime.clone()),
+            Value::Uint(self.meta.size),
+            Value::Uint(self.conv_seq),
+            Value::Uint(self.sent_at),
+            Value::Uint(self.reply_to),
+            Value::Text(self.sender_id.clone()),
+            Value::Uint(self.since),
+            Value::Uint(self.tries),
+            Value::Uint(self.retry_at),
+        ])
+    }
+
+    fn decode(v: &Value) -> Result<Self> {
+        let row = cbor::expect_array(v)?;
+        let at = |i: usize| {
+            row.get(i)
+                .ok_or(CoreError::VaultCorrupt)
+        };
+        Ok(Self {
+            group_id: ids::copy_fixed(cbor::expect_bytes(at(0)?)?)?,
+            token: ids::copy_fixed(cbor::expect_bytes(at(1)?)?)?,
+            key: cbor::expect_bytes(at(2)?)?.to_vec(),
+            meta: FileMeta {
+                name: cbor::expect_text(at(3)?)?.to_owned(),
+                mime: cbor::expect_text(at(4)?)?.to_owned(),
+                size: cbor::expect_uint(at(5)?)?,
+            },
+            conv_seq: cbor::expect_uint(at(6)?)?,
+            sent_at: cbor::expect_uint(at(7)?)?,
+            reply_to: cbor::expect_uint(at(8)?)?,
+            sender_id: cbor::expect_text(at(9)?)?.to_owned(),
+            since: cbor::expect_uint(at(10)?)?,
+            tries: cbor::expect_uint(at(11)?)?,
+            retry_at: cbor::expect_uint(at(12)?)?,
+        })
+    }
+}
 
 /// Decrypted chat row stored in the vault (ADR-0034). Not crypto state.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -156,6 +238,19 @@ impl Vault {
         Ok(install)
     }
 
+    /// Run several saves as one: after a crash the vault holds all of them or
+    /// none. Groups, MLS state, and messages only make sense together.
+    pub fn atomically<T, E: From<CoreError>>(
+        &self,
+        saves: impl FnOnce() -> std::result::Result<T, E>,
+    ) -> std::result::Result<T, E> {
+        // Rolled back when dropped without a commit.
+        let tx = self.conn.unchecked_transaction().map_err(map_sql)?;
+        let out = saves()?;
+        tx.commit().map_err(map_sql)?;
+        Ok(out)
+    }
+
     pub fn save(&self, install: &Installation) -> Result<()> {
         self.put(SNAPSHOT_KEY, &install.encode_snapshot()?)?;
         self.put(MLS_KEY, &install.encode_mls_storage()?)?;
@@ -208,7 +303,7 @@ impl Vault {
     pub fn save_display(
         &self,
         nicknames: &HashMap<String, String>,
-        disappear: &HashMap<String, u64>,
+        disappear: &HashMap<String, TimerLog>,
         group_names: &HashMap<String, String>,
     ) -> Result<()> {
         let mut nicks = Vec::new();
@@ -223,11 +318,18 @@ impl Vault {
         let mut timers = Vec::new();
         let mut tkeys: Vec<_> = disappear.keys().cloned().collect();
         tkeys.sort();
+        let mut logs = Vec::new();
         for k in tkeys {
+            let log = &disappear[&k];
             timers.push(Value::Array(vec![
                 Value::Text(k.clone()),
-                Value::Uint(disappear[&k]),
+                Value::Uint(log.last().map_or(0, |(_, secs)| *secs)),
             ]));
+            let changes = log
+                .iter()
+                .map(|(seq, secs)| Value::Array(vec![Value::Uint(*seq), Value::Uint(*secs)]))
+                .collect();
+            logs.push(Value::Array(vec![Value::Text(k), Value::Array(changes)]));
         }
         let mut gnames = Vec::new();
         let mut gkeys: Vec<_> = group_names.keys().cloned().collect();
@@ -245,6 +347,7 @@ impl Vault {
                 (1, Value::Array(nicks)),
                 (2, Value::Array(timers)),
                 (3, Value::Array(gnames)),
+                (4, Value::Array(logs)),
             ])),
         )
     }
@@ -253,7 +356,7 @@ impl Vault {
         &self,
     ) -> Result<(
         HashMap<String, String>,
-        HashMap<String, u64>,
+        HashMap<String, TimerLog>,
         HashMap<String, String>,
     )> {
         let Some(bytes) = self.get_opt(DISPLAY_KEY)? else {
@@ -299,7 +402,15 @@ impl Vault {
                 .map_err(|_| CoreError::VaultCorrupt)?
                 .to_owned();
             let secs = cbor::expect_uint(&row[1]).map_err(|_| CoreError::VaultCorrupt)?;
-            disappear.insert(k, secs);
+            disappear.insert(k, vec![(0, secs)]);
+        }
+        // Key 4 has the full history. Without it (older vaults) the setting
+        // counts for every message, as it did when that vault was written.
+        if let Some(v) = cbor::map_get_opt(&m, 4) {
+            for item in cbor::expect_array(v).map_err(|_| CoreError::VaultCorrupt)? {
+                let (k, log) = decode_timer_log(item).map_err(|_| CoreError::VaultCorrupt)?;
+                disappear.insert(k, log);
+            }
         }
         // Key 3 (group names) is optional: vaults written before group names
         // were persisted have no entry and load with an empty map.
@@ -566,6 +677,99 @@ impl Vault {
         Ok(out)
     }
 
+    pub fn save_group_outboxes<'a>(
+        &self,
+        boxes: impl IntoIterator<Item = (&'a [u8; KEY_LEN], &'a GroupOutbox)>,
+    ) -> Result<()> {
+        let items = boxes
+            .into_iter()
+            .map(|(id, b)| {
+                Value::Array(vec![Value::Bytes(id.to_vec()), Value::Bytes(b.encode())])
+            })
+            .collect();
+        self.put(OUTBOX_KEY, &cbor::encode(&Value::Array(items)))
+    }
+
+    pub fn load_group_outboxes(&self) -> Result<HashMap<[u8; KEY_LEN], GroupOutbox>> {
+        let mut out = HashMap::new();
+        for item in self.get_array(OUTBOX_KEY)? {
+            let Value::Array(row) = item else {
+                return Err(CoreError::VaultCorrupt);
+            };
+            let [Value::Bytes(id), Value::Bytes(b)] = row.as_slice() else {
+                return Err(CoreError::VaultCorrupt);
+            };
+            let id = ids::copy_fixed(id).map_err(|_| CoreError::VaultCorrupt)?;
+            out.insert(id, GroupOutbox::decode(b)?);
+        }
+        Ok(out)
+    }
+
+    pub fn save_pending_files(&self, files: &[PendingFile]) -> Result<()> {
+        let items = files.iter().map(PendingFile::encode).collect();
+        self.put(FILES_KEY, &cbor::encode(&Value::Array(items)))
+    }
+
+    pub fn load_pending_files(&self) -> Result<Vec<PendingFile>> {
+        self.get_array(FILES_KEY)?
+            .iter()
+            .map(|v| PendingFile::decode(v).map_err(|_| CoreError::VaultCorrupt))
+            .collect()
+    }
+
+    pub fn save_joining(&self, joining: &Joining) -> Result<()> {
+        let early = joining
+            .early
+            .iter()
+            .map(|e| Ok(Value::Bytes(e.encode_padded()?)))
+            .collect::<Result<_>>()?;
+        let names = joining
+            .names
+            .iter()
+            .map(|(id, n)| Value::Array(vec![Value::Bytes(id.to_vec()), Value::Text(n.clone())]))
+            .collect();
+        let items = vec![Value::Array(early), Value::Array(names)];
+        self.put(JOINING_KEY, &cbor::encode(&Value::Array(items)))
+    }
+
+    pub fn load_joining(&self) -> Result<Joining> {
+        let items = self.get_array(JOINING_KEY)?;
+        let mut out = Joining::default();
+        if items.is_empty() {
+            return Ok(out);
+        }
+        let [Value::Array(early), Value::Array(names)] = items.as_slice() else {
+            return Err(CoreError::VaultCorrupt);
+        };
+        for e in early {
+            let bytes = cbor::expect_bytes(e).map_err(|_| CoreError::VaultCorrupt)?;
+            let inner = InnerEnvelope::decode_padded(bytes).map_err(|_| CoreError::VaultCorrupt)?;
+            out.early.push(inner);
+        }
+        for row in names {
+            let Value::Array(row) = row else {
+                return Err(CoreError::VaultCorrupt);
+            };
+            let [Value::Bytes(id), Value::Text(name)] = row.as_slice() else {
+                return Err(CoreError::VaultCorrupt);
+            };
+            let id = ids::copy_fixed(id).map_err(|_| CoreError::VaultCorrupt)?;
+            out.names.insert(id, name.clone());
+        }
+        Ok(out)
+    }
+
+    /// Empty when the vault has no such key yet.
+    fn get_array(&self, k: &str) -> Result<Vec<Value>> {
+        let Some(bytes) = self.get_opt(k)? else {
+            return Ok(Vec::new());
+        };
+        match cbor::decode(&bytes) {
+            Ok(Value::Array(items)) => Ok(items),
+            _ => Err(CoreError::VaultCorrupt),
+        }
+    }
+
     fn put(&self, k: &str, v: &[u8]) -> Result<()> {
         let n = self
             .conn
@@ -604,6 +808,21 @@ impl Vault {
             .map_err(map_sql)?;
         Installation::decode_snapshot(&bytes)
     }
+}
+
+fn decode_timer_log(item: &Value) -> Result<(String, TimerLog)> {
+    let bad = || CoreError::VaultCorrupt;
+    let [conv, changes] = cbor::expect_array(item)? else {
+        return Err(bad());
+    };
+    let log = cbor::expect_array(changes)?
+        .iter()
+        .map(|c| match cbor::expect_array(c)? {
+            [seq, secs] => Ok((cbor::expect_uint(seq)?, cbor::expect_uint(secs)?)),
+            _ => Err(bad()),
+        })
+        .collect::<Result<_>>()?;
+    Ok((cbor::expect_text(conv)?.to_owned(), log))
 }
 
 struct Kdf {

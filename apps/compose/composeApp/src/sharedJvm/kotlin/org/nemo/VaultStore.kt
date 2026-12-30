@@ -28,11 +28,13 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.cancellation.CancellationException
 
 /**
- * Both peers number a conversation independently, so crossing sends can share
- * a sequence. Direction is part of a row's identity.
+ * Everyone numbers their own messages, so crossing sends can share a
+ * sequence. The author is part of a row's identity.
  */
+internal fun sameAuthor(a: DisplayRow, b: DisplayRow): Boolean = a.outgoing == b.outgoing && (a.outgoing || a.senderId == b.senderId)
+
 internal fun sameStoredRow(a: DisplayRow, b: DisplayRow): Boolean =
-    a.convId == b.convId && a.convSeq == b.convSeq && a.kind == b.kind && a.outgoing == b.outgoing
+    a.convId == b.convId && a.convSeq == b.convSeq && a.kind == b.kind && sameAuthor(a, b)
 
 /** Text rows expire by their own sequence (`target` is 0); other rows name a target. */
 internal fun expiredSeq(row: DisplayRow): ULong = if (row.target != 0UL) row.target else row.convSeq
@@ -104,12 +106,14 @@ internal fun mergeDisplayRows(current: List<DisplayRow>, incoming: List<DisplayR
             "expired" -> {
                 val seq = expiredSeq(row)
                 val idx = merged.indexOfFirst {
-                    it.convId == row.convId && it.convSeq == seq && it.kind != "reaction" && it.outgoing == row.outgoing
+                    it.convId == row.convId && it.convSeq == seq && it.kind != "reaction" && sameAuthor(it, row)
                 }
                 if (idx >= 0) {
                     val old = merged[idx]
                     merged[idx] = old.copy(hidden = true, kind = row.kind, text = "", fileBytes = byteArrayOf())
                 }
+                // Its reactions go with it.
+                merged.removeAll { it.convId == row.convId && it.kind == "reaction" && it.target == seq }
             }
             "reaction" -> {
                 // Toggle-off echo may arrive as a duplicate: same author+emoji

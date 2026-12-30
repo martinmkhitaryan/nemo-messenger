@@ -1369,11 +1369,7 @@ private fun sendChat(
             }
             // Drop a duplicate if fetch raced in the same seq without the local key.
             val dupes = messages.withIndex().filter { (i, m) ->
-                i != idx &&
-                    m.convId == row.convId &&
-                    m.convSeq == row.convSeq &&
-                    m.kind == row.kind &&
-                    !m.fetchToken.startsWith("local:")
+                i != idx && sameStoredRow(m, row) && !m.fetchToken.startsWith("local:")
             }.map { it.index }.sortedDescending()
             for (i in dupes) messages.removeAt(i)
             // Network send finished: single ✓ (Sent). The second tick (✓✓)
@@ -1426,11 +1422,7 @@ private fun attachFilePath(
                 messages[idx] = row.copy(fetchToken = localId)
             }
             val dupes = messages.withIndex().filter { (i, m) ->
-                i != idx &&
-                    m.convId == row.convId &&
-                    m.convSeq == row.convSeq &&
-                    m.kind == row.kind &&
-                    !m.fetchToken.startsWith("local:")
+                i != idx && sameStoredRow(m, row) && !m.fetchToken.startsWith("local:")
             }.map { it.index }.sortedDescending()
             for (i in dupes) messages.removeAt(i)
             // Single ✓ (Sent); ✓✓ comes only via peer protocol_ack.
@@ -1903,9 +1895,9 @@ private fun ChatThread(
     onReact: (DisplayRow) -> Unit,
     onDelete: (DisplayRow) -> Unit,
     onSave: (DisplayRow) -> Unit,
-    entryMark: ULong = 0UL,
-    readMark: ULong = 0UL,
-    onVisibleRead: (ULong) -> Unit = {},
+    entryMarks: Map<String, ULong> = emptyMap(),
+    readMarks: Map<String, ULong> = emptyMap(),
+    onVisibleRead: (Map<String, ULong>) -> Unit = {},
     onAdmitJoin: ((DisplayRow) -> Unit)? = null,
     onAcceptInvite: ((DisplayRow) -> Unit)? = null,
     acceptedInvites: Set<String> = emptySet(),
@@ -1944,7 +1936,7 @@ private fun ChatThread(
     // date, viewport math) runs in this space so positions stay aligned.
     val bubbles = remember(messages) { messages.filter(::isBubbleRow) }
     // Jump target: oldest unread at open, frozen for the visit.
-    val entryUnreadSeq = remember(chat.id) { firstUnreadSeq(bubbles, chat.id, entryMark) }
+    val entryUnreadSeq = remember(chat.id) { firstUnreadSeq(bubbles, chat.id, entryMarks) }
     // Newest seq present at open: rows arriving later never raise the marker,
     // so it can't flash in and out while watching the bottom of the thread.
     val openMaxSeq = remember(chat.id) { bubbles.maxOfOrNull { it.convSeq } ?: 0UL }
@@ -2012,20 +2004,17 @@ private fun ChatThread(
         snapshotFlow {
             val info = listState.layoutInfo
             val visible = info.visibleItemsInfo
-            if (visible.isEmpty()) return@snapshotFlow Triple(true, 0UL, false)
+            if (visible.isEmpty()) return@snapshotFlow Triple(true, emptyMap<String, ULong>(), false)
             // reverseLayout: index 0 is the newest message at the bottom (above composer).
             val nearBottom = (visible.minOfOrNull { it.index } ?: 0) <= 1
-            var max: ULong = 0UL
-            for (v in visible) {
+            val rows = visible.mapNotNull { v ->
                 val d = v.index
-                if (dividerAt != null && d == dividerAt) continue
+                if (dividerAt != null && d == dividerAt) return@mapNotNull null
                 val newestIndex = if (dividerAt != null && d > dividerAt) d - 1 else d
-                val chronoIndex = bubbles.lastIndex - newestIndex
-                val row = bubbles.getOrNull(chronoIndex) ?: continue
-                if (row.convSeq > max) max = row.convSeq
+                bubbles.getOrNull(bubbles.lastIndex - newestIndex)
             }
-            Triple(nearBottom, max, listState.isScrollInProgress)
-        }.distinctUntilChanged().collect { (nearBottom, maxSeq, scrolling) ->
+            Triple(nearBottom, marksOf(rows), listState.isScrollInProgress)
+        }.distinctUntilChanged().collect { (nearBottom, marks, scrolling) ->
             // Never re-pin mid-jump: only upward (away from bottom) updates
             // apply before marking starts.
             stickToBottom = if (nearBottom) markEnabled else false
@@ -2035,8 +2024,8 @@ private fun ChatThread(
             // Backgrounded layouts still report viewports, so marking is
             // gated on foreground: background arrivals stay unread and are
             // picked up when the effect restarts on return to foreground.
-            if (foreground && markEnabled && (userScrolled || nearBottom) && maxSeq > 0UL) {
-                latestVisibleRead.value(maxSeq)
+            if (foreground && markEnabled && (userScrolled || nearBottom) && marks.isNotEmpty()) {
+                latestVisibleRead.value(marks)
             }
         }
     }
@@ -2051,7 +2040,7 @@ private fun ChatThread(
     JumpToUnreadEffect(
         chatId = chat.id,
         messages = bubbles,
-        entryMark = entryMark,
+        entryMarks = entryMarks,
         entryUnreadSeq = entryUnreadSeq,
         openMaxSeq = openMaxSeq,
         listState = listState,
@@ -2505,8 +2494,8 @@ private fun ChatThread(
                     onPositioned = { top, h -> floatingDate.onFloatingPositioned(top, h) },
                 )
                 val firstVisible = listState.firstVisibleItemIndex
-                val belowNew = remember(messages, readMark, dividerAt, firstVisible) {
-                    belowUnreadCount(bubbles, chat.id, readMark, dividerAt, firstVisible)
+                val belowNew = remember(messages, readMarks, dividerAt, firstVisible) {
+                    belowUnreadCount(bubbles, chat.id, readMarks, dividerAt, firstVisible)
                 }
                 if (belowNew > 0 && !stickToBottom) {
                     JumpLatestButton(
@@ -2635,17 +2624,18 @@ private fun ActiveChatThread(
     ChatThread(
         chat = target,
         messages = messages.filter { it.convId == target.id },
-        entryMark = remember(target.id) { lastRead[target.id] ?: 0UL },
-        readMark = lastRead[target.id] ?: 0UL,
+        entryMarks = remember(target.id) { lastRead.toMap() },
+        readMarks = lastRead.toMap(),
         foreground = isForeground,
-        onVisibleRead = { seq ->
-            markVisibleRead(lastRead, vaultDir, scope, target.id, seq)
+        onVisibleRead = { marks ->
+            markVisibleRead(lastRead, vaultDir, scope, marks)
+            val seq = marks.values.maxOrNull() ?: 0UL
             // Viewport-tracked peer receipts: accumulate the max, flush when
             // the newest message is on screen (live reading). Leave and
             // background flush the rest (see effects above).
             if (seq > maxViewedRead) {
                 maxViewedRead = seq
-                val latest = messages.filter { it.convId == target.id }.maxOfOrNull { it.convSeq } ?: 0UL
+                val latest = messages.filter { it.convId == target.id && !it.outgoing }.maxOfOrNull { it.convSeq } ?: 0UL
                 if (latest > 0UL && seq >= latest) flushReadMark()
             }
         },
@@ -3672,12 +3662,10 @@ private fun SettingsScreen(
                     Spacer(Modifier.width(8.dp))
                     Text("Copy my contact card")
                 }
-                shareCardBytes(shareUri)?.let { bytes ->
-                    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-                        ContactQr(bytes, Modifier.padding(top = 12.dp).size(200.dp))
-                    }
-                }
                 if (shareUri.isNotEmpty()) {
+                    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                        ContactQr(shareUri, Modifier.padding(top = 12.dp).size(260.dp))
+                    }
                     SelectionContainer {
                         Text(shareUri, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
                     }
@@ -3835,7 +3823,7 @@ private fun PassField(label: String, value: String, onChange: (String) -> Unit, 
 private fun JumpToUnreadEffect(
     chatId: String,
     messages: List<DisplayRow>,
-    entryMark: ULong,
+    entryMarks: Map<String, ULong>,
     entryUnreadSeq: ULong?,
     openMaxSeq: ULong,
     listState: LazyListState,
@@ -3872,7 +3860,7 @@ private fun JumpToUnreadEffect(
                 }
             }
         }
-        var div = unreadDividerAt(messages, chatId, entryMark, openMaxSeq)
+        var div = unreadDividerAt(messages, chatId, entryMarks, openMaxSeq)
         if (div == null) {
             onMarkEnabled(true)
             return@LaunchedEffect
@@ -3892,7 +3880,7 @@ private fun JumpToUnreadEffect(
                 onMarkEnabled(true)
                 return@LaunchedEffect
             }
-            div = unreadDividerAt(messages, chatId, entryMark, openMaxSeq)
+            div = unreadDividerAt(messages, chatId, entryMarks, openMaxSeq)
             if (div == null) {
                 onMarkEnabled(true)
                 return@LaunchedEffect
@@ -3925,11 +3913,10 @@ private fun JumpToUnreadEffect(
     }
 }
 
-// Visible-only read marking: the thread reports the newest visible seq,
+// Visible-only read marking: the thread reports the newest visible seqs,
 // unseen newer rows keep their unread count when leaving.
-private fun markVisibleRead(lastRead: MutableMap<String, ULong>, vaultDir: File, scope: CoroutineScope, convId: String, seq: ULong) {
-    if ((lastRead[convId] ?: 0UL) >= seq) return
-    lastRead[convId] = seq
+private fun markVisibleRead(lastRead: MutableMap<String, ULong>, vaultDir: File, scope: CoroutineScope, marks: Map<String, ULong>) {
+    if (!advanceMarks(lastRead, marks)) return
     scope.launch(Dispatchers.IO) { saveUnreadSeen(vaultDir, lastRead.toMap()) }
 }
 
@@ -4023,12 +4010,14 @@ internal fun applyIncoming(
             "expired" -> {
                 val seq = expiredSeq(row)
                 val idx = messages.indexOfFirst {
-                    it.convId == row.convId && it.convSeq == seq && it.kind != "reaction" && it.outgoing == row.outgoing
+                    it.convId == row.convId && it.convSeq == seq && it.kind != "reaction" && sameAuthor(it, row)
                 }
                 if (idx >= 0) {
                     val old = messages[idx]
                     messages[idx] = old.copy(hidden = true, kind = row.kind, text = "", fileBytes = byteArrayOf())
                 }
+                // Its reactions go with it.
+                messages.removeAll { it.convId == row.convId && it.kind == "reaction" && it.target == seq }
             }
             "reaction" -> {
                 val already = messages.any {
@@ -4082,20 +4071,9 @@ internal fun applyIncoming(
     }
 }
 
-internal fun shareCardBytes(uri: String): ByteArray? {
-    if (!uri.startsWith("nemo:1:")) return null
-    val hex = uri.removePrefix("nemo:1:").substringBefore('#')
-    if (hex.length < 2 || hex.length % 2 != 0) return null
-    return try {
-        hex.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
-    } catch (_: Throwable) {
-        null
-    }
-}
-
 @Composable
-private fun ContactQr(bytes: ByteArray, modifier: Modifier = Modifier) {
-    val matrix = remember(bytes) { encodeContactQr(bytes) }
+private fun ContactQr(uri: String, modifier: Modifier = Modifier) {
+    val matrix = remember(uri) { encodeContactQr(uri) }
     Canvas(modifier) {
         val n = matrix.width
         if (n == 0) return@Canvas

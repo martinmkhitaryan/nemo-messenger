@@ -94,8 +94,11 @@ fn env_auth(
     .unwrap()
 }
 
-fn ingest_outers(homes: &mut [&mut HomeServer], outers: Vec<nemo_wire::OuterEnvelope>) {
-    for outer in outers {
+fn ingest_outers(
+    homes: &mut [&mut HomeServer],
+    outers: Vec<([u8; KEY_LEN], nemo_wire::OuterEnvelope)>,
+) {
+    for (_, outer) in outers {
         for home in homes.iter_mut() {
             if outer.destination_server_id == home.server_id() {
                 home.ingest(&outer).unwrap();
@@ -241,6 +244,37 @@ fn contact_capability_rate_limit_is_generic_denied() {
         )),
         Err(ServerError::Denied)
     ));
+}
+
+#[test]
+fn busy_group_is_not_held_to_the_conversation_limit() {
+    let mut home = HomeServer::new();
+    let (_sk, id) = register(&mut home);
+    let cap = home.mint_contact_capability(id).unwrap();
+    let copy = |home: &HomeServer| {
+        wrap(
+            &home.hpke_public(),
+            cap,
+            TtlBucket::DEFAULT,
+            MessageType::MlsApp,
+            vec![1],
+        )
+    };
+    // From another server: more room than one conversation, still bounded.
+    for _ in 0..nemo_server::home::GROUP_RATE_PER_MIN {
+        let outer = copy(&home);
+        home.ingest(&outer).unwrap();
+    }
+    let outer = copy(&home);
+    assert!(matches!(home.ingest(&outer), Err(ServerError::Denied)));
+    // From a group hosted here: nothing would retry it, so never refused.
+    for _ in 0..10 {
+        let outer = copy(&home);
+        assert!(matches!(
+            home.enqueue_fanout([0; KEY_LEN], outer),
+            Ok(Enqueue::Local(seq)) if seq > 0
+        ));
+    }
 }
 
 #[test]
@@ -588,6 +622,42 @@ fn group_file_budget_is_separate_from_stream() {
         )
         .unwrap_err();
     assert!(matches!(err, ServerError::Denied));
+}
+
+#[test]
+fn full_group_stream_drops_oldest_and_keeps_working() {
+    let mut host = GroupHost::new();
+    host.stream_budget = 100;
+    let created = host
+        .create_group(
+            [9u8; 32],
+            FanoutTarget {
+                delivery_capability: [1u8; 32],
+                home_hpke_public: [2u8; 32],
+            },
+        )
+        .unwrap();
+    for i in 1..=20u64 {
+        let out = host
+            .append(
+                created.group_id,
+                &created.cred,
+                MessageType::MlsApp,
+                vec![0; 40],
+            )
+            .unwrap();
+        assert_eq!(out.seq, i);
+    }
+    // Only an object bigger than the whole budget is refused.
+    assert!(matches!(
+        host.append(
+            created.group_id,
+            &created.cred,
+            MessageType::MlsApp,
+            vec![0; 101],
+        ),
+        Err(ServerError::Denied)
+    ));
 }
 
 fn signed_card(home: &HomeServer, sk: &SigningKey, rev_pk: [u8; 32], seq: u64) -> ContactCard {

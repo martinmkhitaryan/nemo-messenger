@@ -3,7 +3,6 @@ package org.nemo
 import uniffi.nemo.DisplayRow
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class UiDisplayTest {
@@ -227,15 +226,6 @@ class UiDisplayTest {
         assertTrue(!isBigEmojiMessage(row(text = "?")))
         assertTrue(!isBigEmojiMessage(row(kind = "file", text = "a.png")))
         assertTrue(!isBigEmojiMessage(row(text = "😂", replyTo = 3UL)))
-    }
-
-    @Test
-    fun shareCardBytesReadsHexPayload() {
-        val raw = byteArrayOf(0x01, 0xAB.toByte())
-        val hex = raw.joinToString("") { "%02x".format(it.toInt() and 0xFF) }
-        assertTrue(shareCardBytes("nemo:1:$hex#token").contentEquals(raw))
-        assertNull(shareCardBytes("https://example"))
-        assertNull(shareCardBytes("nemo:1:zz"))
     }
 
     @Test

@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
-use nemo_wire::envelope::{InnerEnvelope, OuterEnvelope, TtlBucket};
+use nemo_wire::envelope::{InnerEnvelope, MessageType, OuterEnvelope, TtlBucket};
 use nemo_wire::hpke::{self, open_outer, HpkeKeypair};
 use nemo_wire::ids::{self, IdentityId, ServerId, KEY_LEN};
 use nemo_wire::{
@@ -33,6 +33,9 @@ pub const SHARE_RESERVED_BUFFER_SECS: u64 = 7 * 24 * 3600;
 pub const TOKEN_SWEEP_INTERVAL_SECS: u64 = 24 * 3600;
 pub const OWNER_MAX_AGE: u64 = MailboxOwnerAuth::MAX_AGE_SECS;
 pub const RATE_PER_MIN: usize = 30;
+/// A group's fan-out capability carries every member's messages, not one
+/// person's, so it needs more room than a conversation.
+pub const GROUP_RATE_PER_MIN: usize = 600;
 pub const MAILBOX_MAX_BYTES: u64 = 500 * 1024 * 1024;
 pub const MAILBOX_MAX_AGE_SECS: u64 = 14 * 24 * 3600;
 
@@ -377,14 +380,36 @@ impl HomeServer {
         if outer.destination_server_id == self.server_id() {
             return Ok(Enqueue::Local(self.ingest(&outer)?));
         }
+        self.queue(outer, None);
+        Ok(Enqueue::Queued)
+    }
+
+    fn queue(&mut self, outer: OuterEnvelope, lane: Option<[u8; KEY_LEN]>) {
         self.outbound.push(OutboundRow {
             dest: outer.destination_server_id,
             outer,
             enqueued_at: self.now,
             next_attempt: self.now,
             backoff_secs: 1,
+            lane,
+            refused_since: None,
         });
         self.dirty.outbound_dirty = true;
+    }
+
+    /// A copy for `member` (its credential) from a group this server hosts. The
+    /// host already authorised the append, so a local copy skips the per-minute
+    /// limit: nothing retries it, and a refused copy would be lost. Copies for
+    /// one member are delivered in order.
+    pub fn enqueue_fanout(
+        &mut self,
+        member: [u8; KEY_LEN],
+        outer: OuterEnvelope,
+    ) -> Result<Enqueue> {
+        if outer.destination_server_id == self.server_id() {
+            return Ok(Enqueue::Local(self.ingest_with(&outer, false)?));
+        }
+        self.queue(outer, Some(member));
         Ok(Enqueue::Queued)
     }
 
@@ -712,12 +737,16 @@ impl HomeServer {
 
     /// Server B: open HPKE and append. Returns mailbox `seq`.
     pub fn ingest(&mut self, outer: &OuterEnvelope) -> Result<u64> {
+        self.ingest_with(outer, true)
+    }
+
+    fn ingest_with(&mut self, outer: &OuterEnvelope, rate_limit: bool) -> Result<u64> {
         let enc = hpke::encap_key(&outer.hpke_ciphertext)?;
         if let Some(&seq) = self.seen_enc.get(&enc) {
             return Ok(seq);
         }
         let inner = open_outer(&self.hpke, outer)?;
-        let seq = self.append_inner(inner)?;
+        let seq = self.append_with(inner, rate_limit)?;
         if self.seen_enc.len() >= HPKE_ENC_WINDOW {
             self.seen_enc.clear();
             self.dirty.seen_enc_cleared = true;
@@ -730,8 +759,16 @@ impl HomeServer {
     }
 
     pub fn append_inner(&mut self, inner: InnerEnvelope) -> Result<u64> {
+        self.append_with(inner, true)
+    }
+
+    fn append_with(&mut self, inner: InnerEnvelope, rate_limit: bool) -> Result<u64> {
         let token = inner.delivery_capability;
-        let mailbox = self.authorize_append(&token)?;
+        let limit = rate_limit.then(|| match inner.padded_message.type_ {
+            MessageType::DoubleRatchet | MessageType::AttachmentDr => RATE_PER_MIN,
+            _ => GROUP_RATE_PER_MIN,
+        });
+        let mailbox = self.authorize_append(&token, limit)?;
         let box_ = self
             .mailboxes
             .get_mut(&mailbox)
@@ -885,7 +922,12 @@ impl HomeServer {
         self.dirty.identities.insert(owner);
     }
 
-    fn authorize_append(&mut self, token: &[u8; KEY_LEN]) -> Result<IdentityId> {
+    /// `limit` is the capability's per-minute allowance, or `None` for no limit.
+    fn authorize_append(
+        &mut self,
+        token: &[u8; KEY_LEN],
+        limit: Option<usize>,
+    ) -> Result<IdentityId> {
         let now = self.now;
         let key = *token;
         let mut touched_window = false;
@@ -906,15 +948,17 @@ impl HomeServer {
                     self.dummy_work();
                     return Err(ServerError::Denied);
                 }
-                if now.saturating_sub(*window_start) >= 60 {
-                    *window_start = now;
-                    *window_count = 0;
+                if let Some(limit) = limit {
+                    if now.saturating_sub(*window_start) >= 60 {
+                        *window_start = now;
+                        *window_count = 0;
+                    }
+                    if *window_count >= limit {
+                        return Err(ServerError::Denied);
+                    }
+                    *window_count += 1;
+                    touched_window = true;
                 }
-                if *window_count >= RATE_PER_MIN {
-                    return Err(ServerError::Denied);
-                }
-                *window_count += 1;
-                touched_window = true;
                 *mailbox
             }
             _ => {

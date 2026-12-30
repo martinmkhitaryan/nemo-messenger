@@ -84,7 +84,7 @@ CBOR map, version field first as required by [ADR-0011](../decisions/0011-protoc
 | 3 | `share_token` | bstr, 32 (CSPRNG) |
 | 4 | `binding` | map, §4.1 |
 
-Encoded size MUST be ≤ 400 bytes. QR: binary mode of the CBOR. Link: `nemo:1:` concatenated with unpadded base64url of the CBOR. QR and link are the same object ([ADR-0007](../decisions/0007-one-time-share-tokens.md)).
+Encoded size MUST be ≤ 400 bytes. Link: `nemo:1:` concatenated with unpadded base64url of the CBOR, then `#` and the contact capability in hex. Without the last part the share token authorises a single message. QR: the text of the link, so that any scanner gives back something to paste. QR and link are the same object ([ADR-0007](../decisions/0007-one-time-share-tokens.md)).
 
 ### 4.1 `binding` (home-server binding)
 
@@ -98,6 +98,8 @@ Encoded size MUST be ≤ 400 bytes. QR: binary mode of the CBOR. Link: `nemo:1:`
 | 5 | `signature` | bstr, 64 |
 
 Signed context `home-server-binding` over keys 0–4 (no signature). Client MUST reject if `server_id ≠ SHA-256(server_hpke_public_key)`. Client MUST reject if `expires_at` is in the past by more than 300 seconds of local clock. Pin the highest accepted `seq`; a later discovery result with a lower `seq` is an alert, not a downgrade.
+
+A binding is valid for 30 days. The client MUST publish a new one, with a higher `seq` and the same server, before contacts start to reject the old one; it does so once 15 days are left.
 
 Showing a QR, copying a `nemo:1:` URI, or exporting a file MUST mint a new `share_token` and a new card. Two people need two cards.
 
@@ -214,7 +216,7 @@ Clients MUST verify, not trust:
 
 Refresh discovery at least every **12 hours** for 1:1 contacts and every MLS-group identity; SHOULD every 4 hours.
 
-Gossip the highest observed binding `seq` inside existing encrypted sessions. On conflict, alert; do not silently take the server's value.
+Gossip the highest observed binding `seq` inside existing encrypted sessions. On conflict, alert; do not silently take the server's value. An older `seq` that names the same server is not a conflict: renewals raise `seq`, and a message sent before one can arrive after it.
 
 ---
 
@@ -222,7 +224,7 @@ Gossip the highest observed binding `seq` inside existing encrypted sessions. On
 
 - One-time prekeys: delete locally when discovery reports them consumed or when replaced by a newer stock after migration.
 - Double Ratchet skipped keys: delete when the skip window no longer includes them.
-- MLS epoch secrets: delete according to OpenMLS / RFC 9420 after the epoch is no longer needed for out-of-order application messages in that epoch.
+- MLS epoch secrets: keep the last 5 epochs for application messages that arrive after a Commit; delete older ones.
 - Never export ratchet or MLS state ([ADR-0023](../decisions/0023-no-backup-no-recovery.md)).
 - After displaying a disappearing message, delete the message key (application protocol, phase 7).
 

@@ -8,6 +8,78 @@ versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 > All code in this project was written by AI, using
 > Fable 5.1, Sol 5.6, Muse Spark 1.3, Grok 4.6 / 4.7 and Composer 2.5.
 
+## [Unreleased]
+
+### Added
+
+- CI runs the PostgreSQL persistence tests. They skipped themselves before,
+  because no database was available.
+- The release workflow signs Android APKs with a fixed key when the
+  `ANDROID_KEYSTORE_*` secrets are set (docs/testing.md). Until then, phones
+  refuse to update from one release to the next.
+
+### Changed
+
+- The contact QR code contains the whole contact link. On Android it is read
+  from a full picture instead of a thumbnail.
+- The Android background service uses the `specialUse` type. Android stops
+  `dataSync` services after 6 hours in the background. If the system stops or
+  refuses the service anyway, the app checks for messages periodically.
+- Slow connections: a request fails when nothing arrives for 30 seconds, not
+  when the whole transfer takes longer than that.
+
+### Fixed
+
+Accounts and servers:
+
+- Contacts could no longer reach an account 30 days after it registered or
+  last moved. The app now renews its home-server binding in time.
+- An interrupted first registration left the account unable to register. It
+  can be repeated now.
+- A plain `http://` server address left the app reporting "busy" until a
+  restart.
+- After moving to another server, new people could not add the account, and
+  messages waiting on the old server were lost.
+- Contacts on another server became unreachable after 12 hours if they had
+  added us, not the other way round.
+- The server came up without its accounts after its key file was restored next
+  to a database without the matching identity row.
+- A server that stopped answering could hold up delivery to all others.
+- After an outage between two servers, newer messages could arrive before older
+  ones. For a group member on the other server, that could split the group.
+- Groups went silent after a move to a server that the group's server did not
+  know yet. The app keeps asking, so it works once an operator adds the server.
+
+Messages and groups:
+
+- Busy groups lost messages to the per-contact rate limit.
+- Group messages from two members with the same number were shown as one.
+- Two members changing a group at the same time could split it. Changes now
+  take effect when the group's server confirms them, and are repeated if they
+  never reached it.
+- An add or removal that failed halfway blocked further changes to the group.
+- A new member missed messages sent before their welcome arrived.
+- A group file was lost if its first download failed. It is tried again.
+- Names of group members disappeared after reopening the app.
+- Turning on disappearing messages also deleted earlier messages. A setting
+  or delete request could expire before an offline contact received it.
+- Messages could be lost if the app was closed while saving.
+- A message that crossed one of ours, or another member's, could arrive
+  without a notification or unread badge.
+
+Calls:
+
+- The caller sent no audio when the other side took longer than about 20
+  seconds to answer.
+- A finished call kept a processor core busy, and a broken connection kept
+  showing as a live call. A short interruption no longer ends the call.
+- Call audio stuttered while the app was waiting for the server.
+
+App:
+
+- The contact QR code never appeared.
+- Rotating the phone locked the app and ended the call.
+
 ## [0.5.3] - 2026-12-12
 
 ### Added
