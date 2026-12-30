@@ -12,8 +12,8 @@ class ExchangeTest {
     @Test
     fun twoVaultDirsExchangeTextViaLocalServer() {
         val root = repoRoot()
-        val lib = File(root, "target/debug/libnemo_ffi.so")
-        assertTrue(lib.isFile, "build nemo-ffi first (libnemo_ffi.so)")
+        val lib = File(root, "target/debug/$engineLibName")
+        assertTrue(lib.isFile, "build nemo-ffi first ($engineLibName)")
         System.setProperty("jna.library.path", lib.parentFile.absolutePath)
 
         val server = File(root, "target/debug/nemo-server")
@@ -79,8 +79,8 @@ class ExchangeTest {
     @Test
     fun threeClientsGroupJoinRestartAndRemove() {
         val root = repoRoot()
-        val lib = File(root, "target/debug/libnemo_ffi.so")
-        assertTrue(lib.isFile, "build nemo-ffi first (libnemo_ffi.so)")
+        val lib = File(root, "target/debug/$engineLibName")
+        assertTrue(lib.isFile, "build nemo-ffi first ($engineLibName)")
         System.setProperty("jna.library.path", lib.parentFile.absolutePath)
 
         val server = File(root, "target/debug/nemo-server")
@@ -162,8 +162,8 @@ class ExchangeTest {
     @Test
     fun groupJoinRelayViaOneToOneText() {
         val root = repoRoot()
-        val lib = File(root, "target/debug/libnemo_ffi.so")
-        assertTrue(lib.isFile, "build nemo-ffi first (libnemo_ffi.so)")
+        val lib = File(root, "target/debug/$engineLibName")
+        assertTrue(lib.isFile, "build nemo-ffi first ($engineLibName)")
         System.setProperty("jna.library.path", lib.parentFile.absolutePath)
 
         val server = File(root, "target/debug/nemo-server")

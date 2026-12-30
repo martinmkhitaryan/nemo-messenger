@@ -1460,9 +1460,9 @@ private fun OnboardScaffold(
     ) {
         Column(
             Modifier
-                .fillMaxSize()
-                .widthIn(max = 420.dp)
                 .align(Alignment.TopCenter)
+                .widthIn(max = 420.dp)
+                .fillMaxSize()
                 .padding(horizontal = 28.dp, vertical = 20.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {

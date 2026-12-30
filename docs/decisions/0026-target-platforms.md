@@ -1,6 +1,6 @@
 # ADR-0026: Android, Linux and Windows; iOS, macOS and web out of scope; shared Rust core
 
-- **Status:** Accepted
+- **Status:** Accepted (macOS added by [ADR-0037](0037-macos-desktop.md))
 - **Date:** 2026-09-19
 - **Affects:** README.md sections 33, 51, 54
 
@@ -52,3 +52,4 @@ The platforms, “no web in v1”, and “single Rust core with thin shells” r
 - 2026-09-19 — Amendment 1: media engine may live in the shell (ADR-0028). The Decision section is unchanged.
 - 2026-09-21 — Amendment 2: iOS, macOS, and web are out of scope until a new ADR. Android / Linux / Windows is the product, not a first-release subset.
 - 2026-09-29 — Amendment 3: FCM rejected; push consequence above updated to no-platform-push.
+- 2026-12-31 — Amendment 4: macOS is a target ([ADR-0037](0037-macos-desktop.md)). iOS and web remain out of scope.

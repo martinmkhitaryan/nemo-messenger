@@ -49,6 +49,31 @@ jobs:
         working-directory: apps/compose
         run: ./gradlew --no-daemon desktopTest
 
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Native build deps
+        run: brew install cmake meson ninja pkgconf protobuf
+      - name: Test workspace
+        run: cargo test --workspace
+      - name: Compose two-vault exchange
+        working-directory: apps/compose
+        run: ./gradlew --no-daemon desktopTest
+      - name: Desktop .dmg
+        working-directory: apps/compose
+        run: ./gradlew --no-daemon packageDmg
+      - uses: actions/upload-artifact@v7
+        with:
+          name: nemo-macos-apple-silicon
+          path: apps/compose/composeApp/build/compose/binaries/main/dmg/*.dmg
+
   windows-ffi:
     runs-on: windows-latest
     steps:

@@ -634,7 +634,28 @@ mod tests {
             return None;
         }
         std::thread::sleep(Duration::from_secs(2));
+        // Host networking ends at Docker's virtual machine on macOS and Windows.
+        if !cfg!(target_os = "linux") && !answers_stun(port) {
+            let _ = std::process::Command::new("docker")
+                .args(["rm", "-f", &name])
+                .status();
+            return None;
+        }
         Some((format!("turn:127.0.0.1:{port}"), name))
+    }
+
+    fn answers_stun(port: u16) -> bool {
+        let binding_request = [
+            0x00, 0x01, 0x00, 0x00, 0x21, 0x12, 0xA4, 0x42, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12,
+        ];
+        let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(1)))
+            .unwrap();
+        socket
+            .send_to(&binding_request, ("127.0.0.1", port))
+            .is_ok()
+            && socket.recv(&mut [0u8; 512]).is_ok()
     }
 
     #[tokio::test(flavor = "multi_thread")]

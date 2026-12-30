@@ -12,6 +12,8 @@ versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- macOS app for Apple silicon (ADR-0037). CI builds a `.dmg` on every push, and
+  the release workflow publishes it.
 - CI runs the PostgreSQL persistence tests. They skipped themselves before,
   because no database was available.
 - The release workflow signs Android APKs with a fixed key when the
@@ -20,6 +22,8 @@ versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- An installed desktop app shows one account. The two-pane window is only for
+  `./gradlew run`.
 - The contact QR code contains the whole contact link. On Android it is read
   from a full picture instead of a thumbnail.
 - The Android background service uses the `specialUse` type. Android stops
@@ -77,6 +81,9 @@ Calls:
 
 App:
 
+- The Linux installer did not contain the engine library, so the installed app
+  could not create or open an account.
+- The sign-in form stretched over the whole width of a desktop window.
 - The contact QR code never appeared.
 - Rotating the phone locked the app and ended the call.
 

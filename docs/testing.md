@@ -113,9 +113,11 @@ Open host firewall TCP **8443**, UDP/TCP **3478**, and UDP **49152–49200**.
 
 ## Desktop freeze (you still need to do this)
 
-One window, two panes (`Left` and `Right`). Vaults: `~/.local/share/nemo/left` and `…/right`.
+One window, two panes (`Left` and `Right`). Vaults: `~/.local/share/nemo/left` and `…/right`
+(on macOS `~/Library/Application Support/nemo/`).
 
 Linux: install native deps once (`./scripts/install-linux-deps.sh`), then `source scripts/dev-env.sh` in each shell so bindgen can find `stddef.h` (see [`deploy/README.md`](../deploy/README.md)).
+macOS: see [`deploy/README.md`](../deploy/README.md#macos).
 
 ```text
 source scripts/dev-env.sh
@@ -139,6 +141,8 @@ To wipe a pane and create a fresh identity: on the unlock screen choose **Create
 
 ```text
 rm -rf ~/.local/share/nemo/left ~/.local/share/nemo/right
+# macOS
+rm -rf ~/Library/Application\ Support/nemo/{left,right}
 ```
 
 Then:

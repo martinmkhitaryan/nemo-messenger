@@ -91,15 +91,21 @@ fn os_secret(salt: &[u8], create: bool) -> Result<[u8; KEY_LEN]> {
     if path.is_file() {
         return read_file(&path);
     }
-    if let Ok(secret) = keyring_load(salt) {
-        return Ok(secret);
+    // A redirected directory (tests, headless CI) replaces the OS keyring too.
+    let use_keyring = std::env::var_os("NEMO_BIND_DIR").is_none();
+    if use_keyring {
+        if let Ok(secret) = keyring_load(salt) {
+            return Ok(secret);
+        }
     }
     if !create {
         return Err(CoreError::VaultLocked);
     }
     let mut secret = [0u8; KEY_LEN];
     rand::rng().fill_bytes(&mut secret);
-    let _ = keyring_store(salt, &secret);
+    if use_keyring {
+        let _ = keyring_store(salt, &secret);
+    }
     write_file(&path, &secret)?;
     Ok(secret)
 }

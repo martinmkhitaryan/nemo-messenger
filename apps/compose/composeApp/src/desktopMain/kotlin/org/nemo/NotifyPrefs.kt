@@ -18,7 +18,7 @@ internal actual fun saveNotifyMode(mode: NemoNotifyMode) {
     file.writeText(mode.name)
 }
 
-private fun notifyFile(): File = File(System.getProperty("user.home"), ".local/share/nemo/notify_mode")
+private fun notifyFile(): File = File(dataDir, "notify_mode")
 
 /** Desktop has no background delivery: the app syncs only while it runs. */
 internal actual fun applyNotifyMode(mode: NemoNotifyMode) {

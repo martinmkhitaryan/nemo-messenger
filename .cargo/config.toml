@@ -1,0 +1,4 @@
+# Keep the device secrets of test vaults out of the developer's keychain and
+# data folder (ADR-0034).
+[env]
+NEMO_BIND_DIR = { value = "target/test-binds", relative = true }

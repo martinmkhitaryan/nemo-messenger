@@ -22,21 +22,7 @@ import java.awt.datatransfer.StringSelection
 import java.io.File
 
 fun main() {
-    val root = repoRoot()
-    // Prefer path from Gradle (-Djna.library.path). Else release, then debug.
-    if (System.getProperty("jna.library.path").isNullOrBlank()) {
-        val candidates = listOf(
-            File(root, "target/release"),
-            File(root, "target/debug"),
-        )
-        val libDir = candidates.firstOrNull { dir ->
-            dir.resolve("libnemo_ffi.so").isFile || dir.resolve("nemo_ffi.dll").isFile
-        }
-        if (libDir != null) {
-            System.setProperty("jna.library.path", libDir.absolutePath)
-        }
-    }
-    val data = File(System.getProperty("user.home"), ".local/share/nemo")
+    locateEngine()
     application {
         Window(
             onCloseRequest = ::exitApplication,
@@ -52,31 +38,32 @@ fun main() {
                     saveThemeMode(it)
                 },
             ) {
-                Row(Modifier.fillMaxSize()) {
-                    SessionPane(
-                        label = "Left",
-                        vaultDir = File(data, "left"),
-                        modifier = Modifier.weight(1f).fillMaxHeight(),
-                    )
-                    VerticalDivider()
-                    SessionPane(
-                        label = "Right",
-                        vaultDir = File(data, "right"),
-                        modifier = Modifier.weight(1f).fillMaxHeight(),
-                    )
+                if (isInstalled) {
+                    SessionPane(label = "Nemo", vaultDir = File(dataDir, "main"), modifier = Modifier.fillMaxSize())
+                } else {
+                    TwoPanes()
                 }
             }
         }
     }
 }
 
-internal fun repoRoot(): File {
-    var dir = File(System.getProperty("user.dir")).absoluteFile
-    repeat(8) {
-        if (File(dir, "crates/nemo-ffi").isDirectory) return dir
-        dir = dir.parentFile ?: return File(".")
+/** Two accounts side by side, to try a conversation while developing. */
+@Composable
+private fun TwoPanes() {
+    Row(Modifier.fillMaxSize()) {
+        SessionPane(
+            label = "Left",
+            vaultDir = File(dataDir, "left"),
+            modifier = Modifier.weight(1f).fillMaxHeight(),
+        )
+        VerticalDivider()
+        SessionPane(
+            label = "Right",
+            vaultDir = File(dataDir, "right"),
+            modifier = Modifier.weight(1f).fillMaxHeight(),
+        )
     }
-    return File(".")
 }
 
 actual fun pickLocalFile(): String? {

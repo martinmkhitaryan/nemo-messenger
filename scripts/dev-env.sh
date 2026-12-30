@@ -41,12 +41,32 @@ if [[ -z "${LIBCLANG_PATH:-}" ]]; then
   unset _libclang
 fi
 
-if [[ -z "${BINDGEN_EXTRA_CLANG_ARGS:-}" ]] && command -v gcc >/dev/null 2>&1; then
+# macOS: bindgen finds the compiler by itself, and Homebrew leaves rustup off PATH.
+_nemo_mac=0
+if [[ "$(uname -s)" == "Darwin" ]]; then
+  _nemo_mac=1
+  if ! command -v cargo >/dev/null 2>&1; then
+    for _nemo_rustup in /opt/homebrew/opt/rustup/bin /usr/local/opt/rustup/bin; do
+      if [[ -x "${_nemo_rustup}/cargo" ]]; then
+        export PATH="${_nemo_rustup}:${PATH}"
+        break
+      fi
+    done
+    unset _nemo_rustup
+  fi
+fi
+
+if [[ "${_nemo_mac}" -eq 0 && -z "${BINDGEN_EXTRA_CLANG_ARGS:-}" ]] && command -v gcc >/dev/null 2>&1; then
   export BINDGEN_EXTRA_CLANG_ARGS="-I/usr/lib/gcc/$(gcc -dumpmachine)/$(gcc -dumpversion)/include"
 fi
 
 # --- Android SDK / NDK ---
-: "${ANDROID_HOME:=${HOME}/Android/Sdk}"
+if [[ "${_nemo_mac}" -eq 1 ]]; then
+  : "${ANDROID_HOME:=${HOME}/Library/Android/sdk}"
+else
+  : "${ANDROID_HOME:=${HOME}/Android/Sdk}"
+fi
+unset _nemo_mac
 export ANDROID_HOME
 export ANDROID_SDK_ROOT="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
 
@@ -55,7 +75,7 @@ if [[ -z "${ANDROID_NDK_HOME:-}" ]]; then
   if [[ -d "${_ndk_preferred}" ]]; then
     export ANDROID_NDK_HOME="${_ndk_preferred}"
   else
-    _ndk_any="$(ls -d "${ANDROID_HOME}"/ndk/* 2>/dev/null | tail -n1 || true)"
+    _ndk_any="$(find "${ANDROID_HOME}/ndk" -mindepth 1 -maxdepth 1 2>/dev/null | sort | tail -n1 || true)"
     if [[ -n "${_ndk_any}" ]]; then
       export ANDROID_NDK_HOME="${_ndk_any}"
     fi

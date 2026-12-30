@@ -75,3 +75,27 @@ jobs:
             apps/compose/androidApp/build/outputs/apk/release/*.apk
             apps/compose/composeApp/build/compose/binaries/main/deb/*.deb
             target/release/nemo-server
+
+  # After the job above, so that only one of them creates the release.
+  macos:
+    needs: build-and-publish
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Native build deps
+        run: brew install cmake meson ninja pkgconf protobuf
+      - name: Desktop .dmg
+        working-directory: apps/compose
+        run: ./gradlew --no-daemon packageDmg
+      - name: Name the file after the tag
+        run: mv apps/compose/composeApp/build/compose/binaries/main/dmg/*.dmg "nemo-messenger_${GITHUB_REF_NAME#v}_macos-arm64.dmg"
+      - name: Publish on the GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: nemo-messenger_*_macos-arm64.dmg
