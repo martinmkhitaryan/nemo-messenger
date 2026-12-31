@@ -11,8 +11,8 @@ Phase 1 left named holes for phase 2: the hash `H`, how the identity key signs p
 ## Decision
 
 - **`H` is SHA-256.** `identity_id = SHA-256(identity_public_key)` and `server_id = SHA-256(server_hpke_public_key)`. Public keys are 32-byte raw values (Ed25519 or X25519), not PEM or SPKI.
-- **Fingerprint** shown to users is `identity_id` encoded as 64 lowercase hex characters in eight groups of eight. One fingerprint covers every protocol key because those keys are signed by the identity key (ADR-0005).
-- **Contact card** is canonical CBOR (RFC 8949 definite-length, integer keys, sorted) beginning with protocol version `1`. QR is that CBOR in QR binary mode. URI form is `nemo:1:` plus unpadded base64url of the same bytes. Maximum CBOR size is **400 bytes**. `host` is a single UTF-8 DNS name or `.onion`, max 64 bytes. `server_id` and `server_hpke_public_key` are both in the signed binding (ADR-0006, ADR-0016); the client MUST reject the card if `server_id ≠ SHA-256(server_hpke_public_key)`.
+- **Fingerprint** shown to users is `SHA-256("nemo-fingerprint-v2" || identity_id || revocation_public_key)` as 64 lowercase hex characters in eight groups of eight. It covers the identity key, which signs every other protocol key (ADR-0005), and the revocation key.
+- **Contact card** is canonical CBOR (RFC 8949 definite-length, integer keys, sorted) beginning with protocol version `1`. QR is that CBOR in QR binary mode. URI form is `nemo:1:` plus unpadded base64url of the same bytes. Maximum CBOR size is **480 bytes**. The card carries a signature of the identity key over both of its public keys. `host` is a single UTF-8 DNS name or `.onion`, max 64 bytes. `server_id` and `server_hpke_public_key` are both in the signed binding (ADR-0006, ADR-0016); the client MUST reject the card if `server_id ≠ SHA-256(server_hpke_public_key)`.
 - **Share-token and group-invite TTL** default is **30 minutes**. The set of allowed introduction TTLs is {5 min, 30 min, 1 hour}. Consume and race rules stay ADR-0007.
 - **MLS ciphersuite** is RFC 9420 `0x0003`: `MLS_128_DHKEMX25519_CHACHA20POLY1305_SHA256_Ed25519`. No PQ claim. Leaf credential is MLS BasicCredential whose `identity` is the 32-byte Ed25519 identity public key. Leaf extension `nemo.credential_id` (TBD IANA; v1 uses the private range as specified in the phase-2 document) holds the 32-byte reserved host credential id and is immutable for the leaf.
 - **MLS Update:** a member MUST commit an Update at least every **7 days** of membership, and MUST NOT send an application message if their last own Update is older than **72 hours**. External Commits, external joins, and ReInit remain rejected (ADR-0005).
@@ -22,7 +22,7 @@ Phase 1 left named holes for phase 2: the hash `H`, how the identity key signs p
 ## Pros
 
 - SHA-256 and RFC 9420 suite `0x0003` are boring, widely implemented, and match an Ed25519 identity without AES.
-- A 400-byte CBOR card plus 30-minute tokens closes the QR-size and TTL holes without a directory.
+- A 480-byte CBOR card plus 30-minute tokens closes the QR-size and TTL holes without a directory.
 - Numbered Update policy makes group PCS testable.
 
 ## Cons
@@ -63,3 +63,4 @@ Smaller QR. Rejected: ADR-0016 requires the recipient server public key on the c
 
 - 2026-09-19 — Accepted. Phase-2 cryptographic identifiers and encodings.
 - 2026-12-30 — The QR carries the text of the link instead of binary CBOR. Scanners hand over text, and the link also carries the contact capability.
+- 2026-12-31 — The fingerprint covers the revocation key, and the identity key signs both public keys on the card. Maximum card size 400 → 480 bytes.

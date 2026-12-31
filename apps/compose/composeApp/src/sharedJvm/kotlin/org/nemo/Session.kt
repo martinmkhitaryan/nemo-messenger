@@ -68,6 +68,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.Done
 import androidx.compose.material.icons.filled.Group
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.outlined.Timer
@@ -879,7 +880,7 @@ internal fun SessionPane(label: String, vaultDir: File, modifier: Modifier = Mod
                         Phase.Home -> {
                             val c = client
                             val belowBar = callBarAbove(call, callStage)
-                            val callStore = store?.takeIf { registered && privacyMode != "maximum" && call == null }
+                            val callStore = store?.takeIf { registered && callsAllowed(privacyMode) && call == null }
                             val pickFile = rememberPickFile { path ->
                                 val chat = selected ?: return@rememberPickFile
                                 attachFilePath(c, chat, path, messages, outgoing, outgoingStatus, snackbar, scope)
@@ -899,6 +900,15 @@ internal fun SessionPane(label: String, vaultDir: File, modifier: Modifier = Mod
                             val members = rememberGroupMembers(c, openGroup, membersChanged, admittedJoins.size, joined)
                             val runIoFn: (suspend () -> Unit) -> Unit = { block -> runIo(block) }
                             val markOutgoingFn: (DisplayRow) -> Unit = { markOutgoing(it) }
+                            val copyLink: () -> Unit = {
+                                // Its own link: the code on screen can add someone else.
+                                runIo {
+                                    val uri = withContext(Dispatchers.IO) { c?.mintShareUri().orEmpty() }
+                                    if (uri.isEmpty()) return@runIo
+                                    copyToClipboard(uri)
+                                    notice("Link copied. It adds one person and works for 30 minutes.")
+                                }
+                            }
                             BoxWithConstraints(belowBar.fillMaxSize()) {
                                 val split = maxWidth >= TWO_PANES
                                 val roomy = maxWidth >= THREE_PANES
@@ -931,15 +941,7 @@ internal fun SessionPane(label: String, vaultDir: File, modifier: Modifier = Mod
                                             onBack = { side = Side.List },
                                             onConnect = { connectTo(it) },
                                             onFirstConnect = { phase = Phase.Connect },
-                                            onCopyLink = {
-                                                // Its own link: the code on screen can add someone else.
-                                                runIo {
-                                                    val uri = withContext(Dispatchers.IO) { c?.mintShareUri().orEmpty() }
-                                                    if (uri.isEmpty()) return@runIo
-                                                    copyToClipboard(uri)
-                                                    notice("Link copied. It adds one person and works for 30 minutes.")
-                                                }
-                                            },
+                                            onCopyLink = copyLink,
                                             onRetryLink = { link.attempt++ },
                                             onPrivacyMode = { mode ->
                                                 runIo {
@@ -990,6 +992,7 @@ internal fun SessionPane(label: String, vaultDir: File, modifier: Modifier = Mod
                                         actions = NewChatActions(
                                             onBack = { side = Side.List },
                                             onRetryLink = { link.attempt++ },
+                                            onCopyLink = copyLink,
                                             onRead = { text -> readLink(text, fingerprint) { c!!.previewContact(it) } },
                                             onUnusable = { notice(it) },
                                             onPerson = { uri, name ->
@@ -1080,9 +1083,18 @@ internal fun SessionPane(label: String, vaultDir: File, modifier: Modifier = Mod
                                 }
                                 val detailsPane: @Composable (ChatTarget, Modifier) -> Unit = { target, pane ->
                                     val id = target.id
+                                    var contactFp by remember(id) { mutableStateOf("") }
+                                    if (!target.isGroup) {
+                                        LaunchedEffect(id) {
+                                            contactFp = runCatching {
+                                                withContext(Dispatchers.IO) { c?.contactFingerprint(id).orEmpty() }
+                                            }.getOrDefault("")
+                                        }
+                                    }
                                     ChatDetails(
                                         state = ChatDetailsState(
                                             id = id,
+                                            fingerprint = contactFp,
                                             title = target.title,
                                             isGroup = target.isGroup,
                                             nickname = contacts[id].orEmpty(),
@@ -1692,9 +1704,9 @@ private fun UnreadBadge(count: Int, convId: String) {
 }
 
 @Composable
-private fun UnreadMarker() {
+private fun UnreadMarker(modifier: Modifier) {
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .padding(vertical = 8.dp)
             .testTag("unread-marker"),
@@ -1821,7 +1833,8 @@ private fun ChatThread(
     // markers never render, and a call is one row. Every index below (unread marker, floating
     // date, viewport math) runs in this space so positions stay aligned.
     val bubbles = remember(messages, callId) { foldCalls(messages.filter(::isBubbleRow), callId) }
-    val moves = rememberListMoves(chat.id, remember(bubbles) { bubbles.map(::messageListKey) })
+    val atEnd = { listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0 }
+    val moves = rememberListMoves(chat.id, remember(bubbles) { bubbles.map(::messageListKey) }, atEnd)
     val room = {
         listState.layoutInfo.visibleItemsInfo.filter { it.key in moves.arrived }.maxOfOrNull { it.offset + it.size } ?: 0
     }
@@ -1923,17 +1936,17 @@ private fun ChatThread(
         onStickToBottom = { stickToBottom = it },
         onMarkEnabled = { markEnabled = it },
     )
+    // The list would hold on to the message that was the newest until now and leave the new one behind
+    // the composer. This puts the new one in place before the list is measured, so that the messages only
+    // glide. A coroutine runs after that: it scrolls, and at its end all of them drop back and glide again.
+    val inPlace = remember(chat.id) { booleanArrayOf(false) }
+    DisposableEffect(lastKey, chat.id) {
+        inPlace[0] = chatReady && stickToBottom && atEnd()
+        if (inPlace[0]) listState.requestScrollToItem(0)
+        onDispose { }
+    }
     LaunchedEffect(lastKey, chat.id) {
-        if (bubbles.isEmpty() || !stickToBottom) return@LaunchedEffect
-        // Already pinned: the list would hold on to the message that was the newest until
-        // now and leave the new one behind the composer. This puts the new one in place in
-        // the same layout pass, while scrollToItem after it makes the list "shake" once.
-        val alreadyPinned =
-            listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0
-        if (alreadyPinned && chatReady) {
-            listState.requestScrollToItem(0)
-            return@LaunchedEffect
-        }
+        if (bubbles.isEmpty() || !stickToBottom || inPlace[0]) return@LaunchedEffect
         pinToBottomAnimated()
     }
     val requestSend: () -> Unit = requestSend@{
@@ -2185,19 +2198,20 @@ private fun ChatThread(
                             }
                         },
                     ) { display ->
+                        val gliding = Modifier.animateItem(
+                            fadeInSpec = null,
+                            placementSpec = if (moves.active) glide() else null,
+                            fadeOutSpec = tween(THREAD_FADE_MS),
+                        )
                         if (display == dividerAt) {
-                            UnreadMarker()
+                            UnreadMarker(gliding)
                         } else {
                             val newestIndex = if (dividerAt != null && display > dividerAt) display - 1 else display
                             val row = newestFirst[newestIndex]
                             // Chronological neighbors for clustering (list is newest-first).
                             val chronoIndex = bubbles.lastIndex - newestIndex
                             DatedMessageItem(
-                                modifier = Modifier.animateItem(
-                                    fadeInSpec = null,
-                                    placementSpec = if (moves.active) glide() else null,
-                                    fadeOutSpec = tween(THREAD_FADE_MS),
-                                ),
+                                modifier = gliding,
                                 jump = jump,
                                 leaving = messageListKey(row) in leaving,
                                 row = row,
@@ -2650,16 +2664,20 @@ private fun NoChat() {
 }
 
 @Composable
-internal fun Avatar(title: String, isGroup: Boolean, size: androidx.compose.ui.unit.Dp = 48.dp) {
-    val palette = LocalNemoPalette.current
+internal fun Avatar(
+    title: String,
+    isGroup: Boolean,
+    size: androidx.compose.ui.unit.Dp = 48.dp,
     // Mono recolors avatars to grayscale; blue keeps the original colorful set.
-    val color = avatarColor(title, palette.avatars)
+    color: Color = avatarColor(title, LocalNemoPalette.current.avatars),
+) {
     Box(
         Modifier.size(size).clip(CircleShape).background(color),
         contentAlignment = Alignment.Center,
     ) {
-        if (isGroup) {
-            Icon(Icons.Filled.Group, null, tint = Color.White, modifier = Modifier.size(size * 0.45f))
+        if (isGroup || title.isBlank()) {
+            val icon = if (isGroup) Icons.Filled.Group else Icons.Filled.Person
+            Icon(icon, null, tint = Color.White, modifier = Modifier.size(size * 0.45f))
         } else {
             Text(
                 title.trim().take(1).uppercase(),

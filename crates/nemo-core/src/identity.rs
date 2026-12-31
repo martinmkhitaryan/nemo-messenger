@@ -1,6 +1,7 @@
 //! One installation is one Ed25519 identity (ADR-0003). Revocation secret is not stored.
 
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use bip39::Mnemonic;
@@ -58,6 +59,19 @@ pub struct Installation {
     /// someone may still use one, but they do not count as stock.
     unlisted_prekeys: HashSet<u32>,
     pub(crate) mls_provider: OpenMlsRustCrypto,
+    /// Crash-safety guard (not serialized). `dr_dirty` bumps on every Double
+    /// Ratchet advance; `mark_persisted` sets `dr_persisted` to it after the
+    /// vault write. A 1:1 post while `dr_dirty != dr_persisted` means ciphertext
+    /// is leaving before its ratchet step is durable — a crash there would roll
+    /// the ratchet back and reuse a message key.
+    dr_dirty: AtomicU64,
+    dr_persisted: AtomicU64,
+    /// Set the first time `mark_persisted` runs, i.e. once a persistence layer
+    /// (the FFI vault) is driving this installation. The 1:1 post tripwire only
+    /// fires while this is set, so a core-only or genuinely vault-less
+    /// installation — which never calls `mark_persisted` and has no durable
+    /// state to roll back — does not false-positive it.
+    dr_persist_tracked: AtomicBool,
 }
 
 impl Installation {
@@ -93,6 +107,9 @@ impl Installation {
             binding_seq: 0,
             unlisted_prekeys: HashSet::new(),
             mls_provider: OpenMlsRustCrypto::default(),
+            dr_dirty: AtomicU64::new(0),
+            dr_persisted: AtomicU64::new(0),
+            dr_persist_tracked: AtomicBool::new(false),
         };
         installation.rotate_signed_prekey()?;
         Ok((installation, export))
@@ -186,7 +203,7 @@ impl Installation {
     }
 
     pub fn fingerprint(&self) -> String {
-        fingerprint(&self.identity_id())
+        fingerprint(&self.identity_id(), &self.revocation_public_key)
     }
 
     pub fn verifying_key(&self) -> VerifyingKey {
@@ -203,6 +220,17 @@ impl Installation {
         pending_id: [u8; KEY_LEN],
     ) -> Result<InviteeProof> {
         Ok(InviteeProof::sign(&self.identity, group_id, pending_id)?)
+    }
+
+    /// Sign the group-leaf identity binding (`0xF003`, H-1): the long-term
+    /// identity key over a group member's per-group signing key, proving to every
+    /// member that this identity authorized that signing key.
+    pub fn sign_leaf_binding(&self, group_signing_pk: &[u8; KEY_LEN]) -> Result<[u8; 64]> {
+        Ok(nemo_wire::sign(
+            &self.identity,
+            crate::group::LEAF_BINDING_CONTEXT,
+            group_signing_pk,
+        )?)
     }
 
     pub fn mailbox_owner_auth(
@@ -328,12 +356,13 @@ impl Installation {
                 signature: [0; 64],
             },
         )?;
-        Ok(ContactCard {
-            identity_public_key: self.identity_public_key(),
-            revocation_public_key: self.revocation_public_key,
+        Ok(ContactCard::signed(
+            &self.identity,
+            self.identity_public_key(),
+            self.revocation_public_key,
             share_token,
             binding,
-        })
+        )?)
     }
 
     /// First contact: resolve the current binding via discovery, then start.
@@ -399,6 +428,8 @@ impl Installation {
             &mut rng,
         )
         .await?;
+        // Ratchet advanced: mark 1:1 state dirty until the next vault write.
+        self.dr_dirty.fetch_add(1, Ordering::Relaxed);
         Ok(msg.serialize().to_vec())
     }
 
@@ -631,6 +662,9 @@ impl Installation {
             binding_seq,
             unlisted_prekeys,
             mls_provider: OpenMlsRustCrypto::default(),
+            dr_dirty: AtomicU64::new(0),
+            dr_persisted: AtomicU64::new(0),
+            dr_persist_tracked: AtomicBool::new(false),
         })
     }
 }
@@ -691,6 +725,26 @@ impl Installation {
         }
         self.store
             .rematerialize_peer(&address_for(from), &address_for(to));
+    }
+
+    /// True when the Double Ratchet has advanced since the last vault write.
+    /// Posting 1:1 ciphertext while this holds risks message-key reuse on crash.
+    pub fn ratchet_unpersisted(&self) -> bool {
+        self.dr_dirty.load(Ordering::Relaxed) != self.dr_persisted.load(Ordering::Relaxed)
+    }
+
+    /// True once a persistence layer has taken charge of this installation
+    /// (`mark_persisted` has run at least once). The post tripwire is gated on
+    /// this so core-only / vault-less installations never trip it.
+    pub fn persist_tracked(&self) -> bool {
+        self.dr_persist_tracked.load(Ordering::Relaxed)
+    }
+
+    /// Mark the 1:1 ratchet state durable (call right after the vault write).
+    pub fn mark_persisted(&self) {
+        self.dr_persist_tracked.store(true, Ordering::Relaxed);
+        self.dr_persisted
+            .store(self.dr_dirty.load(Ordering::Relaxed), Ordering::Relaxed);
     }
 }
 

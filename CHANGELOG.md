@@ -8,6 +8,115 @@ versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 > All code in this project was written by AI, using
 > Fable 5.1, Sol 5.6, Muse Spark 1.3, Grok 4.6 / 4.7 and Composer 2.5.
 
+## [0.10.0] - 2026-12-31
+
+**Not compatible with 0.6.0 and earlier.**
+
+- The server needs an empty database. It does not start on an older one.
+- On a server that was emptied, accounts have to be created again.
+- An older account still opens and shows its messages. It can connect to a server
+  at another address, where its contacts have to be added again.
+- Groups have to be made again, and everyone in a group needs 0.10.0.
+
+### Changed
+
+- The time and the check marks are inside every message again.
+- **Paste a link** on the New chat page is now **Add by link**. It opens a page with
+  a field for the link and a **Paste** button. Before, the button took what was in
+  the clipboard without asking.
+- After a link or a QR code, the person's picture and fingerprint show at once,
+  above the name. The fingerprint was behind a button.
+- A join request to one of your groups is let in with **Admit**. Pasting or scanning
+  it was enough before.
+- **Copy my link** is also under the QR code on the New chat page.
+- No calls in **High** privacy any more, as in Maximum. The sound of a call does
+  not go through Tor, so the server's relay would see the IP address.
+- In High and Maximum privacy the app asks for new messages every 2 seconds, or
+  every 15 in the background. The connection on which the server announces them
+  did not go through Tor.
+- A message to someone on a server that yours does not know fails at once. Before,
+  it waited on the server for good.
+- Old group messages and expired group files also leave the server when nobody
+  writes in the group, once a day.
+- Limits on the server: 1024 members, 256 open invites and 256 waiting requests
+  for a group, 256 open links for an account, 256 new accounts a minute, and
+  100,000 waiting messages to other servers.
+- The containers in `deploy/compose.yml` start again after a crash or a reboot.
+- The server's database migrations are one file.
+
+### Fixed
+
+- The chat shook with every message that was sent or received: it moved up, fell
+  back and moved up again.
+- In a chat that was scrolled up a little, a new message made everything jump. The
+  "Unread messages" line jumped as well.
+- Calls did not connect in the Mac, Linux and Windows apps when the server was on
+  another computer.
+- The server could not save any more when more than about 10,000 messages were
+  waiting for other servers.
+- A server at `[::1]` was treated as a remote one, and needed Tor in High and
+  Maximum privacy.
+
+### Security
+
+The details are in `docs/security-hardening-2026-12.md`.
+
+Privacy:
+
+- After unlocking in High or Maximum privacy, and when moving to another server,
+  requests went out without Tor until the mode was chosen again.
+- Changing to High or Maximum privacy during a call ends the call. Answering checks
+  the mode once more before any sound is sent.
+- A call told the other person the address your device has in its own network, on
+  Android. It does not leave the device any more.
+
+Messages and groups:
+
+- The app saves its keys before a message goes out. After a crash in between, the
+  same key could have been used for two messages.
+- Every member of a group proves that their identity is their own. A member could
+  put someone into the group under another person's identity.
+- Joining a group always needs that proof. A request without it was let in.
+- One change to a group cannot add two people with the same number. Nobody could
+  have joined the group after that.
+- A broken group message from a member is skipped at once. It could hold up all
+  other messages for a while.
+- The app believes that a contact was revoked only if the contact's own key says
+  so. A server could cut off a contact, or have someone removed from a group.
+- The key that can revoke a contact's identity is now tied to their card and shown
+  in the fingerprint. A server could have swapped it, so that revoking a stolen
+  identity would not reach you.
+- Only the founder of a group, or the member itself, can end the delivery to a
+  member. Any member could do that.
+
+Server and libraries:
+
+- Requests that are nested too deeply or claim to be huge are refused. They could
+  stop the server without an account.
+- The limits above keep one account from filling the server's memory.
+- The file with the server's keys is private from the first moment. For an instant
+  other users of the machine could read it.
+- Signatures have to be in their one exact form.
+- The app reliably wipes the key of the vault from memory after use.
+- `curve25519-dalek` 4.1.4 carries the fix for RUSTSEC-2026-0620. The released
+  apps were not affected: the fault needs a nightly Rust compiler.
+
+### Known limits
+
+- If someone other than the founder removes a member, the server keeps sending
+  that person the group's messages until the founder removes them too. They cannot
+  read them.
+- Someone who revoked their identity leaves a group only when a member has them as
+  a contact.
+- Android: installs over 0.6.0, but not over 0.5.3 and earlier.
+- macOS: the app is not notarized. On the first start, choose **Open Anyway** in
+  **System Settings → Privacy & Security**.
+- Someone who was removed from a group cannot come back to it. Adding them again
+  shows them as a member, but they get no messages.
+- Everyone in a new group must use the same server.
+- Replies, reactions and deletes address a bare sequence number, so they stay
+  ambiguous when two people used the same one. A fix needs a wire change.
+
 ## [0.6.0] - 2026-12-31
 
 Opens accounts made with 0.5.3, and works together with 0.5.3 apps and servers.

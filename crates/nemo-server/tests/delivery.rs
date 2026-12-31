@@ -1,6 +1,6 @@
 use nemo_server::federation::Enqueue;
-use nemo_server::group::{FanoutTarget, GroupHost};
-use nemo_server::home::{HomeServer, Limits};
+use nemo_server::group::{FanoutTarget, GroupHost, INVITES_PER_GROUP, PENDING_PER_GROUP};
+use nemo_server::home::{HomeServer, Limits, TOKENS_PER_MAILBOX};
 use nemo_server::ServerError;
 use nemo_wire::envelope::{InnerEnvelope, MessageType, PaddedMessage, TtlBucket};
 use nemo_wire::hpke::seal_to_server;
@@ -453,6 +453,140 @@ fn group_fanout_and_remove() {
 }
 
 #[test]
+fn non_founder_cannot_remove_another_member() {
+    // #6: only the founder, or a member removing itself, may mark another
+    // member's fan-out not-live. A non-founder's RemoveBundle is still relayed
+    // (its sidecar signature is the appender's own), but must NOT take the
+    // named member offline — otherwise any member could censor any other.
+    let mut alice_home = HomeServer::new();
+    let mut bob_home = HomeServer::new();
+    let mut carol_home = HomeServer::new();
+    let (_alice_sk, alice_id) = register(&mut alice_home);
+    let (_bob_sk, bob_id) = register(&mut bob_home);
+    let (_carol_sk, carol_id) = register(&mut carol_home);
+    let alice_cap = alice_home.mint_contact_capability(alice_id).unwrap();
+    let bob_cap = bob_home.mint_contact_capability(bob_id).unwrap();
+    let carol_cap = carol_home.mint_contact_capability(carol_id).unwrap();
+
+    let alice_group_sk = SigningKey::generate(&mut rand::rng());
+    let bob_group_sk = SigningKey::generate(&mut rand::rng());
+    let carol_group_sk = SigningKey::generate(&mut rand::rng());
+    let mut host = GroupHost::new();
+    let created = host
+        .create_group(
+            alice_group_sk.verifying_key().to_bytes(),
+            FanoutTarget {
+                delivery_capability: alice_cap,
+                home_hpke_public: alice_home.hpke_public(),
+            },
+        )
+        .unwrap();
+
+    // Admit Bob (a non-founder member).
+    let bob_invite = GroupInvite::sign(
+        &alice_group_sk,
+        created.group_id.0,
+        [0x22u8; 32],
+        INTRO_TTL_30_MIN,
+        None,
+    )
+    .unwrap();
+    host.store_invite(created.group_id, &created.cred, &bob_invite)
+        .unwrap();
+    let bob = host.accept(created.group_id, bob_invite.nonce).unwrap();
+    let bob_admit = GroupAdmit::sign(&alice_group_sk, created.group_id.0, bob.pending_id).unwrap();
+    host.admit(
+        created.group_id,
+        &created.cred,
+        &bob_admit,
+        bob_group_sk.verifying_key().to_bytes(),
+        FanoutTarget {
+            delivery_capability: bob_cap,
+            home_hpke_public: bob_home.hpke_public(),
+        },
+    )
+    .unwrap();
+
+    // Admit Carol (another non-founder member).
+    let carol_invite = GroupInvite::sign(
+        &alice_group_sk,
+        created.group_id.0,
+        [0x23u8; 32],
+        INTRO_TTL_30_MIN,
+        None,
+    )
+    .unwrap();
+    host.store_invite(created.group_id, &created.cred, &carol_invite)
+        .unwrap();
+    let carol = host.accept(created.group_id, carol_invite.nonce).unwrap();
+    let carol_admit =
+        GroupAdmit::sign(&alice_group_sk, created.group_id.0, carol.pending_id).unwrap();
+    host.admit(
+        created.group_id,
+        &created.cred,
+        &carol_admit,
+        carol_group_sk.verifying_key().to_bytes(),
+        FanoutTarget {
+            delivery_capability: carol_cap,
+            home_hpke_public: carol_home.hpke_public(),
+        },
+    )
+    .unwrap();
+
+    // Bob (non-founder) submits a RemoveBundle naming Carol. The append itself
+    // succeeds (Bob signs it), but the gate must leave Carol live.
+    let against_carol = RemoveBundle::sign(
+        &bob_group_sk,
+        created.group_id.0,
+        carol.cred.credential_id,
+        vec![9],
+    )
+    .unwrap();
+    host.append(
+        created.group_id,
+        &bob.cred,
+        MessageType::RemoveBundle,
+        against_carol.encode().unwrap(),
+    )
+    .unwrap();
+
+    // Carol is still a live member — she can still append.
+    assert!(host
+        .append(
+            created.group_id,
+            &carol.cred,
+            MessageType::MlsHandshake,
+            vec![1],
+        )
+        .is_ok());
+
+    // Self-leave is still honored: Bob removes himself, then cannot append.
+    let self_leave = RemoveBundle::sign(
+        &bob_group_sk,
+        created.group_id.0,
+        bob.cred.credential_id,
+        vec![9],
+    )
+    .unwrap();
+    host.append(
+        created.group_id,
+        &bob.cred,
+        MessageType::RemoveBundle,
+        self_leave.encode().unwrap(),
+    )
+    .unwrap();
+    assert!(matches!(
+        host.append(
+            created.group_id,
+            &bob.cred,
+            MessageType::MlsHandshake,
+            vec![1],
+        ),
+        Err(ServerError::Denied)
+    ));
+}
+
+#[test]
 fn card_share_token_registers_and_bad_ttl_is_denied() {
     let mut home = HomeServer::new();
     let (_sk, id) = register(&mut home);
@@ -627,7 +761,7 @@ fn group_file_budget_is_separate_from_stream() {
 #[test]
 fn full_group_stream_drops_oldest_and_keeps_working() {
     let mut host = GroupHost::new();
-    host.stream_budget = 100;
+    host.stream_max_bytes = 100;
     let created = host
         .create_group(
             [9u8; 32],
@@ -673,16 +807,10 @@ fn signed_card(home: &HomeServer, sk: &SigningKey, rev_pk: [u8; 32], seq: u64) -
         },
     )
     .unwrap();
-    ContactCard {
-        identity_public_key: sk.verifying_key().to_bytes(),
-        revocation_public_key: rev_pk,
-        share_token: {
-            let mut t = [0u8; 32];
-            rand::rng().fill_bytes(&mut t);
-            t
-        },
-        binding,
-    }
+    let mut share = [0u8; 32];
+    rand::rng().fill_bytes(&mut share);
+    ContactCard::signed(sk, sk.verifying_key().to_bytes(), rev_pk, share, binding)
+        .unwrap()
 }
 
 #[test]
@@ -793,4 +921,333 @@ fn revocation_wipes_and_hosts_append() {
         home.discovery(id).unwrap().revocation.unwrap().identity_id,
         id
     );
+}
+
+fn plain_group(host: &mut GroupHost) -> nemo_server::group::CreatedGroup {
+    let sk = SigningKey::generate(&mut rand::rng());
+    host.create_group(
+        sk.verifying_key().to_bytes(),
+        FanoutTarget {
+            delivery_capability: [1u8; 32],
+            home_hpke_public: [2u8; 32],
+        },
+    )
+    .unwrap()
+}
+
+#[test]
+fn group_stream_trims_oldest_past_byte_cap() {
+    // #1 (ADR-0031): once a group stream fills up it must keep accepting new
+    // appends (not be `Denied` forever) by dropping the oldest rows, and the
+    // byte total must stay bounded. Models the mailbox `retention_drops_oldest`.
+    let mut host = GroupHost::new();
+    host.stream_max_bytes = 100; // tiny cap for the test
+    let created = plain_group(&mut host);
+    for i in 0..10u8 {
+        host.append(
+            created.group_id,
+            &created.cred,
+            MessageType::MlsApp,
+            vec![i; 40],
+        )
+        .expect("append must keep succeeding past the cap");
+    }
+    // Still accepts a further append after filling up — no permanent brick.
+    let last = host
+        .append(
+            created.group_id,
+            &created.cred,
+            MessageType::MlsApp,
+            vec![0xff; 40],
+        )
+        .expect("append still accepted after the cap filled");
+    assert_eq!(last.seq, 11);
+    // Bounded and trimmed: byte total under the cap, far fewer than 11 rows,
+    // and the oldest rows are gone.
+    assert!(host.stream_bytes(created.group_id) <= host.stream_max_bytes);
+    assert!(host.stream_len(created.group_id) < 11);
+    let seqs = host.stream_seqs(created.group_id);
+    assert!(!seqs.contains(&1), "oldest row should have been dropped");
+    assert_eq!(seqs.last().copied(), Some(11));
+}
+
+#[test]
+fn group_stream_trims_aged_rows_on_maintenance() {
+    // #1: idle groups (no further appends to trigger inline pruning) must still
+    // have rows older than the age limit dropped by the maintenance tick.
+    let mut host = GroupHost::new();
+    host.stream_max_age_secs = 10;
+    let created = plain_group(&mut host);
+    for _ in 0..3 {
+        host.append(
+            created.group_id,
+            &created.cred,
+            MessageType::MlsApp,
+            vec![0u8; 8],
+        )
+        .unwrap();
+    }
+    assert_eq!(host.stream_len(created.group_id), 3);
+    host.now += host.stream_max_age_secs + 1;
+    host.maintenance_tick();
+    assert_eq!(host.stream_len(created.group_id), 0);
+    assert_eq!(host.stream_bytes(created.group_id), 0);
+}
+
+#[test]
+fn group_append_is_idempotent_on_retry() {
+    // #3: a 503 (persist-unavailable) retry carries the same idempotency token.
+    // The retry must reuse the original seq and NOT fan out a second time.
+    let mut host = GroupHost::new();
+    let created = plain_group(&mut host);
+    let token = [0x7au8; 32];
+
+    let first = host
+        .append_with_idem(
+            created.group_id,
+            &created.cred,
+            MessageType::MlsApp,
+            vec![1, 2, 3],
+            Some(token),
+        )
+        .unwrap();
+    assert_eq!(first.seq, 1);
+    assert_eq!(first.outers.len(), 1, "one live member ⇒ one fan-out copy");
+
+    // Same token again: same seq, and no second fan-out.
+    let retry = host
+        .append_with_idem(
+            created.group_id,
+            &created.cred,
+            MessageType::MlsApp,
+            vec![1, 2, 3],
+            Some(token),
+        )
+        .unwrap();
+    assert_eq!(retry.seq, first.seq);
+    assert!(retry.outers.is_empty(), "retry must not re-fan-out");
+
+    // A genuinely new token advances normally.
+    let next = host
+        .append_with_idem(
+            created.group_id,
+            &created.cred,
+            MessageType::MlsApp,
+            vec![4],
+            Some([0x7bu8; 32]),
+        )
+        .unwrap();
+    assert_eq!(next.seq, 2);
+    // The duplicate never became a stored row: seqs are exactly [1, 2].
+    assert_eq!(host.stream_seqs(created.group_id), vec![1, 2]);
+}
+
+#[test]
+fn expired_group_file_slots_are_evicted() {
+    // #5: expired file slots must be evicted from memory (and DB), not leak.
+    let mut host = GroupHost::new();
+    let created = plain_group(&mut host);
+    let token = [0x33u8; 32];
+    let reserve = AttachmentReserve {
+        fetch_token: token,
+        size_bucket: AttachmentSizeBucket::A1,
+        ttl_bucket: TtlBucket::SECONDS_60,
+    };
+    host.append(
+        created.group_id,
+        &created.cred,
+        MessageType::AttachmentReserve,
+        reserve.encode(),
+    )
+    .unwrap();
+    assert!(host.has_file(&token));
+    // Past expiry, the maintenance tick removes the slot.
+    host.now += 61;
+    host.maintenance_tick();
+    assert!(!host.has_file(&token), "expired file slot should be evicted");
+}
+
+#[test]
+fn open_registration_is_throttled() {
+    // #6: open registration must be rate-limited so it cannot mint unlimited
+    // identities/mailboxes. A full window is denied; a fresh window recovers.
+    let mut home = HomeServer::new();
+    home.registration_cap = 2;
+    let rev = SigningKey::generate(&mut rand::rng());
+    let rev_pk = rev.verifying_key().to_bytes();
+
+    for _ in 0..2 {
+        let sk = SigningKey::generate(&mut rand::rng());
+        let card = signed_card(&home, &sk, rev_pk, 1);
+        home.register_from_card(&card).unwrap();
+    }
+    // Third within the same window is denied.
+    let sk = SigningKey::generate(&mut rand::rng());
+    let card = signed_card(&home, &sk, rev_pk, 1);
+    assert!(matches!(
+        home.register_from_card(&card),
+        Err(ServerError::Denied)
+    ));
+    // A new window admits registrations again.
+    home.now += nemo_server::home::REGISTRATION_WINDOW_SECS;
+    let sk = SigningKey::generate(&mut rand::rng());
+    let card = signed_card(&home, &sk, rev_pk, 1);
+    assert!(home.register_from_card(&card).is_ok());
+}
+
+// ---------------------------------------------------------------------------
+// B2 (per-group DoS caps + orphan-cred reclaim) and B5 (per-mailbox token cap)
+// regression tests.
+// ---------------------------------------------------------------------------
+
+/// B2: a pending join that is accepted but never admitted reserves a non-live
+/// credential. `gc_pending` (run on the next invite/accept after the TTL) must
+/// reclaim that orphan — without touching the founder or a live member — else
+/// reserved creds leak forever.
+#[test]
+fn b2_gc_reclaims_orphan_cred_keeps_live_members() {
+    let mut host = GroupHost::new();
+    let sk = SigningKey::generate(&mut rand::rng());
+    let created = host
+        .create_group(
+            sk.verifying_key().to_bytes(),
+            FanoutTarget {
+                delivery_capability: [1u8; 32],
+                home_hpke_public: [2u8; 32],
+            },
+        )
+        .unwrap();
+    let gid = created.group_id;
+    assert_eq!(host.cred_count(gid), 1); // founder only
+
+    // Admit Bob as a live member.
+    let bob_invite = GroupInvite::sign(&sk, gid.0, [10u8; 32], INTRO_TTL_30_MIN, None).unwrap();
+    host.store_invite(gid, &created.cred, &bob_invite).unwrap();
+    let bob = host.accept(gid, bob_invite.nonce).unwrap();
+    let admit = GroupAdmit::sign(&sk, gid.0, bob.pending_id).unwrap();
+    host.admit(
+        gid,
+        &created.cred,
+        &admit,
+        [9u8; 32],
+        FanoutTarget {
+            delivery_capability: [3u8; 32],
+            home_hpke_public: [4u8; 32],
+        },
+    )
+    .unwrap();
+    assert_eq!(host.cred_count(gid), 2); // founder + bob
+
+    // Carol accepts but is never admitted: a reserved (non-live) cred.
+    let carol_invite = GroupInvite::sign(&sk, gid.0, [11u8; 32], INTRO_TTL_30_MIN, None).unwrap();
+    host.store_invite(gid, &created.cred, &carol_invite).unwrap();
+    let carol = host.accept(gid, carol_invite.nonce).unwrap();
+    assert_eq!(host.cred_count(gid), 3);
+    assert_ne!(carol.cred.credential_id, created.cred.credential_id);
+    assert_ne!(carol.cred.credential_id, bob.cred.credential_id);
+
+    // After the TTL, the next gc pass (triggered by any store_invite) reclaims
+    // Carol's orphan but leaves founder and the live member.
+    host.now += INTRO_TTL_30_MIN + 1;
+    let trigger = GroupInvite::sign(&sk, gid.0, [12u8; 32], INTRO_TTL_30_MIN, None).unwrap();
+    host.store_invite(gid, &created.cred, &trigger).unwrap();
+    assert_eq!(host.cred_count(gid), 2);
+    assert_eq!(host.pending_count(gid), 0);
+
+    // Founder is intact and can still append.
+    assert!(host
+        .append(gid, &created.cred, MessageType::MlsHandshake, vec![1])
+        .is_ok());
+}
+
+/// B2: stored invites are capped per group; the overflow is rejected and the
+/// retained set stays exactly at the cap.
+#[test]
+fn b2_invite_count_is_capped() {
+    let mut host = GroupHost::new();
+    let sk = SigningKey::generate(&mut rand::rng());
+    let created = host
+        .create_group(
+            sk.verifying_key().to_bytes(),
+            FanoutTarget {
+                delivery_capability: [1u8; 32],
+                home_hpke_public: [2u8; 32],
+            },
+        )
+        .unwrap();
+    let gid = created.group_id;
+    // Distinct nonces (the 3rd `sign` arg is the invite nonce, the map key).
+    let nonce = |k: u16| {
+        let mut n = [0u8; 32];
+        n[0] = k as u8;
+        n[1] = (k >> 8) as u8;
+        n
+    };
+    for i in 0..INVITES_PER_GROUP {
+        let inv = GroupInvite::sign(&sk, gid.0, nonce(i as u16), INTRO_TTL_30_MIN, None).unwrap();
+        host.store_invite(gid, &created.cred, &inv).unwrap();
+    }
+    assert_eq!(host.invite_count(gid), INVITES_PER_GROUP);
+    let over = GroupInvite::sign(&sk, gid.0, nonce(60_000), INTRO_TTL_30_MIN, None).unwrap();
+    assert!(matches!(
+        host.store_invite(gid, &created.cred, &over),
+        Err(ServerError::Denied)
+    ));
+    assert_eq!(host.invite_count(gid), INVITES_PER_GROUP);
+}
+
+/// B2: outstanding pending joins are capped, and the cap is checked *before*
+/// the invite is consumed, so a full group never burns a valid invite.
+#[test]
+fn b2_pending_cap_does_not_burn_invite() {
+    let mut host = GroupHost::new();
+    let sk = SigningKey::generate(&mut rand::rng());
+    let created = host
+        .create_group(
+            sk.verifying_key().to_bytes(),
+            FanoutTarget {
+                delivery_capability: [1u8; 32],
+                home_hpke_public: [2u8; 32],
+            },
+        )
+        .unwrap();
+    let gid = created.group_id;
+    // Fill pending to the cap; each accept consumes its own invite.
+    for i in 0..PENDING_PER_GROUP {
+        let inv =
+            GroupInvite::sign(&sk, gid.0, [(i % 251) as u8; 32], INTRO_TTL_30_MIN, None).unwrap();
+        host.store_invite(gid, &created.cred, &inv).unwrap();
+        host.accept(gid, inv.nonce).unwrap();
+    }
+    assert_eq!(host.pending_count(gid), PENDING_PER_GROUP);
+
+    // One more invite stores fine, but accepting it is rejected and the invite
+    // is left intact (not consumed by the failed attempt).
+    let over = GroupInvite::sign(&sk, gid.0, [0xFEu8; 32], INTRO_TTL_30_MIN, None).unwrap();
+    host.store_invite(gid, &created.cred, &over).unwrap();
+    let invites_before = host.invite_count(gid);
+    assert!(matches!(host.accept(gid, over.nonce), Err(ServerError::Denied)));
+    assert_eq!(host.invite_count(gid), invites_before);
+}
+
+/// B5: capability tokens are capped per mailbox; once full, both mint paths
+/// refuse. The store is one Vec scanned on every delivery, so unbounded minting
+/// is a memory + per-delivery-latency DoS.
+#[test]
+fn b5_tokens_per_mailbox_capped() {
+    let mut home = HomeServer::new();
+    let (_sk, id) = register(&mut home);
+    let mut minted = 0usize;
+    while home.mint_contact_capability(id).is_ok() {
+        minted += 1;
+        assert!(minted <= TOKENS_PER_MAILBOX, "token cap not enforced");
+    }
+    assert!(matches!(
+        home.mint_contact_capability(id),
+        Err(ServerError::Denied)
+    ));
+    assert!(matches!(
+        home.mint_share_token(id, None),
+        Err(ServerError::Denied)
+    ));
 }

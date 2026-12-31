@@ -163,7 +163,6 @@ private fun bubble(mine: Boolean, text: String, sender: String, status: Outgoing
         status = status,
         clusteredAbove = false,
         clusteredBelow = false,
-        isNew = false,
         onDelete = {},
         onSave = {},
         showSenderNames = true,

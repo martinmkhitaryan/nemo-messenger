@@ -238,19 +238,6 @@ impl Vault {
         Ok(install)
     }
 
-    /// Run several saves as one: after a crash the vault holds all of them or
-    /// none. Groups, MLS state, and messages only make sense together.
-    pub fn atomically<T, E: From<CoreError>>(
-        &self,
-        saves: impl FnOnce() -> std::result::Result<T, E>,
-    ) -> std::result::Result<T, E> {
-        // Rolled back when dropped without a commit.
-        let tx = self.conn.unchecked_transaction().map_err(map_sql)?;
-        let out = saves()?;
-        tx.commit().map_err(map_sql)?;
-        Ok(out)
-    }
-
     pub fn save(&self, install: &Installation) -> Result<()> {
         self.put(SNAPSHOT_KEY, &install.encode_snapshot()?)?;
         self.put(MLS_KEY, &install.encode_mls_storage()?)?;
@@ -677,6 +664,21 @@ impl Vault {
         Ok(out)
     }
 
+    /// Run `f` inside a single SQLite transaction (SECURITY B1 — atomic
+    /// persist). Every vault write `f` performs commits together or not at
+    /// all, so a crash mid-persist can never advance the receive cursor and
+    /// Double Ratchet while dropping the decrypted rows that belong with them.
+    /// Callers MUST defer any `mark_persisted()` until after this returns `Ok`,
+    /// or a rollback would leave in-memory state marked durable when it is not.
+    /// The `Transaction` rolls back on drop, so an early `?` return aborts the
+    /// whole batch.
+    pub fn in_transaction<T>(&self, f: impl FnOnce(&Self) -> Result<T>) -> Result<T> {
+        let tx = self.conn.unchecked_transaction().map_err(map_sql)?;
+        let out = f(self)?;
+        tx.commit().map_err(map_sql)?;
+        Ok(out)
+    }
+
     pub fn save_group_outboxes<'a>(
         &self,
         boxes: impl IntoIterator<Item = (&'a [u8; KEY_LEN], &'a GroupOutbox)>,
@@ -1018,8 +1020,9 @@ fn vault_io(err: std::io::Error) -> CoreError {
     CoreError::VaultIo(err.to_string())
 }
 
+/// Wipe key material. `zeroize` issues a volatile write the optimizer may not
+/// elide as a dead store (CWE-14), unlike a plain `*b = 0` loop.
 fn zero(key: &mut [u8]) {
-    for b in key {
-        *b = 0;
-    }
+    use zeroize::Zeroize;
+    key.zeroize();
 }

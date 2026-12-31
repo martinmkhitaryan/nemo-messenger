@@ -158,15 +158,15 @@ fn several_saves_are_one() {
     let vault = Vault::create(&dir, "correct horse", &install).unwrap();
     let nicks = |name: &str| HashMap::from([("id".to_string(), name.to_string())]);
     let save = |name: &str| vault.save_display(&nicks(name), &HashMap::new(), &HashMap::new());
-    vault.atomically(|| save("before")).unwrap();
+    vault.in_transaction(|_| save("before")).unwrap();
     // The second half fails, as it would if the app were killed here.
-    let failed: Result<(), CoreError> = vault.atomically(|| {
+    let failed: Result<(), CoreError> = vault.in_transaction(|_| {
         save("half")?;
         Err(CoreError::VaultCorrupt)
     });
     failed.unwrap_err();
     assert_eq!(vault.load_display().unwrap().0, nicks("before"));
-    vault.atomically(|| save("after")).unwrap();
+    vault.in_transaction(|_| save("after")).unwrap();
     assert_eq!(vault.load_display().unwrap().0, nicks("after"));
     let _ = fs::remove_dir_all(&dir);
 }

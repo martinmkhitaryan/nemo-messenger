@@ -131,9 +131,9 @@ On **each** pane:
 1. **Create identity** — passphrase at least 8 characters. Copy says the identity cannot be recovered or exported.
 2. Write down the revocation phrase, then **I wrote it down**.
 3. **Connect to a server** comes next: `https://localhost:8443` → **Connect**. **Not now** skips it; the bar above the chat list and Settings lead back to it.
-4. Settings → **Copy my link** (or show the QR).
+4. **+** → **New chat** → **Copy my link** (or show the QR). Settings has the same button.
 
-Add the other pane: **+** → **New chat** → **Paste a link** with the copied `nemo:1:…` URI (or **Scan QR** and pick a screenshot of the QR). Set a name, open **Fingerprint** to compare it, **Add**.
+Add the other pane: **+** → **New chat** → **Add by link** → **Paste** with the copied `nemo:1:…` URI (or **Scan QR** and pick a screenshot of the QR). Compare the fingerprint, set a name, **Add**.
 
 Only the initiator needs the link. It adds one person and works for 30 minutes. After they send, the other pane can reply in the same chat (in-session contact capability). You do **not** need to add Left on Right for text to work both ways.
 
@@ -152,7 +152,7 @@ Then:
 | 1:1 text | Send from Left, see it on Right (and back). Quit and unlock both; send again. |
 | File | Paperclip on a 1:1 chat. |
 | Group | **+** → **New group**, name it, tick the other pane's contact, **Create**. Other pane: **Accept** in the chat. First pane: **Admit** in the chat. Both send in the group. |
-| Group by link | Click the group's name above the chat → **Invite someone** → **Copy invite link**. Other pane: **+** → **New chat** → **Paste a link** → **Someone else** → **Join**, which copies a `nemo-j:1:…` join request. First pane: **+** → **New chat** → **Paste a link** lets them in. |
+| Group by link | Click the group's name above the chat → **Invite someone** → **Copy invite link**. Other pane: **+** → **New chat** → **Add by link** → **Paste** → **Someone else** → **Join**, which copies a `nemo-j:1:…` join request. First pane: **+** → **New chat** → **Add by link** → **Paste** → **Admit**. |
 | Chat settings | Click the name above a 1:1 chat → **Delete messages** → **After 1 hour**. Both sides show the time under the name. |
 | Live call | Open the 1:1 chat, grant the OS microphone if asked, press **Call**, which rings, and answer there. Speak; you must hear the other side through coturn, and nothing while they are muted. The arrow at the top left turns the page into a bar with the call time. Hang up: the chat shows one line, such as "Call, 2 min". |
 
@@ -178,8 +178,8 @@ source scripts/dev-env.sh
 
 Create / unlock / **Connect** like desktop. Pair with the desktop **Right** pane (or a second emulator).
 
-- **+** → **New chat** → **Paste a link**, or **Scan QR**: allow camera, photograph the desktop QR.
-- Compare **Fingerprint** before **Add**.
+- **+** → **New chat** → **Add by link** → **Paste**, or **Scan QR**: allow camera, photograph the desktop QR.
+- Compare the fingerprint before **Add**.
 - Allow **Microphone** when calling.
 
 Wipe the vault: uninstall the app, or `adb uninstall org.nemo`.
@@ -199,7 +199,7 @@ adb devices   # must show 'device'
 
 On the phone, Settings → **Server address** `https://<LAN-IP>:8443` → **Connect**. Do not leave `10.0.2.2` (that is emulator-only).
 
-ICE UDP on Android binds `0.0.0.0`. TURN must be the same LAN address you set in `NEMO_TURN_URL` before compose up.
+ICE UDP on Android binds `0.0.0.0`; desktop binds the address it reaches the relay from (`NEMO_ICE_BIND` overrides both). TURN must be the same LAN address you set in `NEMO_TURN_URL` before compose up.
 
 Walk the same checklist as desktop: register, 1:1 text, group invite→accept→admit, then a live call with the mic.
 

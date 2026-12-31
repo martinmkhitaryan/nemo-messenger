@@ -1,12 +1,16 @@
 -- Phase 8 persistence. Columns are only fields required by phases 1–5
 -- (ADR-0027). received_at / expires_at are internal (ADR-0013) and MUST NOT
 -- be returned on client HTTP. No plaintext, nicknames, senders, or receipts.
+--
+-- Consolidated baseline: the earlier incremental migrations (group secret hash +
+-- invite/pending salt, nullable server-identity secrets, founder_cred) are folded
+-- in here. Pre-1.0 and unpublished, so databases are re-created, not migrated.
 
 CREATE TABLE IF NOT EXISTS server_identity (
     singleton             BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (singleton),
-    hpke_secret           BYTEA NOT NULL,
+    hpke_secret           BYTEA,
     hpke_public           BYTEA NOT NULL,
-    sign_secret           BYTEA NOT NULL,
+    sign_secret           BYTEA,
     sign_public           BYTEA NOT NULL,
     host                  TEXT NOT NULL,
     s2s_port              INTEGER NOT NULL
@@ -59,7 +63,13 @@ CREATE TABLE IF NOT EXISTS prekeys (
 CREATE TABLE IF NOT EXISTS groups (
     group_id              BYTEA PRIMARY KEY,
     next_seq              BIGINT NOT NULL DEFAULT 1,
-    bytes                 BIGINT NOT NULL DEFAULT 0
+    bytes                 BIGINT NOT NULL DEFAULT 0,
+    creator               BYTEA,
+    -- #6: the founder's member credential_id, recorded at group creation; only
+    -- this credential (or a member removing itself) may mark another member's
+    -- fan-out not-live. NOT NULL in the base schema, so there is never a fragile
+    -- ADD COLUMN ... NOT NULL against existing rows.
+    founder_cred          BYTEA NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS group_creds (
@@ -78,6 +88,7 @@ CREATE TABLE IF NOT EXISTS group_invites (
     nonce                 BYTEA NOT NULL,
     expires_at            BIGINT NOT NULL,
     invitee_binding       BYTEA,
+    salt                  BYTEA,
     PRIMARY KEY (group_id, nonce)
 );
 
@@ -87,6 +98,8 @@ CREATE TABLE IF NOT EXISTS group_pending (
     credential_id         BYTEA NOT NULL,
     credential_secret     BYTEA NOT NULL,
     expires_at            BIGINT NOT NULL,
+    invitee_binding       BYTEA,
+    salt                  BYTEA,
     PRIMARY KEY (group_id, pending_id)
 );
 
@@ -128,7 +141,10 @@ CREATE TABLE IF NOT EXISTS outbound (
     outer_cbor            BYTEA NOT NULL,
     enqueued_at           BIGINT NOT NULL,
     next_attempt          BIGINT NOT NULL,
-    backoff_secs          BIGINT NOT NULL
+    backoff_secs          BIGINT NOT NULL,
+    -- Copies for one group member must arrive in order. NULL: order is free.
+    -- (Folded in from 0.6.0's 0004_outbound_lane for the consolidated baseline.)
+    lane                  BYTEA
 );
 
 CREATE TABLE IF NOT EXISTS hpke_seen (

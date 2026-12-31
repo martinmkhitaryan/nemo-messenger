@@ -147,12 +147,14 @@ mod tests {
             },
         )
         .unwrap();
-        let card = ContactCard {
-            identity_public_key: sk.verifying_key().to_bytes(),
-            revocation_public_key: rev_pk,
-            share_token: [1u8; 32],
-            binding: binding.clone(),
-        };
+        let card = ContactCard::signed(
+            &sk,
+            sk.verifying_key().to_bytes(),
+            rev_pk,
+            [1u8; 32],
+            binding.clone(),
+        )
+        .unwrap();
         let discovery = Discovery {
             identity_public_key: card.identity_public_key,
             revocation_public_key: card.revocation_public_key,
