@@ -60,8 +60,8 @@ green across the full suite (see Deferred).
 A `RemoveBundle` marks the named member's server-side fan-out `live = false`.
 Previously any live member could do that to any other member — a delivery-level
 censorship primitive. The server now records the founder's **member**
-`credential_id` (`GroupState::founder_cred`, migration `0004`, distinct from
-`creator`, which is the owner mailbox / quota key) and only honors the not-live
+`credential_id` (`GroupState::founder_cred`, a `NOT NULL` column in the
+consolidated base schema, distinct from `creator`, the owner mailbox / quota key) and only honors the not-live
 flip when the appender is the founder or is removing itself. The MLS commit is
 always relayed opaquely so crypto state stays consistent; only the fan-out flag
 is gated. `founder_cred` is recorded at group creation, so there is no legacy

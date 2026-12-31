@@ -13,8 +13,9 @@ versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 > **Pre-1.0, breaking.** Development is pre-release, so these ship as clean
 > breaks with no migration path: the admit flow and the group/leaf wire format
 > changed (#4 proof requirement, crypto H-1 leaf binding `0xF003`, #6
-> `founder_cred`). Re-create any group, vault or client from an earlier build —
-> nothing is published, so no production data is affected.
+> `founder_cred`), and the server migrations were consolidated into a single
+> baseline. Re-create any group, vault, client **and server database** from an
+> earlier build — nothing is published, so no production data is affected.
 
 ### Security
 
@@ -26,7 +27,7 @@ versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   request with no proof (#4).
 - The group host now only lets the group's founder, or a member removing itself,
   mark another member's delivery inactive, instead of any member. Adds a
-  `founder_cred` column (migration `0004`) (#6).
+  `founder_cred` column to the server schema (#6).
 - CBOR decoding rejects input nested past a fixed depth instead of risking a
   stack overflow (#1).
 - Clients no longer evict a non-contact group member, or freeze group sends, on
