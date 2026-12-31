@@ -36,7 +36,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -53,15 +52,18 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.findRootCoordinates
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
@@ -76,9 +78,10 @@ import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
 import uniffi.nemo.DisplayRow
+import kotlin.math.ceil
 import kotlin.math.roundToInt
 
-/** Messages of one person that follow each other this closely share one time and one picture. */
+/** Messages of one person that follow each other this closely stand together and share one picture. */
 private const val RUN_GAP_SECS = 180UL
 
 private val CORNER = 20.dp
@@ -87,15 +90,12 @@ private val CORNER = 20.dp
 private val JOINT = 6.dp
 private val MAX_WIDTH = 440.dp
 
-/** Between a bubble and the time below it. */
-internal val TIME_GAP = 3.dp
+/** Between the last line of a message and its time. */
+private val TIME_SPACE = 10.dp
 private val FACE = 30.dp
 
 /** How long a deleted message takes to fade. */
 internal const val LEAVE_MS = 220
-
-/** A run has one time, below the last message. One that was not sent says so, wherever it is. */
-internal fun showsTime(clusteredBelow: Boolean, status: OutgoingStatus?): Boolean = !clusteredBelow || status == OutgoingStatus.Failed
 
 /** Screen-space outgoing ribbon: one gradient over all own bubbles. */
 internal fun outgoingScreenBrush(stops: List<Color>, windowTopY: Float, rootHeightPx: Float): Brush {
@@ -127,7 +127,7 @@ private fun bubbleShape(mine: Boolean, top: Dp, bottom: Dp): RoundedCornerShape 
 /** Space around the text of a bubble. */
 internal val BUBBLE_PADDING = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
 
-/** One message. A run of them shows its sender on top, and one time and picture at the end. */
+/** One message, with its time inside. A run of them shows its sender on top and one picture at the end. */
 @Composable
 internal fun MessageBubble(
     row: DisplayRow,
@@ -135,7 +135,6 @@ internal fun MessageBubble(
     status: OutgoingStatus?,
     clusteredAbove: Boolean,
     clusteredBelow: Boolean,
-    isNew: Boolean,
     onDelete: () -> Unit,
     onSave: () -> Unit,
     modifier: Modifier = Modifier,
@@ -156,8 +155,6 @@ internal fun MessageBubble(
     onSeenBy: (() -> Unit)? = null,
 ) {
     var menu by remember { mutableStateOf(false) }
-    val drawn = remember { booleanArrayOf(false) }
-    SideEffect { drawn[0] = true }
     // Where the bubble is: for the one gradient across the screen, and to place the menu.
     var windowY by remember { mutableFloatStateOf(0f) }
     var rootHeight by remember { mutableFloatStateOf(1f) }
@@ -220,7 +217,10 @@ internal fun MessageBubble(
                         rootHeight = coords.findRootCoordinates().size.height.toFloat()
                     }
                     if (bigEmoji) {
-                        Text(row.text, measured.then(tap), fontSize = 76.sp, lineHeight = 84.sp)
+                        Column(horizontalAlignment = side) {
+                            Text(row.text, measured.then(tap), fontSize = 76.sp, lineHeight = 84.sp)
+                            MessageTime(row, mine, status, inBubble = false, Modifier.padding(horizontal = 6.dp))
+                        }
                     } else {
                         Column(
                             measured
@@ -236,17 +236,25 @@ internal fun MessageBubble(
                                 .then(tap)
                                 .padding(BUBBLE_PADDING),
                         ) {
-                            if (isGroupInviteUri(row.text) && onAcceptInvite != null) {
-                                GroupCard("Group invite", "Accept", ink, mine, card) { onAcceptInvite(row) }
-                            } else if (isJoinRequestUri(row.text) && onAdmitJoin != null) {
-                                GroupCard("Group join request", "Admit", ink, mine, card) { onAdmitJoin(row) }
-                            } else {
-                                // Hidden entirely when the original was hard-deleted.
-                                if (quote != null) ReplyQuoteHeader(quote = quote, bodyColor = ink, contacts = contacts)
-                                if (isFileMessage(row)) {
-                                    FileCard(row, ink)
+                            val text = remember { arrayOfNulls<TextLayoutResult>(1) }
+                            TimeInCorner({ text[0] }, time = { MessageTime(row, mine, status, inBubble = true) }) {
+                                if (isGroupInviteUri(row.text) && onAcceptInvite != null) {
+                                    GroupCard("Group invite", "Accept", ink, mine, card) { onAcceptInvite(row) }
+                                } else if (isJoinRequestUri(row.text) && onAdmitJoin != null) {
+                                    GroupCard("Group join request", "Admit", ink, mine, card) { onAdmitJoin(row) }
                                 } else {
-                                    Text(bubbleText(row), style = MaterialTheme.typography.bodyLarge, color = ink)
+                                    // Hidden entirely when the original was hard-deleted.
+                                    if (quote != null) ReplyQuoteHeader(quote = quote, bodyColor = ink, contacts = contacts)
+                                    if (isFileMessage(row)) {
+                                        FileCard(row, ink)
+                                    } else {
+                                        Text(
+                                            bubbleText(row),
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            color = ink,
+                                            onTextLayout = { text[0] = it },
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -284,23 +292,44 @@ internal fun MessageBubble(
                     )
                 }
             }
-            if (showsTime(clusteredBelow, status)) {
-                // It follows a new bubble, and one that gets it back because the message below went away.
-                val time = remember { Animatable(if (isNew || drawn[0]) 0f else 1f) }
-                LaunchedEffect(Unit) { time.animateTo(1f, tween(160, delayMillis = TIME_LATE_MS)) }
-                Row(
-                    Modifier.graphicsLayer { alpha = time.value }.padding(start = 6.dp, end = 6.dp, top = TIME_GAP),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Text(
-                        formatTime(row.sentAt),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    if (mine && status != null) DeliveryTicks(status)
-                }
-            }
+        }
+    }
+}
+
+/** When a message was sent and, for one's own, how far it got. A big emoji has no bubble to be on. */
+@Composable
+private fun MessageTime(row: DisplayRow, mine: Boolean, status: OutgoingStatus?, inBubble: Boolean, modifier: Modifier = Modifier) {
+    val scheme = MaterialTheme.colorScheme
+    val palette = LocalNemoPalette.current
+    val onOwn = mine && inBubble
+    val ink = if (onOwn) palette.mineBody.copy(alpha = 0.65f) else scheme.onSurfaceVariant
+    Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+        Text(formatTime(row.sentAt), style = MaterialTheme.typography.labelSmall, color = ink, maxLines = 1, softWrap = false)
+        // Own bubbles are inverse without colors: the accent cannot be seen on them.
+        if (mine && status != null) DeliveryTicks(status, ink, if (onOwn && palette.mono) palette.mineBody else scheme.primary)
+    }
+}
+
+/**
+ * Puts [time] in the lower right corner: beside the last line of [text] when there is room, else on a line
+ * of its own. Content without a text has the time beside all of it.
+ */
+@Composable
+private fun TimeInCorner(text: () -> TextLayoutResult?, time: @Composable () -> Unit, content: @Composable () -> Unit) {
+    Layout({
+        Box { time() }
+        Column { content() }
+    }) { (timeItem, contentItem), room ->
+        val clock = timeItem.measure(Constraints())
+        val body = contentItem.measure(room.copy(minWidth = 0, minHeight = 0))
+        val lastLine = text()?.let { ceil(it.getLineRight(it.lineCount - 1)).toInt() } ?: body.width
+        val both = lastLine + TIME_SPACE.roundToPx() + clock.width
+        val beside = both <= room.maxWidth
+        val width = maxOf(body.width, if (beside) both else clock.width)
+        val height = if (beside) maxOf(body.height, clock.height) else body.height + clock.height
+        layout(width, height) {
+            body.place(0, 0)
+            clock.place(width - clock.width, height - clock.height)
         }
     }
 }
@@ -317,7 +346,7 @@ internal fun NoticeLine(row: DisplayRow, status: OutgoingStatus?, modifier: Modi
         val ink = if (missed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
         if (isCallKind(row.kind)) Icon(Icons.Filled.Call, contentDescription = null, tint = ink, modifier = Modifier.size(15.dp))
         Text(bubbleText(row), style = MaterialTheme.typography.labelMedium, color = ink, textAlign = TextAlign.Center)
-        if (status == OutgoingStatus.Failed) DeliveryTicks(status)
+        if (status == OutgoingStatus.Failed) DeliveryTicks(status, ink, ink)
     }
 }
 
@@ -510,7 +539,7 @@ private fun Modifier.popIn(emoji: String, waits: Boolean, settled: MutableSet<St
 }
 
 @Composable
-private fun DeliveryTicks(status: OutgoingStatus) {
+private fun DeliveryTicks(status: OutgoingStatus, ink: Color, accent: Color) {
     val (icon, description) = when (status) {
         OutgoingStatus.Pending -> Icons.Filled.AccessTime to "Sending"
         OutgoingStatus.Sent -> Icons.Filled.Done to "Sent"
@@ -518,17 +547,16 @@ private fun DeliveryTicks(status: OutgoingStatus) {
         OutgoingStatus.Read -> Icons.Filled.DoneAll to "Read"
         OutgoingStatus.Failed -> Icons.Filled.ErrorOutline to "Failed"
     }
-    val scheme = MaterialTheme.colorScheme
     val color = when (status) {
-        OutgoingStatus.Failed -> scheme.error
+        OutgoingStatus.Failed -> MaterialTheme.colorScheme.error
 
         // Delivered is the same hue as Read at reduced alpha, so the pair
         // adapts to every theme without hardcoded colors.
-        OutgoingStatus.Read -> scheme.primary
+        OutgoingStatus.Read -> accent
 
-        OutgoingStatus.Delivered -> scheme.primary.copy(alpha = 0.6f)
+        OutgoingStatus.Delivered -> accent.copy(alpha = 0.6f)
 
-        else -> scheme.onSurfaceVariant
+        else -> ink
     }
     Icon(icon, contentDescription = description, modifier = Modifier.size(14.dp), tint = color)
 }

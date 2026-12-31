@@ -567,11 +567,9 @@ internal fun DatedMessageItem(
     }
     val quote = remember(allMessages, row) { replyOriginal(allMessages, row) }
     val status = outgoingStatus[key].takeIf { mine }
-    val isNew = remember(listKey) { listKey in moves.arrived }
     Column(
         modifier
             .fillMaxWidth()
-            .steadyWithTime(showsTime(clusteredBelow, status), moves.active)
             .arriving(listKey, moves, room),
     ) {
         if (showDateHeader && dayKey != null && dayLabel != null) {
@@ -592,7 +590,6 @@ internal fun DatedMessageItem(
             status = status,
             clusteredAbove = clusteredAbove,
             clusteredBelow = clusteredBelow,
-            isNew = isNew,
             onDelete = { onDelete(row) },
             onReply = { onReply(row) },
             pills = pills,

@@ -1692,9 +1692,9 @@ private fun UnreadBadge(count: Int, convId: String) {
 }
 
 @Composable
-private fun UnreadMarker() {
+private fun UnreadMarker(modifier: Modifier) {
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .padding(vertical = 8.dp)
             .testTag("unread-marker"),
@@ -1821,7 +1821,8 @@ private fun ChatThread(
     // markers never render, and a call is one row. Every index below (unread marker, floating
     // date, viewport math) runs in this space so positions stay aligned.
     val bubbles = remember(messages, callId) { foldCalls(messages.filter(::isBubbleRow), callId) }
-    val moves = rememberListMoves(chat.id, remember(bubbles) { bubbles.map(::messageListKey) })
+    val atEnd = { listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0 }
+    val moves = rememberListMoves(chat.id, remember(bubbles) { bubbles.map(::messageListKey) }, atEnd)
     val room = {
         listState.layoutInfo.visibleItemsInfo.filter { it.key in moves.arrived }.maxOfOrNull { it.offset + it.size } ?: 0
     }
@@ -1923,17 +1924,17 @@ private fun ChatThread(
         onStickToBottom = { stickToBottom = it },
         onMarkEnabled = { markEnabled = it },
     )
+    // The list would hold on to the message that was the newest until now and leave the new one behind
+    // the composer. This puts the new one in place before the list is measured, so that the messages only
+    // glide. A coroutine runs after that: it scrolls, and at its end all of them drop back and glide again.
+    val inPlace = remember(chat.id) { booleanArrayOf(false) }
+    DisposableEffect(lastKey, chat.id) {
+        inPlace[0] = chatReady && stickToBottom && atEnd()
+        if (inPlace[0]) listState.requestScrollToItem(0)
+        onDispose { }
+    }
     LaunchedEffect(lastKey, chat.id) {
-        if (bubbles.isEmpty() || !stickToBottom) return@LaunchedEffect
-        // Already pinned: the list would hold on to the message that was the newest until
-        // now and leave the new one behind the composer. This puts the new one in place in
-        // the same layout pass, while scrollToItem after it makes the list "shake" once.
-        val alreadyPinned =
-            listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0
-        if (alreadyPinned && chatReady) {
-            listState.requestScrollToItem(0)
-            return@LaunchedEffect
-        }
+        if (bubbles.isEmpty() || !stickToBottom || inPlace[0]) return@LaunchedEffect
         pinToBottomAnimated()
     }
     val requestSend: () -> Unit = requestSend@{
@@ -2185,19 +2186,20 @@ private fun ChatThread(
                             }
                         },
                     ) { display ->
+                        val gliding = Modifier.animateItem(
+                            fadeInSpec = null,
+                            placementSpec = if (moves.active) glide() else null,
+                            fadeOutSpec = tween(THREAD_FADE_MS),
+                        )
                         if (display == dividerAt) {
-                            UnreadMarker()
+                            UnreadMarker(gliding)
                         } else {
                             val newestIndex = if (dividerAt != null && display > dividerAt) display - 1 else display
                             val row = newestFirst[newestIndex]
                             // Chronological neighbors for clustering (list is newest-first).
                             val chronoIndex = bubbles.lastIndex - newestIndex
                             DatedMessageItem(
-                                modifier = Modifier.animateItem(
-                                    fadeInSpec = null,
-                                    placementSpec = if (moves.active) glide() else null,
-                                    fadeOutSpec = tween(THREAD_FADE_MS),
-                                ),
+                                modifier = gliding,
                                 jump = jump,
                                 leaving = messageListKey(row) in leaving,
                                 row = row,

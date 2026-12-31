@@ -3,7 +3,6 @@ package org.nemo
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.spring
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -11,14 +10,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
-
-/** The time below a new message follows when the message is nearly there. */
-internal const val TIME_LATE_MS = 200
 
 /** Longer than any movement of the list takes. */
 private const val MOVES_MS = 560L
@@ -27,7 +23,10 @@ private const val MOVES_MS = 560L
  * For a new message, and for those that make room or close a gap. A spring, because a second message can
  * come while the first one still moves: springs add up, so all rows stay together.
  */
-internal fun <T> glide(): FiniteAnimationSpec<T> = spring(dampingRatio = 1f, stiffness = 500f)
+internal fun <T> glide(end: T? = null): FiniteAnimationSpec<T> = spring(dampingRatio = 1f, stiffness = 500f, visibilityThreshold = end)
+
+/** How close to its place a message must be to stop. Without it the last hundredth of the way is one visible jump. */
+private const val THERE = 0.0005f
 
 /** What happens in the list of messages right now: the others move while [active], and [arrived] came with [change]. */
 internal class ListMoves(val active: Boolean, val change: Int, val arrived: Set<String>, val underway: Underway)
@@ -60,9 +59,12 @@ internal fun cameIn(before: Set<String>, now: Set<String>): Set<String>? {
     return new.takeIf { it.isEmpty() || now.containsAll(before) }
 }
 
-/** Follows [keys], the messages of [chatId], from one change to the next. */
+/**
+ * Follows [keys], the messages of [chatId], from one change to the next. A new message only moves the others
+ * when the list is [atEnd]; anywhere else they stay, or the list scrolls to it.
+ */
 @Composable
-internal fun rememberListMoves(chatId: String, keys: List<String>): ListMoves {
+internal fun rememberListMoves(chatId: String, keys: List<String>, atEnd: () -> Boolean): ListMoves {
     val seen = remember(chatId) { arrayOf(emptySet<String>()) }
     val arrived = remember(chatId) { arrayOf(emptySet<String>()) }
     val changes = remember(chatId) { intArrayOf(0) }
@@ -72,7 +74,7 @@ internal fun rememberListMoves(chatId: String, keys: List<String>): ListMoves {
         val before = seen[0]
         val now = keys.toSet()
         seen[0] = now
-        cameIn(before, now)?.let {
+        cameIn(before, now)?.takeIf { it.isEmpty() || Snapshot.withoutReadObservation(atEnd) }?.let {
             arrived[0] = it
             changes[0]++
         }
@@ -103,33 +105,11 @@ internal fun Modifier.arriving(key: String, moves: ListMoves, room: () -> Int): 
         moves.underway.add(key, change) { now[0] }
         onDispose { moves.underway.remove(key) }
     }
-    LaunchedEffect(Unit) { way.animateTo(1f, glide()) }
+    LaunchedEffect(Unit) { way.animateTo(1f, glide(THERE)) }
     return graphicsLayer {
         val high = room()
         if (start[0].isNaN() && high > 0) start[0] = moves.underway.before(change) + high + 14.dp.toPx()
         now[0] = if (start[0].isNaN()) 0f else (1f - way.value) * start[0]
         translationY = now[0]
     }
-}
-
-/**
- * A message loses the time below it when another one follows, and gets it back when that one goes.
- * This keeps its bubble where it was, and lets it travel from there.
- */
-@Composable
-internal fun Modifier.steadyWithTime(timeShown: Boolean, listMoves: Boolean): Modifier {
-    val before = remember { booleanArrayOf(timeShown) }
-    val shift = remember(timeShown) {
-        val changed = before[0] != timeShown
-        before[0] = timeShown
-        val from = when {
-            !changed || !listMoves -> 0f
-            timeShown -> 1f
-            else -> -1f
-        }
-        Animatable(from)
-    }
-    LaunchedEffect(shift) { shift.animateTo(0f, glide()) }
-    val timeHeight = with(LocalDensity.current) { TIME_GAP.toPx() + MaterialTheme.typography.labelSmall.lineHeight.toPx() }
-    return graphicsLayer { translationY = shift.value * timeHeight }
 }
