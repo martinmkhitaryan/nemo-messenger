@@ -1968,6 +1968,8 @@ pub struct HttpHome {
     tls: Arc<rustls::ClientConfig>,
     base: String,
     anonymous: Arc<AtomicBool>,
+    /// [`STALL_TIMEOUT`], except in tests.
+    stall: std::time::Duration,
 }
 
 /// Longest silence from a home that is still accepted.
@@ -2004,6 +2006,7 @@ impl HttpHome {
             tls,
             base,
             anonymous: Arc::new(AtomicBool::new(false)),
+            stall: STALL_TIMEOUT,
         })
     }
 
@@ -2235,7 +2238,7 @@ impl HomeTransport for HttpHome {
         }
         // The answer starts after the whole request is up.
         let upload = std::time::Duration::from_secs(req.body.len() as u64 / MIN_UPLOAD_BYTES_SEC);
-        let mut res = within(STALL_TIMEOUT + upload, builder.body(req.body).send()).await?;
+        let mut res = within(self.stall + upload, builder.body(req.body).send()).await?;
         let status = res.status().as_u16();
         let mut headers = Vec::new();
         for (k, v) in res.headers() {
@@ -2244,7 +2247,7 @@ impl HomeTransport for HttpHome {
             }
         }
         let mut body = Vec::new();
-        while let Some(chunk) = within(STALL_TIMEOUT, res.chunk()).await? {
+        while let Some(chunk) = within(self.stall, res.chunk()).await? {
             body.extend_from_slice(&chunk);
         }
         Ok(HttpResponse {
@@ -2341,5 +2344,50 @@ mod wakeup_url_tests {
                 "https://home-b"
             }
         );
+    }
+}
+
+#[cfg(test)]
+mod stall_tests {
+    use super::{HomeTransport, HttpHome, HttpRequest};
+    use std::time::Duration;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    // In real time: a paused clock also jumps while a socket is still busy, and
+    // then a slow machine reports a timeout that never happened.
+    #[tokio::test]
+    async fn slow_download_finishes_but_a_stalled_one_does_not() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut home = HttpHome::new(format!("http://{}", listener.local_addr().unwrap())).unwrap();
+        home.stall = Duration::from_secs(2);
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 2048];
+                    let n = sock.read(&mut buf).await.unwrap();
+                    let stall = buf[..n].starts_with(b"GET /stall");
+                    let head = b"HTTP/1.1 200 OK\r\ncontent-length: 5\r\n\r\n";
+                    sock.write_all(head).await.unwrap();
+                    // Longer than the limit in all, but never silent for that long.
+                    for _ in 0..5 {
+                        if stall {
+                            std::future::pending::<()>().await;
+                        }
+                        tokio::time::sleep(Duration::from_millis(500)).await;
+                        sock.write_all(b"x").await.unwrap();
+                    }
+                });
+            }
+        });
+        let get = |path: &str| HttpRequest {
+            method: "GET",
+            path: path.into(),
+            headers: vec![],
+            body: vec![],
+        };
+        let (slow, stalled) = tokio::join!(home.call(get("/slow")), home.call(get("/stall")));
+        assert_eq!(slow.unwrap().body, b"xxxxx");
+        let err = stalled.unwrap_err();
+        assert!(err.to_string().contains("timed out"), "{err}");
     }
 }
