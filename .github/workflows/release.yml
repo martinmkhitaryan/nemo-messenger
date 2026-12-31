@@ -67,8 +67,9 @@ jobs:
         run: |
           ./gradlew --no-daemon assembleRelease
           for apk in androidApp/build/outputs/apk/release/*.apk; do
-            "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$apk" | tee certs.txt
-            ! grep -q 'CN=Android Debug' certs.txt
+            certs=$("$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$apk")
+            echo "$certs"
+            case "$certs" in *"CN=Android Debug"*) echo "::error::$apk has a debug key"; exit 1 ;; esac
           done
       - name: Desktop .deb
         working-directory: apps/compose
