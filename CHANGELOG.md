@@ -8,7 +8,9 @@ versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 > All code in this project was written by AI, using
 > Fable 5.1, Sol 5.6, Muse Spark 1.3, Grok 4.6 / 4.7 and Composer 2.5.
 
-## [Unreleased]
+## [0.6.0] - 2026-12-31
+
+Opens accounts made with 0.5.3, and works together with 0.5.3 apps and servers.
 
 ### Added
 
@@ -124,8 +126,9 @@ Calls:
   seconds to answer.
 - In the two-pane window only the caller had a microphone and a speaker, so a
   call between the panes was silent.
-- A finished call kept a processor core busy, and a broken connection kept
-  showing as a live call. A short interruption no longer ends the call.
+- A finished call kept a processor core busy, and the next call could freeze the
+  app. A broken connection kept showing as a live call. A short interruption no
+  longer ends the call.
 - Call audio stuttered while the app was waiting for the server.
 
 App:
@@ -149,6 +152,19 @@ App:
 - A local package kept the old engine when nothing but the engine had changed.
 - `./scripts/desktop-run.sh`: a rebuild no longer crashes the open window.
 - Rotating the phone locked the app and ended the call.
+
+### Known limits
+
+- Android: every release up to 0.5.3 was signed with a key of its own, so 0.6.0
+  does not install over it. Uninstalling the old app deletes the account on that
+  phone.
+- macOS: the app is not notarized. On the first start, choose **Open Anyway** in
+  **System Settings → Privacy & Security**.
+- Someone who was removed from a group cannot come back to it. Adding them again
+  shows them as a member, but they get no messages.
+- Everyone in a new group must use the same server.
+- Replies, reactions and deletes address a bare sequence number, so they stay
+  ambiguous when two people used the same one. A fix needs a wire change.
 
 ## [0.5.3] - 2026-12-12
 
