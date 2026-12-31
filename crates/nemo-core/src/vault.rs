@@ -1020,8 +1020,9 @@ fn vault_io(err: std::io::Error) -> CoreError {
     CoreError::VaultIo(err.to_string())
 }
 
+/// Wipe key material. `zeroize` issues a volatile write the optimizer may not
+/// elide as a dead store (CWE-14), unlike a plain `*b = 0` loop.
 fn zero(key: &mut [u8]) {
-    for b in key {
-        *b = 0;
-    }
+    use zeroize::Zeroize;
+    key.zeroize();
 }

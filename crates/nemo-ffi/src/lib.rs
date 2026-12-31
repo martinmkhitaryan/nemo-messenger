@@ -1669,7 +1669,7 @@ fn prepare_group_send(inner: &mut Inner, group_id_hex: &str) -> Result<(), FfiEr
 /// Fetch and apply one batch of mailbox rows, save them, then acknowledge them.
 /// The flag is true when the mailbox had nothing more.
 fn fetch_mailbox_rows(inner: &mut Inner) -> Result<(Vec<DisplayRow>, bool), FfiError> {
-    let (new_rows, ack_needed, acks, gossip) = {
+    let (new_rows, ack_needed, acks, gossip, ringing) = {
         let Inner {
             state,
             groups,
@@ -1688,7 +1688,6 @@ fn fetch_mailbox_rows(inner: &mut Inner) -> Result<(Vec<DisplayRow>, bool), FfiE
             call_connected,
             joining,
             mailbox_retries,
-            vault,
             ..
         } = &mut *inner;
         let session = match state {
@@ -1750,6 +1749,11 @@ fn fetch_mailbox_rows(inner: &mut Inner) -> Result<(Vec<DisplayRow>, bool), FfiE
             // outrun the inbox rows this fetch is saving.
             let mut gossip: Vec<[u8; KEY_LEN]> = Vec::new();
             let mut acks: HashMap<[u8; KEY_LEN], u64> = HashMap::new();
+            // FFI-RING: ringing replies to call invites are collected here and
+            // sent only after the batch persist below (in send_acks_and_gossip),
+            // like acks/gossip — a send's persist_home must not make the ratchet
+            // durable ahead of inbox rows this fetch has not saved yet (B1).
+            let mut ringing: Vec<([u8; 16], String)> = Vec::new();
             for row in &rows {
                 if row.seq > ack_upto {
                     continue;
@@ -2006,17 +2010,11 @@ fn fetch_mailbox_rows(inner: &mut Inner) -> Result<(Vec<DisplayRow>, bool), FfiE
                                         expires_at,
                                     },
                                 );
-                                let _ = emit_call(
-                                    session,
-                                    inbox,
-                                    next_seq,
-                                    peer_hex.clone(),
-                                    AppBody::CallRinging { call_id },
-                                    "call_ringing",
-                                    now_unix(),
-                                    vault.as_ref(),
-                                    false,
-                                );
+                                // FFI-RING: defer the ringing reply past the
+                                // batch persist (sent from send_acks_and_gossip),
+                                // so a crash cannot leave the ratchet durable past
+                                // inbox rows this fetch has not yet saved.
+                                ringing.push((call_id, peer_hex.clone()));
                             }
                             new_rows.push(push_control(
                                 inbox,
@@ -2176,11 +2174,12 @@ fn fetch_mailbox_rows(inner: &mut Inner) -> Result<(Vec<DisplayRow>, bool), FfiE
                 }
             }
 
-            // FFI H-1: advance the cursor only now, after the decrypt loop's
-            // sends (which snapshotted the OLD cursor); the next persist stores
-            // the inbox rows and this advanced cursor together, atomically.
+            // FFI H-1: advance the cursor only now; the next persist stores the
+            // inbox rows and this advanced cursor together, atomically. No send
+            // runs inside the decrypt loop any more — acks, gossip and ringing
+            // replies are all deferred past the persist below.
             session.cursor = ack_upto;
-            (new_rows, ack_upto > last_acked, acks, gossip)
+            (new_rows, ack_upto > last_acked, acks, gossip, ringing)
         }
     };
     persist(inner)?;
@@ -2188,7 +2187,7 @@ fn fetch_mailbox_rows(inner: &mut Inner) -> Result<(Vec<DisplayRow>, bool), FfiE
     // send acks/gossip — each snapshots the home cursor via persist_home, so
     // doing it before the persist above could store a cursor ahead of rows a
     // crash would then drop.
-    send_acks_and_gossip(inner, acks, gossip);
+    send_acks_and_gossip(inner, acks, gossip, ringing);
     // The server deletes acknowledged rows, so the durable copy must exist
     // first. The saved cursor already skips these rows if the ack is lost,
     // and the next successful ack covers them.
@@ -2205,17 +2204,36 @@ fn send_acks_and_gossip(
     inner: &mut Inner,
     acks: HashMap<[u8; KEY_LEN], u64>,
     gossip: Vec<[u8; KEY_LEN]>,
+    ringing: Vec<([u8; 16], String)>,
 ) {
     let Inner {
         state,
         gossip_sent,
         vault,
+        inbox,
+        next_seq,
         ..
     } = inner;
     let Some(ClientState::Registered(session)) = state else {
         return;
     };
     let now = now_unix();
+    // FFI-RING: ringing replies to call invites, deferred here from the decrypt
+    // loop so the batch's ratchet, cursor and inbox commit atomically first.
+    // Calls are latency-sensitive, so send these before acks/gossip.
+    for (call_id, peer_hex) in ringing {
+        let _ = emit_call(
+            session,
+            inbox,
+            next_seq,
+            peer_hex,
+            AppBody::CallRinging { call_id },
+            "call_ringing",
+            now,
+            vault.as_ref(),
+            false,
+        );
+    }
     for (peer, upto) in acks {
         if !session.contacts.contains_key(&peer) {
             continue;
