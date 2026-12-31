@@ -807,16 +807,10 @@ fn signed_card(home: &HomeServer, sk: &SigningKey, rev_pk: [u8; 32], seq: u64) -
         },
     )
     .unwrap();
-    ContactCard {
-        identity_public_key: sk.verifying_key().to_bytes(),
-        revocation_public_key: rev_pk,
-        share_token: {
-            let mut t = [0u8; 32];
-            rand::rng().fill_bytes(&mut t);
-            t
-        },
-        binding,
-    }
+    let mut share = [0u8; 32];
+    rand::rng().fill_bytes(&mut share);
+    ContactCard::signed(sk, sk.verifying_key().to_bytes(), rev_pk, share, binding)
+        .unwrap()
 }
 
 #[test]

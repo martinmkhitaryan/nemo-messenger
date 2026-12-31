@@ -51,7 +51,7 @@ Rejected for v1: heavy infrastructure, and the invite-first model (ADR-0006) rem
 
 - Contact cards carry the server public key so that clients can build the HPKE layer (ADR-0016) and verify federation peers.
 - Server migration (README section 11) is a client-signed binding update, not a server-to-server account transfer. **Whenever** a server observes a `HomeServerBinding` for an identity with `seq` higher than the one it stores, it **MUST** drop unused share tokens and the old one-time prekey stock, revoke contact capabilities, and disable that mailbox. First contact **MUST** resolve the current `HomeServerBinding` via discovery, not the card snapshot alone. Group fan-out is refreshed under the member credential (ADR-0017); moving the group itself stays deferred.
-- The fingerprint shown to users is over the identity public key only; all other keys are signed by it (ADR-0005).
+- The fingerprint shown to users is over the identity and revocation public keys; all other keys are signed by the identity key (ADR-0005, ADR-0029).
 
 ## History
 

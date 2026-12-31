@@ -41,6 +41,7 @@ signature = Ed25519_Sign(sk, "nemo-v1/" || context || 0x00 || enc(payload))
 | context | Signed by | Payload |
 | --- | --- | --- |
 | `home-server-binding` | identity key | binding fields in §4 |
+| `card-identity` | identity key | `{0: identity_public_key, 1: revocation_public_key}`, §4 |
 | `prekey` | identity key | §6.1 |
 | `revocation` | revocation key | §5 |
 | `group-invite` | group member signing key | [ADR-0018](../decisions/0018-group-join-and-member-credentials.md) |
@@ -68,7 +69,7 @@ per-group signing key         Ed25519, created at admit, published in MLS (ADR-0
 
 The identity key signs all long-term and prekey material the identity uses. MLS application messages and handshake authentication follow RFC 9420 under suite `0x0003`. Double Ratchet message authentication is whatever libsignal specifies for PQXDH (deniable for 1:1).
 
-Fingerprint (UX): hex of `identity_id`, eight groups of eight lowercase characters, separated by spaces.
+Fingerprint (UX): hex of `SHA-256("nemo-fingerprint-v2" || identity_id || revocation_public_key)`, eight groups of eight lowercase characters, separated by spaces. For a contact it is computed from the revocation key pinned for them, so comparing it checks both keys. It is not the `identity_id`, which stays the address.
 
 ---
 
@@ -83,8 +84,11 @@ CBOR map, version field first as required by [ADR-0011](../decisions/0011-protoc
 | 2 | `revocation_public_key` | bstr, 32 |
 | 3 | `share_token` | bstr, 32 (CSPRNG) |
 | 4 | `binding` | map, §4.1 |
+| 5 | `identity_sig` | bstr, 64, context `card-identity` |
 
-Encoded size MUST be ≤ 400 bytes. Link: `nemo:1:` concatenated with unpadded base64url of the CBOR, then `#` and the contact capability in hex. Without the last part the share token authorises a single message. QR: the text of the link, so that any scanner gives back something to paste. QR and link are the same object ([ADR-0007](../decisions/0007-one-time-share-tokens.md)).
+`identity_sig` ties the revocation key to the identity key. A client MUST reject a card whose `identity_sig` does not verify, and MUST reject a capability introduction that names another revocation key than the one pinned.
+
+Encoded size MUST be ≤ 480 bytes. Link: `nemo:1:` concatenated with unpadded base64url of the CBOR, then `#` and the contact capability in hex. Without the last part the share token authorises a single message. QR: the text of the link, so that any scanner gives back something to paste. QR and link are the same object ([ADR-0007](../decisions/0007-one-time-share-tokens.md)).
 
 ### 4.1 `binding` (home-server binding)
 

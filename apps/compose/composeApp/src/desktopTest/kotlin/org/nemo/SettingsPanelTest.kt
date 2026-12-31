@@ -15,8 +15,8 @@ import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 class SettingsPanelTest {
-    // As long as a real contact link: a 281-byte card plus the delivery token.
-    private val link = "nemo:1:" + "aZ09-_".repeat(62) + "#" + "0f".repeat(32)
+    // As long as the longest contact link: a 401-byte card plus the delivery token.
+    private val link = "nemo:1:" + "aZ09-_".repeat(90) + "#" + "0f".repeat(32)
 
     @Test
     fun callsAreOffWhereTheyWouldBypassTor() {

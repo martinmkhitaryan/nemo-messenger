@@ -91,12 +91,7 @@ fn register_card(
     .unwrap();
     let mut share = [0u8; KEY_LEN];
     rand::rng().fill_bytes(&mut share);
-    let card = ContactCard {
-        identity_public_key: pk,
-        revocation_public_key: rev_pk,
-        share_token: share,
-        binding,
-    };
+    let card = ContactCard::signed(sk, pk, rev_pk, share, binding).unwrap();
     let id = home.register_from_card(&card).unwrap();
     assert_eq!(id, identity_id(&pk));
     (card, id)

@@ -54,7 +54,7 @@ The choices below are binding for the current design. Each one has a full record
 | Platforms | Android, Linux, Windows, and macOS. No iOS or web. Single Rust core. | [ADR-0026](docs/decisions/0026-target-platforms.md), [ADR-0037](docs/decisions/0037-macos-desktop.md) |
 | Development order | Security model, then protocols, then envelope, delivery, federation, privacy, application; APIs and schemas last. | [ADR-0027](docs/decisions/0027-protocol-first-development-order.md) |
 | Implementation stack | Rust core and Rust server; libsignal primitives + OpenMLS; Compose Multiplatform + UniFFI; Axum + sqlx + PostgreSQL + Caddy; spec/server MIT, client AGPL. | [ADR-0028](docs/decisions/0028-implementation-languages-and-libraries.md) |
-| Crypto encodings | SHA-256 ids; CBOR contact card ≤400 bytes (`nemo:1:` URI); MLS suite 0x0003; Update every 7 days / 72 h before send (24 h should on online); share-token TTL set {5, 30, 60} min, default 30 min; prekey stock 100, restock below 25. | [ADR-0029](docs/decisions/0029-cryptographic-identifiers-and-encodings.md) |
+| Crypto encodings | SHA-256 ids; CBOR contact card ≤480 bytes (`nemo:1:` URI); MLS suite 0x0003; Update every 7 days / 72 h before send (24 h should on online); share-token TTL set {5, 30, 60} min, default 30 min; prekey stock 100, restock below 25. | [ADR-0029](docs/decisions/0029-cryptographic-identifiers-and-encodings.md) |
 | Envelopes | Version-1 buckets: text 1/4/16 KiB inner, 20 KiB outer; attachments up to 16 MiB; ttl 60s/1h/1d; no sender field. | [ADR-0030](docs/decisions/0030-envelope-buckets-and-layout.md) |
 | Mailboxes | Mailbox 14-day / 500 MiB and group stream 30-day / 2 GiB (+ 4 GiB file budget) default retention; owner-only fetch; DR skip window ≥2000. | [ADR-0031](docs/decisions/0031-mailbox-retention-and-owner-auth.md) |
 | Federation hop | Server Ed25519 + HPKE X25519; TLS 1.3 with pinned keys; not Web PKI. | [ADR-0032](docs/decisions/0032-server-signing-key-and-federation-tls.md) |
@@ -213,7 +213,7 @@ The private key is generated and controlled by the client and never leaves the i
 
 The server receives only the public material required for discovery, verification, and protocol establishment.
 
-The identity key signs all other keys the identity uses. A single fingerprint of the identity public key therefore covers 1:1 sessions, group membership and calls.
+The identity key signs all other keys the identity uses. A single fingerprint of the identity and revocation public keys therefore covers 1:1 sessions, group membership, calls and revocation.
 
 ---
 
@@ -285,7 +285,8 @@ ContactCard
 │   ├── host                      1–64 chars, DNS or .onion, no scheme/path
 │   ├── seq                     monotonically increasing; clients pin the highest seen
 │   └── expires_at                reject if past by >300 s
-└── share_token                 one-time, short-TTL introduction token minted for this share (ADR-0007)
+├── share_token                 one-time, short-TTL introduction token minted for this share (ADR-0007)
+└── identity_sig                signed by identity key: {identity_public_key, revocation_public_key}
 ```
 
 Showing a QR, copying a link, or exporting a file **mints a new token**. QR and link are encodings of the same object. Two people require two codes. Scanning a freshly minted QR in person is the verification step.
@@ -975,7 +976,7 @@ The product therefore needs a user-visible identity verification mechanism.
 
 Because a contact can only be created from a contact card (section 20), verification happens at exchange time: a card scanned in person is verified; a card received over an untrusted channel is unverified until the fingerprint is compared out of band.
 
-* The fingerprint is a digest of the identity public key only. Since every other key (PQXDH, MLS, revocation) is signed by the identity key, one fingerprint covers all protocols.
+* The fingerprint is a digest of the identity id and the revocation public key. Every other key (PQXDH, MLS) is signed by the identity key, so one fingerprint covers all protocols. The card is also signed by the identity key over both keys.
 * Discovery cannot substitute a key: prekeys that do not verify against the pinned identity key are rejected. Clients gossip the latest home-server binding `seq` in existing sessions and alert on conflict.
 * A changed identity key is a different contact, not a "key change" event. The UX shows "New identity" and requires a new card; there is no in-place key rotation (ADR-0003).
 * The UX states are: Verified, Unverified, Revoked.
@@ -2260,7 +2261,7 @@ Invite-first. The discovery service never sees a search; see section 20.
 
 ## 53.2 Contact authentication — resolved (ADR-0006, section 21)
 
-Verification is at contact-card exchange; one fingerprint over the identity key covers all protocols.
+Verification is at contact-card exchange; one fingerprint over the identity and revocation keys covers all protocols.
 
 ---
 

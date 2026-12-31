@@ -35,18 +35,17 @@ fn signed_card(server_id: [u8; KEY_LEN], hpke: [u8; KEY_LEN], sk: &SigningKey) -
         },
     )
     .unwrap();
-    ContactCard {
-        identity_public_key: sk.verifying_key().to_bytes(),
-        revocation_public_key: SigningKey::generate(&mut rand::rng())
-            .verifying_key()
-            .to_bytes(),
-        share_token: {
-            let mut t = [0u8; KEY_LEN];
-            rand::rng().fill_bytes(&mut t);
-            t
-        },
+    let revocation = SigningKey::generate(&mut rand::rng()).verifying_key();
+    let mut share = [0u8; KEY_LEN];
+    rand::rng().fill_bytes(&mut share);
+    ContactCard::signed(
+        sk,
+        sk.verifying_key().to_bytes(),
+        revocation.to_bytes(),
+        share,
         binding,
-    }
+    )
+    .unwrap()
 }
 
 fn header_auth(
@@ -962,27 +961,28 @@ async fn post_binding_higher_seq_disables_mailbox() {
 
     let mut other_hpke = [0u8; KEY_LEN];
     rand::rng().fill_bytes(&mut other_hpke);
-    let moved = ContactCard {
-        identity_public_key: card.identity_public_key,
-        revocation_public_key: card.revocation_public_key,
-        share_token: {
-            let mut t = [0u8; KEY_LEN];
-            rand::rng().fill_bytes(&mut t);
-            t
+    let mut share = [0u8; KEY_LEN];
+    rand::rng().fill_bytes(&mut share);
+    let binding = HomeServerBinding::sign(
+        &sk,
+        HomeServerBinding {
+            server_id: ids::server_id(&other_hpke),
+            server_hpke_public_key: other_hpke,
+            host: "other.example".into(),
+            seq: 2,
+            expires_at: unix_now() + 86_400,
+            signature: [0; 64],
         },
-        binding: HomeServerBinding::sign(
-            &sk,
-            HomeServerBinding {
-                server_id: ids::server_id(&other_hpke),
-                server_hpke_public_key: other_hpke,
-                host: "other.example".into(),
-                seq: 2,
-                expires_at: unix_now() + 86_400,
-                signature: [0; 64],
-            },
-        )
-        .unwrap(),
-    };
+    )
+    .unwrap();
+    let moved = ContactCard::signed(
+        &sk,
+        card.identity_public_key,
+        card.revocation_public_key,
+        share,
+        binding,
+    )
+    .unwrap();
     let (status, _, _) = call(
         app.clone(),
         Request::builder()
