@@ -86,14 +86,22 @@ pub async fn load_or_init(
             Ok((home, groups))
         }
         None => {
-            let mut home = if let Some((hpke, sign)) = file_keys {
-                HomeServer::from_identity(hpke, sign, host.to_string(), s2s_port)
-            } else {
-                let h = HomeServer::advertise(host.to_string(), s2s_port);
-                let (hpke, sign) = h.identity_keys();
-                crate::identity::save(identity_path, &hpke, &sign)?;
-                h
-            };
+            if let Some((hpke, sign)) = file_keys {
+                // Key file restored next to a database without the identity
+                // row. Write the row first: `load_keys` finds accounts only
+                // through it, so without it the next start would come up empty.
+                let keys = (hpke.clone(), sign.clone());
+                let mut home =
+                    HomeServer::from_identity(hpke, sign, host.to_string(), s2s_port);
+                home.dirty.server_identity = true;
+                persist(pool, &mut home, &mut GroupHost::new()).await?;
+                return load_keys(pool, Some(keys))
+                    .await?
+                    .ok_or(PersistError::Corrupt("server identity row missing"));
+            }
+            let mut home = HomeServer::advertise(host.to_string(), s2s_port);
+            let (hpke, sign) = home.identity_keys();
+            crate::identity::save(identity_path, &hpke, &sign)?;
             let mut groups = GroupHost::new();
             persist(pool, &mut home, &mut groups).await?;
             Ok((home, groups))
@@ -548,17 +556,18 @@ async fn rewrite_outbound(
         return Ok(());
     }
     // B8: outbound can hold up to OUTBOUND_MAX_ROWS rows — chunk under the
-    // 65535-param ceiling (5 binds/row).
+    // 65535-param ceiling (6 binds/row, incl. the 0.6.0 `lane` column).
     for chunk in home.outbound.chunks(INSERT_CHUNK) {
         let mut qb = sqlx::QueryBuilder::new(
-            "INSERT INTO outbound (dest, outer_cbor, enqueued_at, next_attempt, backoff_secs) ",
+            "INSERT INTO outbound (dest, outer_cbor, enqueued_at, next_attempt, backoff_secs, lane) ",
         );
         qb.push_values(chunk.iter(), |mut b, row| {
             b.push_bind(row.dest.as_slice())
                 .push_bind(row.outer.encode())
                 .push_bind(row.enqueued_at as i64)
                 .push_bind(row.next_attempt as i64)
-                .push_bind(row.backoff_secs as i64);
+                .push_bind(row.backoff_secs as i64)
+                .push_bind(row.lane.map(|l| l.to_vec()));
         });
         qb.build().execute(&mut **tx).await?;
     }
@@ -1186,7 +1195,8 @@ pub async fn load_keys(
     }
 
     let out_rows = sqlx::query(
-        "SELECT dest, outer_cbor, enqueued_at, next_attempt, backoff_secs FROM outbound ORDER BY id",
+        "SELECT dest, outer_cbor, enqueued_at, next_attempt, backoff_secs, lane \
+         FROM outbound ORDER BY id",
     )
     .fetch_all(pool)
     .await?;
@@ -1198,6 +1208,11 @@ pub async fn load_keys(
             enqueued_at: row.try_get::<i64, _>("enqueued_at")? as u64,
             next_attempt: row.try_get::<i64, _>("next_attempt")? as u64,
             backoff_secs: row.try_get::<i64, _>("backoff_secs")? as u64,
+            lane: match row.try_get::<Option<Vec<u8>>, _>("lane")? {
+                Some(lane) => Some(key32(&lane)?),
+                None => None,
+            },
+            refused_since: None,
         });
     }
 

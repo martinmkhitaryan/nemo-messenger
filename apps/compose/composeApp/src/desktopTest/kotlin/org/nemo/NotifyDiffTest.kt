@@ -102,6 +102,18 @@ class NotifyDiffTest {
     }
 
     @Test
+    fun groupMembersTrackedIndependently() {
+        val ann = row(convSeq = 6UL, senderId = "a1")
+        val bob = row(convSeq = 6UL, senderId = "b2")
+        val seen = pendingNotifies(listOf(ann), emptyMap()).second
+        val (pending, next) = pendingNotifies(listOf(ann, bob), seen)
+        assertEquals(listOf(PendingNotify(CONV, "")), pending)
+        assertTrue(pendingNotifies(listOf(ann, bob), next).first.isEmpty())
+        // A mark from before members had their own covers all of them.
+        assertTrue(pendingNotifies(listOf(ann, bob), mapOf(CONV to 6UL)).first.isEmpty())
+    }
+
+    @Test
     fun conversationsTrackedIndependently() {
         val rows = listOf(
             row(convId = "aa", convSeq = 1UL),
@@ -119,6 +131,7 @@ class NotifyDiffTest {
         outgoing: Boolean = false,
         hidden: Boolean = false,
         fetchToken: String = "",
+        senderId: String = "",
     ) = DisplayRow(
         convId = convId,
         convSeq = convSeq,
@@ -135,7 +148,7 @@ class NotifyDiffTest {
         displayedAt = 1UL,
         outgoing = outgoing,
 
-        senderId = "",
+        senderId = senderId,
         senderName = "",
         replyTo = 0UL,
     )

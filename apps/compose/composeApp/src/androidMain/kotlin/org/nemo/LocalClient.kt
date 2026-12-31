@@ -38,7 +38,8 @@ internal actual fun publishClient(client: NemoClient?) {
     if (client == null) {
         // Vault locked or wiped: nothing to sync with. The service idles
         // until the next unlock; the worker no-ops without a client.
-        appContext?.let { SyncService.refresh(it) }
+        // Periodic mode has no service, and refreshing would start one.
+        if (loadNotifyMode() == NemoNotifyMode.Foreground) appContext?.let { SyncService.refresh(it) }
     } else {
         appContext?.let { applyNotifyMode(loadNotifyMode()) }
     }
@@ -60,7 +61,7 @@ internal actual fun applyNotifyMode(mode: NemoNotifyMode) {
 
 private const val POLL_WORK = "nemo-poll"
 
-private fun schedulePoll(ctx: Context) {
+internal fun schedulePoll(ctx: Context) {
     val req = PeriodicWorkRequestBuilder<PollWorker>(15, TimeUnit.MINUTES)
         .setConstraints(
             Constraints.Builder()

@@ -40,7 +40,7 @@ All tokens are 32-byte CSPRNG values. The server stores `token -> mailbox, class
 - One per `(conversation, recipient)`.
 - Authorises append to that mailbox until rotated.
 - Rotation: recipient sends a new capability in-band; old one remains valid for **72 hours** (grace), then the server MUST drop it if the owner has confirmed rotation via owner-auth.
-- Rate-limit: recommended 30 appends / minute / capability; excess returns a generic failure (not "rate limited for Alice"). Exact numbers may be advertised; MUST be per-capability, never per-sender.
+- Rate-limit: recommended 30 appends / minute / capability; excess returns a generic failure (not "rate limited for Alice"). Exact numbers may be advertised; MUST be per-capability, never per-sender. A capability used for group fan-out carries every member's messages, so it needs a higher limit: recommended 600 / minute. A server MUST NOT limit local copies from a group it hosts: nothing would retry them.
 
 ### 2.3 Member credential
 
@@ -114,7 +114,7 @@ Retention: 2 GiB or 30 days for stream objects.
 
 ### 5.2 Fan-out refresh
 
-Live member replaces `{delivery_capability, home_server}` under their credential. Not group migration.
+Live member replaces `{delivery_capability, home_server}` under their credential. Not group migration. If the host does not know that home server, it answers `424` instead of the generic refusal: the member asks again later, since an operator can still pin it.
 
 ### 5.3 Join (semantic; bytes of invite objects may be CBOR in phase 7)
 

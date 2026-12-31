@@ -141,7 +141,10 @@ CREATE TABLE IF NOT EXISTS outbound (
     outer_cbor            BYTEA NOT NULL,
     enqueued_at           BIGINT NOT NULL,
     next_attempt          BIGINT NOT NULL,
-    backoff_secs          BIGINT NOT NULL
+    backoff_secs          BIGINT NOT NULL,
+    -- Copies for one group member must arrive in order. NULL: order is free.
+    -- (Folded in from 0.6.0's 0004_outbound_lane for the consolidated baseline.)
+    lane                  BYTEA
 );
 
 CREATE TABLE IF NOT EXISTS hpke_seen (

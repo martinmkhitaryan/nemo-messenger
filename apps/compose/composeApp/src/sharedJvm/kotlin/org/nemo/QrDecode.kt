@@ -11,19 +11,14 @@ import com.google.zxing.qrcode.QRCodeReader
 import com.google.zxing.qrcode.QRCodeWriter
 import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
 
-internal fun encodeContactQr(payload: ByteArray): BitMatrix {
+/** The whole link, so that a scan gives the same text as a paste. */
+internal fun encodeContactQr(uri: String): BitMatrix {
     val hints = mapOf(
         EncodeHintType.CHARACTER_SET to "ISO-8859-1",
         EncodeHintType.ERROR_CORRECTION to ErrorCorrectionLevel.M,
         EncodeHintType.MARGIN to 1,
     )
-    return QRCodeWriter().encode(
-        String(payload, Charsets.ISO_8859_1),
-        BarcodeFormat.QR_CODE,
-        0,
-        0,
-        hints,
-    )
+    return QRCodeWriter().encode(uri, BarcodeFormat.QR_CODE, 0, 0, hints)
 }
 
 internal fun qrMatrixToArgb(matrix: BitMatrix, modulePx: Int = 8): Triple<IntArray, Int, Int> {

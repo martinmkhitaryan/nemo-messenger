@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -18,25 +19,12 @@ import androidx.compose.ui.window.rememberWindowState
 import uniffi.nemo.CallView
 import uniffi.nemo.NemoClient
 import java.awt.Toolkit
+import java.awt.datatransfer.DataFlavor
 import java.awt.datatransfer.StringSelection
 import java.io.File
 
 fun main() {
-    val root = repoRoot()
-    // Prefer path from Gradle (-Djna.library.path). Else release, then debug.
-    if (System.getProperty("jna.library.path").isNullOrBlank()) {
-        val candidates = listOf(
-            File(root, "target/release"),
-            File(root, "target/debug"),
-        )
-        val libDir = candidates.firstOrNull { dir ->
-            dir.resolve("libnemo_ffi.so").isFile || dir.resolve("nemo_ffi.dll").isFile
-        }
-        if (libDir != null) {
-            System.setProperty("jna.library.path", libDir.absolutePath)
-        }
-    }
-    val data = File(System.getProperty("user.home"), ".local/share/nemo")
+    locateEngine()
     application {
         Window(
             onCloseRequest = ::exitApplication,
@@ -45,38 +33,41 @@ fun main() {
             state = rememberWindowState(width = 1280.dp, height = 800.dp),
         ) {
             var themeMode by remember { mutableStateOf(loadThemeMode()) }
-            NemoTheme(
-                mode = themeMode,
-                onModeChange = {
-                    themeMode = it
-                    saveThemeMode(it)
-                },
-            ) {
-                Row(Modifier.fillMaxSize()) {
-                    SessionPane(
-                        label = "Left",
-                        vaultDir = File(data, "left"),
-                        modifier = Modifier.weight(1f).fillMaxHeight(),
-                    )
-                    VerticalDivider()
-                    SessionPane(
-                        label = "Right",
-                        vaultDir = File(data, "right"),
-                        modifier = Modifier.weight(1f).fillMaxHeight(),
-                    )
+            CompositionLocalProvider(LocalAppWindow provides window) {
+                NemoTheme(
+                    mode = themeMode,
+                    onModeChange = {
+                        themeMode = it
+                        saveThemeMode(it)
+                    },
+                ) {
+                    if (isInstalled) {
+                        SessionPane(label = "Nemo", vaultDir = File(dataDir, "main"), modifier = Modifier.fillMaxSize())
+                    } else {
+                        TwoPanes()
+                    }
                 }
             }
         }
     }
 }
 
-internal fun repoRoot(): File {
-    var dir = File(System.getProperty("user.dir")).absoluteFile
-    repeat(8) {
-        if (File(dir, "crates/nemo-ffi").isDirectory) return dir
-        dir = dir.parentFile ?: return File(".")
+/** Two accounts side by side, to try a conversation while developing. */
+@Composable
+private fun TwoPanes() {
+    Row(Modifier.fillMaxSize()) {
+        SessionPane(
+            label = "Left",
+            vaultDir = File(dataDir, "left"),
+            modifier = Modifier.weight(1f).fillMaxHeight(),
+        )
+        VerticalDivider()
+        SessionPane(
+            label = "Right",
+            vaultDir = File(dataDir, "right"),
+            modifier = Modifier.weight(1f).fillMaxHeight(),
+        )
     }
-    return File(".")
 }
 
 actual fun pickLocalFile(): String? {
@@ -146,21 +137,24 @@ actual fun copyToClipboard(text: String) {
     Toolkit.getDefaultToolkit().systemClipboard.setContents(StringSelection(text), null)
 }
 
+internal actual fun pasteFromClipboard(): String? = runCatching {
+    Toolkit.getDefaultToolkit().systemClipboard.getData(DataFlavor.stringFlavor) as? String
+}.getOrNull()
+
 @Suppress("UNUSED_PARAMETER")
 @Composable
 actual fun NemoBackHandler(enabled: Boolean, onBack: () -> Unit) {
     // Desktop has no system back gesture; Escape / window chrome stay as-is.
 }
 
-internal actual fun messageSendFlyDurationMs(): Int = 420
-
-internal actual fun messageSendFlyMobileFeel(): Boolean = false
+internal actual fun isPhone(): Boolean = false
 
 internal actual fun onCallChanged(client: NemoClient, previous: CallView?, next: CallView?) {
+    if (next?.phase == "ringing") Ringtone.start(client, next.remainingMillis()) else Ringtone.stop(client)
     if (next != null && next.phase != "ringing") {
-        DesktopCallAudio.start(client)
+        VaultStores.findByClient(client)?.let { DesktopCallAudio.start(client, it.sound) }
     } else if (previous != null && previous.phase != "ringing") {
-        DesktopCallAudio.stop()
+        DesktopCallAudio.stop(client)
     }
 }
 

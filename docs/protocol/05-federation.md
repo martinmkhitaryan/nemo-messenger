@@ -68,15 +68,19 @@ Replay: drop `counter ≤ last_seen`. Gaps: fail the connection; reconnect and r
 3. Send frame with `hpke_ciphertext`.
 4. B opens HPKE (info `nemo-v1/s2s-inner`), runs mailbox append ([phase 4](04-delivery-protocol.md)).
 5. B replies with control `{ok, seq}` or `{fail, generic}`. No capability echoed back.
-6. On `ok`, A drops the outbound row. On `fail` that is not clearly transient, A MUST NOT retry forever; drop after 14 days.
+6. On `ok`, A drops the outbound row. `fail` names no cause, so a full rate window looks the same as a dead capability: A SHOULD keep the row and retry with backoff, and drop it after 1 hour of refusals. Nothing is kept past 14 days.
 
-Retry on disconnect: backoff 1s, 2s, 4s, … cap 300s.
+Retry on disconnect: backoff 1s, 2s, 4s, … cap 300s. When B answers again, A sends everything that waited, oldest first.
+
+Copies of a group stream for one member MUST arrive in stream order: members apply the first Commit of an epoch and skip later ones, so a Commit that overtakes another splits the group. If B refuses a copy, A holds back the later ones for that member until it is accepted or dropped. After 1 hour of refusals A drops them together.
 
 ---
 
 ## 5. Rate limits and refuse
 
-Default: 100 successful appends / second / peer. Excess: `fail` without distinguishing cause.
+Default: 100 successful appends / second / peer. Excess: `fail` without distinguishing cause; the sender retries (section 4).
+
+A peer that stops answering MUST NOT delay other peers. This implementation gives up after 10 seconds for the connection and hello, and 120 seconds plus one second per 16 KiB for a frame and its reply. The receiver gives up after 120 seconds without progress.
 
 A server MUST refuse a peer (close TLS, no retry from A until operators intervene) for abuse. Refusal is operational, not a protocol-level identity ban (there is no registry).
 

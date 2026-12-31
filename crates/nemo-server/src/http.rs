@@ -572,8 +572,8 @@ async fn group_append(State(st): State<AppState>, Path(id): Path<String>, body: 
     drop(host);
     let mut home = st.home.lock().await;
     home.now = unix_now();
-    for outer in appended.outers {
-        let _ = home.enqueue(outer);
+    for (member, outer) in appended.outers {
+        let _ = home.enqueue_fanout(member, outer);
     }
     cbor_ok(cbor::encode(&Value::Map(vec![(
         0,
@@ -711,14 +711,20 @@ async fn group_fanout(
     let Ok(hpke) = read_key(&m, 3) else {
         return StatusCode::BAD_REQUEST;
     };
-    {
+    let (valid, known_home) = {
         let home = st.home.lock().await;
-        if !fanout_ok(&home, cap, hpke) {
-            return StatusCode::FORBIDDEN;
-        }
-    }
+        (fanout_ok(&home, cap, hpke), home.fanout_hpke_allowed(&hpke))
+    };
     let mut host = st.groups.lock().await;
     host.now = unix_now();
+    if !valid {
+        return match host.authorize_live(group_id, &cred) {
+            // Not the member's fault, and an operator can fix it by pinning
+            // that home. Unlike 403, this tells the member to ask again.
+            Ok(()) if !known_home => StatusCode::FAILED_DEPENDENCY,
+            _ => denied(),
+        };
+    }
     match host.refresh_fanout(
         group_id,
         &cred,

@@ -94,6 +94,252 @@ impl HomeTransport for RouterTransport {
     }
 }
 
+/// Delivers the request but loses the answer, once per listed path.
+#[derive(Clone)]
+struct LossyTransport {
+    inner: RouterTransport,
+    lose: std::sync::Arc<std::sync::Mutex<Vec<&'static str>>>,
+}
+
+impl LossyTransport {
+    fn new(inner: RouterTransport) -> Self {
+        Self {
+            inner,
+            lose: Default::default(),
+        }
+    }
+
+    fn lose_next(&self, path: &'static str) {
+        self.lose.lock().unwrap().push(path);
+    }
+}
+
+impl HomeTransport for LossyTransport {
+    fn redirect(&self, origin: &str) -> Option<Self> {
+        Some(Self {
+            inner: self.inner.redirect(origin)?,
+            lose: self.lose.clone(),
+        })
+    }
+
+    async fn call(&self, req: HttpRequest) -> nemo_core::Result<HttpResponse> {
+        let path = req.path.clone();
+        let res = self.inner.call(req).await;
+        let mut lose = self.lose.lock().unwrap();
+        if let Some(i) = lose.iter().position(|p| path.contains(p)) {
+            lose.remove(i);
+            return Err(CoreError::Transport("connection reset".into()));
+        }
+        res
+    }
+}
+
+/// Two homes that reach each other by origin, plus a transport for each.
+fn two_homes() -> ([AppState; 2], [LossyTransport; 2]) {
+    let states = ["home-a", "home-b"].map(|host| {
+        AppState::from_parts(
+            nemo_server::home::HomeServer::advertise(host, 9443),
+            nemo_server::group::GroupHost::new(),
+        )
+    });
+    let apps = std::sync::Arc::new(HashMap::from([
+        ("http://home-a".to_string(), router(states[0].clone())),
+        ("http://home-b".to_string(), router(states[1].clone())),
+    ]));
+    let transports = ["http://home-a", "http://home-b"].map(|origin| {
+        LossyTransport::new(RouterTransport {
+            origin: origin.into(),
+            apps: apps.clone(),
+        })
+    });
+    (states, transports)
+}
+
+const DAY: u64 = 24 * 3600;
+
+#[tokio::test]
+async fn binding_is_renewed_before_and_after_it_expires() {
+    let transport = RouterTransport::single(router(AppState::new()));
+    let now = now_unix();
+    let (alice_inst, _) = Installation::create().unwrap();
+    let (bob_inst, _) = Installation::create().unwrap();
+    let (mut alice, card) = HomeSession::register(transport.clone(), alice_inst, now)
+        .await
+        .unwrap();
+    let (mut bob, _) = HomeSession::register(transport, bob_inst, now).await.unwrap();
+    alice.publish_prekey().await.unwrap();
+    let cap = alice.mint_contact().await.unwrap();
+    bob.add_contact(&card, cap, now).await.unwrap();
+    let id = alice.identity_id();
+
+    // Fresh: nothing to do.
+    assert!(!alice.maintain_home(now).await.unwrap());
+    let seq = alice.install.binding_seq();
+
+    // Day 40: expired, so contacts can no longer refresh Alice.
+    let later = now + 40 * DAY;
+    bob.refresh_contact(&id, later).await.unwrap_err();
+    assert!(alice.maintain_home(later).await.unwrap());
+    assert_eq!(alice.install.binding_seq(), seq + 1);
+    bob.refresh_contact(&id, later).await.unwrap();
+    // The mailbox is still open, and new cards still match the listing.
+    let card = alice.mint_share_card(later).await.unwrap();
+    let disc = bob.discovery(id).await.unwrap();
+    resolve_contact(&card, &disc, later).unwrap();
+
+    // Day 56: 14 days left, renewed ahead of time.
+    assert!(!alice.maintain_home(later + 10 * DAY).await.unwrap());
+    assert!(alice.maintain_home(later + 16 * DAY).await.unwrap());
+}
+
+#[tokio::test]
+async fn failed_renewal_does_not_break_new_cards() {
+    let transport =
+        LossyTransport::new(RouterTransport::single(router(AppState::new())));
+    let now = now_unix();
+    let (inst, _) = Installation::create().unwrap();
+    let (mut alice, _) = HomeSession::register(transport.clone(), inst, now)
+        .await
+        .unwrap();
+    let later = now + 20 * DAY;
+    transport.lose_next("/v1/binding");
+    alice.maintain_home(later).await.unwrap_err();
+    // The home renewed, we did not hear it. Either way the card must not be
+    // newer than the listing.
+    let card = alice.mint_share_card(later).await.unwrap();
+    let disc = alice.discovery(alice.identity_id()).await.unwrap();
+    resolve_contact(&card, &disc, later).unwrap();
+    alice.maintain_home(later).await.unwrap();
+    assert_eq!(alice.install.binding_seq(), disc.binding.seq);
+}
+
+#[tokio::test]
+async fn registration_survives_a_lost_answer() {
+    let transport =
+        LossyTransport::new(RouterTransport::single(router(AppState::new())));
+    let now = now_unix();
+    let (inst, _) = Installation::create().unwrap();
+    let saved = inst.encode_snapshot().unwrap();
+    transport.lose_next("/v1/register");
+    assert!(HomeSession::register(transport.clone(), inst, now).await.is_err());
+
+    let inst = Installation::decode_snapshot(&saved).unwrap();
+    let (mut alice, card) = HomeSession::register(transport.clone(), inst, now)
+        .await
+        .unwrap();
+    alice.publish_prekey().await.unwrap();
+    let cap = alice.mint_contact().await.unwrap();
+    let (bob_inst, _) = Installation::create().unwrap();
+    let (mut bob, _) = HomeSession::register(transport, bob_inst, now).await.unwrap();
+    bob.add_contact(&card, cap, now).await.unwrap();
+}
+
+#[tokio::test]
+async fn rehome_fills_the_new_home_with_prekeys() {
+    let (_states, [a, b]) = two_homes();
+    let now = now_unix();
+    let (alice_inst, _) = Installation::create().unwrap();
+    let (mut alice, _) = HomeSession::register(a, alice_inst, now).await.unwrap();
+    alice.set_home_base("http://home-a");
+    alice.restock_publish().await.unwrap();
+    assert!(!alice.install.needs_restock());
+
+    alice.rehome(b.clone(), "http://home-b", now).await.unwrap();
+    assert!(alice.install.needs_restock(), "the new home has none yet");
+    alice.restock_publish().await.unwrap();
+    let (bob_inst, _) = Installation::create().unwrap();
+    let (mut bob, _) = HomeSession::register(b, bob_inst, now).await.unwrap();
+    bob.set_home_base("http://home-b");
+    let card = alice.mint_share_card(now).await.unwrap();
+    let cap = alice.mint_contact().await.unwrap();
+    bob.add_contact(&card, cap, now).await.expect("prekey on the new home");
+}
+
+#[tokio::test]
+async fn unconfirmed_prekeys_do_not_count_as_stock() {
+    let transport =
+        LossyTransport::new(RouterTransport::single(router(AppState::new())));
+    let (inst, _) = Installation::create().unwrap();
+    let (mut alice, _) = HomeSession::register(transport.clone(), inst, now_unix())
+        .await
+        .unwrap();
+    transport.lose_next("/v1/prekeys");
+    alice.publish_prekey().await.unwrap_err();
+    assert_eq!(alice.install.unused_one_time_prekeys(), 0);
+    alice.publish_prekey().await.unwrap();
+    assert_eq!(alice.install.unused_one_time_prekeys(), 1);
+    // Remembered across a restart.
+    let saved = alice.install.encode_snapshot().unwrap();
+    let inst = Installation::decode_snapshot(&saved).unwrap();
+    assert_eq!(inst.unused_one_time_prekeys(), 1);
+}
+
+#[tokio::test]
+async fn interrupted_move_can_be_repeated_and_finishes_later() {
+    let ([a_state, b_state], [a, b]) = two_homes();
+    let bundle = b_state.home.lock().await.bundle().clone();
+    nemo_server::federation::pin(&mut *a_state.home.lock().await, bundle).unwrap();
+    let now = now_unix();
+    let (inst, _) = Installation::create().unwrap();
+    let (mut alice, _) = HomeSession::register(a.clone(), inst, now).await.unwrap();
+    alice.set_home_base("http://home-a");
+    let created = alice
+        .create_group([7u8; 32], alice.mint_contact().await.unwrap())
+        .await
+        .unwrap();
+    alice.remember_group(created);
+    let id = alice.identity_id();
+    let seq = alice.install.binding_seq();
+
+    // The new home registers us, but the answer is lost: still on the old one.
+    b.lose_next("/v1/register");
+    assert!(alice.rehome(b.clone(), "http://home-b", now).await.is_err());
+    assert_eq!(alice.home_base, "http://home-a");
+    assert_eq!(alice.install.binding_seq(), seq);
+    alice.mint_contact().await.expect("old mailbox still open");
+
+    // The retry goes through, although every later step fails.
+    a.lose_next("/fanout");
+    a.lose_next("/v1/binding");
+    alice.rehome(b, "http://home-b", now).await.unwrap();
+    assert_eq!(alice.home_base, "http://home-b");
+    let todo = alice.snapshot().move_todo;
+    assert_eq!((todo.groups.len(), todo.homes.len()), (1, 1));
+
+    // What is left survives a restart and is finished later.
+    let state = nemo_core::HomeState::decode(&alice.snapshot().encode().unwrap()).unwrap();
+    assert_eq!(state.move_todo, todo);
+    assert!(alice.maintain_home(now + 3600).await.unwrap());
+    assert_eq!(alice.snapshot().move_todo, Default::default());
+    assert!(a_state.home.lock().await.mailbox_disabled(id));
+}
+
+#[tokio::test]
+async fn move_to_a_home_the_group_host_does_not_know_yet() {
+    let ([a_state, b_state], [a, b]) = two_homes();
+    let now = now_unix();
+    let (inst, _) = Installation::create().unwrap();
+    let (mut alice, _) = HomeSession::register(a, inst, now).await.unwrap();
+    alice.set_home_base("http://home-a");
+    let cap = alice.mint_contact().await.unwrap();
+    let group = alice.create_group([7u8; 32], cap).await.unwrap();
+    alice.remember_group(group);
+
+    alice.rehome(b, "http://home-b", now).await.unwrap();
+    let todo = alice.snapshot().move_todo;
+    assert!(matches!(todo.groups[..], [(_, Some(_))]));
+    // Still unknown: ask again later, with the same capability.
+    alice.maintain_home(now + 3600).await.unwrap();
+    assert_eq!(alice.snapshot().move_todo, todo);
+
+    let bundle = b_state.home.lock().await.bundle().clone();
+    let mut host = a_state.home.lock().await;
+    nemo_server::federation::pin(&mut host, bundle).unwrap();
+    drop(host);
+    alice.maintain_home(now + 7200).await.unwrap();
+    assert_eq!(alice.snapshot().move_todo, Default::default());
+}
+
 #[tokio::test]
 async fn alice_messages_bob_through_home_http() {
     let transport = RouterTransport::single(router(AppState::new()));

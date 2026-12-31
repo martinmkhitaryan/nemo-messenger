@@ -94,6 +94,28 @@ async fn unpinned_peer_cannot_handshake() {
     assert!(s2s::dial_and_pump(&state_a, dest).await.is_err());
 }
 
+#[tokio::test(start_paused = true)]
+async fn silent_peer_times_out_and_keeps_the_message() {
+    nemo_server::tls_install();
+    // Accepts TCP and never answers the TLS handshake.
+    let silent = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = silent.local_addr().unwrap().port();
+    let mut a = HomeServer::advertise("localhost".to_string(), 1);
+    let mut b = HomeServer::advertise("localhost".to_string(), port);
+    pin_each_other(&mut a, &mut b).unwrap();
+    let dest = b.server_id();
+    let (_sk, bob) = register(&mut b);
+    let cap = b.mint_contact_capability(bob).unwrap();
+    a.enqueue(wrap(&b.hpke_public(), cap, vec![1])).unwrap();
+    let state_a = AppState::from_parts(a, GroupHost::new());
+    assert!(matches!(
+        s2s::dial_and_pump(&state_a, dest).await,
+        Err(nemo_server::ServerError::S2sUnconfirmed)
+    ));
+    assert_eq!(state_a.home.lock().await.outbound_len(), 1);
+    drop(silent);
+}
+
 #[tokio::test]
 async fn refused_dialer_cannot_pump() {
     nemo_server::tls_install();
@@ -286,4 +308,143 @@ async fn interrupted_transfer_is_retried_and_delivered_once() {
             .len(),
         1
     );
+}
+
+/// Two homes that pin each other, with B listening behind `flaky_proxy`.
+struct Pair {
+    a: AppState,
+    b: AppState,
+    dest: [u8; KEY_LEN],
+    cut: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    bob_sk: SigningKey,
+    bob: [u8; KEY_LEN],
+    cap: [u8; KEY_LEN],
+}
+
+impl Pair {
+    async fn new() -> Self {
+        nemo_server::tls_install();
+        let listen_b = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port_b = listen_b.local_addr().unwrap().port();
+        let mut a = HomeServer::advertise("localhost".to_string(), 1);
+        let mut b =
+            HomeServer::advertise("localhost".to_string(), proxy.local_addr().unwrap().port());
+        pin_each_other(&mut a, &mut b).unwrap();
+        let dest = b.server_id();
+        let (bob_sk, bob) = register(&mut b);
+        let cap = b.mint_contact_capability(bob).unwrap();
+        let a = AppState::from_parts(a, GroupHost::new());
+        let b = AppState::from_parts(b, GroupHost::new());
+        let cut = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        tokio::spawn(s2s::accept_loop(listen_b, b.clone()));
+        tokio::spawn(flaky_proxy(proxy, port_b, cut.clone()));
+        Self {
+            a,
+            b,
+            dest,
+            cut,
+            bob_sk,
+            bob,
+            cap,
+        }
+    }
+
+    async fn send(&self, member: u8, body: Vec<u8>) {
+        let outer = wrap(&self.b.home.lock().await.hpke_public(), self.cap, body);
+        let mut home = self.a.home.lock().await;
+        home.enqueue_fanout([member; KEY_LEN], outer).unwrap();
+    }
+
+    /// First byte of each message in the mailbox.
+    async fn received(&self) -> Vec<u8> {
+        let mut home = self.b.home.lock().await;
+        let (now, sid) = (home.now, home.server_id());
+        home.fetch(self.bob, &auth(&self.bob_sk, self.bob, now, sid), now)
+            .unwrap()
+            .iter()
+            .map(|r| r.inner.padded_message.body[0])
+            .collect()
+    }
+}
+
+#[tokio::test]
+async fn messages_go_out_in_order_after_an_outage() {
+    use std::sync::atomic::Ordering;
+    let pair = Pair::new().await;
+    pair.cut.store(true, Ordering::SeqCst);
+    pair.send(1, vec![1; 4096]).await;
+    // Fails often enough to earn a long wait.
+    for _ in 0..8 {
+        let stats = s2s::dial_and_pump(&pair.a, pair.dest).await.unwrap();
+        assert_eq!((stats.delivered, stats.failed), (0, 1));
+    }
+    pair.cut.store(false, Ordering::SeqCst);
+    // A new message finds the link up again. It must not overtake the old one.
+    pair.send(1, vec![2; 4096]).await;
+    let stats = s2s::dial_and_pump(&pair.a, pair.dest).await.unwrap();
+    assert_eq!((stats.delivered, stats.failed), (2, 0));
+    assert_eq!(pair.received().await, [1, 2]);
+}
+
+#[tokio::test]
+async fn silent_peer_does_not_delay_others() {
+    let pair = Pair::new().await;
+    // Accepts TCP and never answers the TLS handshake.
+    let silent = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = silent.local_addr().unwrap().port();
+    let gone = HomeServer::advertise("localhost".to_string(), port);
+    {
+        let mut a = pair.a.home.lock().await;
+        nemo_server::federation::pin(&mut a, gone.bundle().clone()).unwrap();
+        a.enqueue(wrap(&gone.hpke_public(), pair.cap, vec![9])).unwrap();
+    }
+    let mut pumps = s2s::Pumps::default();
+    s2s::pump_due(&pair.a, &mut pumps).await;
+    // Queued while the silent peer is still being dialled.
+    pair.send(1, vec![1]).await;
+    let started = std::time::Instant::now();
+    // Only the message for the silent peer may be left.
+    while pair.a.home.lock().await.outbound_len() > 1 {
+        assert!(started.elapsed().as_secs() < 5, "waited for the silent peer");
+        s2s::pump_due(&pair.a, &mut pumps).await;
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(pair.received().await, [1]);
+    drop(silent);
+}
+
+#[tokio::test(start_paused = true)]
+async fn large_file_gets_through_on_a_slow_link() {
+    // 16 MiB at 32 KiB/s takes more than eight minutes.
+    let (mut near, mut far) = tokio::io::duplex(16 * 1024);
+    let frame = nemo_wire::S2sFrame {
+        counter: 1,
+        payload: vec![7; 16 << 20],
+    };
+    let (slow_in, slow_out) = tokio::io::duplex(16 * 1024);
+    let relay = tokio::spawn(async move {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut slow_in = slow_in;
+        let mut buf = vec![0; 16 * 1024];
+        while let Ok(n) = far.read(&mut buf).await {
+            if n == 0 || slow_in.write_all(&buf[..n]).await.is_err() {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(n as u64 / 32)).await;
+        }
+    });
+    let bytes = frame.encode().unwrap();
+    let send = tokio::spawn(async move {
+        use tokio::io::AsyncWriteExt;
+        near.write_all(&bytes).await.unwrap();
+        near
+    });
+    let mut slow_out = slow_out;
+    let got = s2s::read_frame(&mut slow_out).await.unwrap();
+    assert_eq!(got.payload.len(), frame.payload.len());
+    // Nothing more comes: the reader gives up instead of waiting forever.
+    let _open = send.await.unwrap();
+    assert!(s2s::read_frame(&mut slow_out).await.is_err());
+    relay.abort();
 }

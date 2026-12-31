@@ -1,8 +1,42 @@
 package org.nemo
 
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import uniffi.nemo.DisplayRow
 import java.io.File
 
 internal const val CARD_MARKS_FILE = "card_marks"
+
+/** The button of a group card: [status] replaces it, [busy] disables it while its request runs. */
+internal data class CardState(val status: String? = null, val busy: Boolean = false)
+
+internal fun cardStatus(row: DisplayRow, myGroups: Set<String>, accepted: Set<String>, admitted: Set<String>): String? {
+    val key = messageListKey(row)
+    return when {
+        // The link holds the id of its group, as the same hex digits.
+        isGroupInviteUri(row.text) && myGroups.any { it in row.text } -> "Joined ✓"
+
+        isGroupInviteUri(row.text) && key in accepted -> "Request sent"
+
+        isJoinRequestUri(row.text) && key in admitted -> "Admitted ✓"
+
+        else -> null
+    }
+}
+
+/**
+ * Adds the saved marks to [accepted] and [admitted], then saves every change.
+ * One after the other: saving the sets before they are loaded would erase the marks.
+ */
+internal suspend fun keepCardMarks(vaultDir: File, accepted: MutableSet<String>, admitted: MutableSet<String>) {
+    val (oldAccepted, oldAdmitted) = withContext(Dispatchers.IO) { loadCardMarks(vaultDir) }
+    accepted.addAll(oldAccepted)
+    admitted.addAll(oldAdmitted)
+    snapshotFlow { accepted.toSet() to admitted.toSet() }.collect { (a, j) ->
+        withContext(Dispatchers.IO) { saveCardMarks(vaultDir, a, j) }
+    }
+}
 
 /**
  * Accepted group invites + admitted join requests, keyed by [messageListKey].

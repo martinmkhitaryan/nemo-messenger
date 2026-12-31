@@ -29,5 +29,8 @@ internal data class NemoPalette(
     val avatars: List<Color>,
     /** Own-bubble text: must contrast [outgoingGradient], not the surface. */
     val mineBody: Color,
-    val mineMeta: Color,
+    /** Blue (or black) area behind the QR code in Settings; its text is white. */
+    val card: Color,
+    /** Text on a white button inside [card]. */
+    val cardInk: Color,
 )

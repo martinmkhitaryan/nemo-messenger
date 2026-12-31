@@ -94,6 +94,168 @@ versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   error instead of silently accepting the message and queuing it where it could
   never be delivered (server B3).
 
+## [0.6.0] - 2026-12-31
+
+Opens accounts made with 0.5.3, and works together with 0.5.3 apps and servers.
+
+### Added
+
+- macOS app for Apple silicon (ADR-0037). CI builds a `.dmg` on every push, and
+  the release workflow publishes it.
+- Calls ring on a desktop. While Nemo is behind another window, a small card with
+  **Decline** and **Answer** shows above the other apps.
+- **Mute** during a call.
+- Chat settings: click the name above a chat to rename the contact, choose when
+  messages are deleted, or compare fingerprints. For a group it lists the
+  members, and is the place to invite and remove people.
+- CI runs the PostgreSQL persistence tests. They skipped themselves before,
+  because no database was available.
+- Android releases are signed with one permanent key (docs/testing.md), so later
+  versions install over this one and keep the account.
+
+### Changed
+
+- New Settings. They open on your QR code, with the Nemo logo in the middle, and
+  everything else is behind a tile. On a desktop they sit beside the open chat.
+- "Copy my link" makes a link of its own, and the code on screen is renewed
+  before it expires and after someone new has written.
+- New chat is a page with your own QR code, **Paste a link** and **Scan QR**. A
+  copied link is read at once, also out of a whole message, and only the name is
+  left to type.
+- New group picks its people and invites them in one step.
+- Join group is gone from the **+** menu. New chat recognizes a group invite,
+  asks who sent it and sends them the join request. A pasted join request lets
+  that person into your group.
+- Messages of one person that follow each other share one time below them, and in
+  a group one name and picture. A file shows its size, and a changed message
+  timer is a line in the middle instead of a message.
+- Calls have a page of their own, with a circle that moves with the other side's
+  voice. The arrow puts it away into a bar, and the chats can be used. In a wide
+  window a call is a card in the corner. A call you make shows at once, and can
+  be cancelled before the other side rings.
+- A call is one line in the chat, such as "Call, 2 min" or "Missed call",
+  instead of one message for each step. Only missed calls count as unread.
+- Chats open and close over the list, a chat with a new message glides to the
+  top, reactions jump from the menu onto the message, and a deleted message fades
+  while the others close the gap.
+- Sending or receiving a message moves the whole chat up in one smooth movement,
+  and the new message comes out from behind the message bar. It is the same on a
+  phone and on a desktop. The card of a reply opens and closes the same way.
+- Connecting to a server is a page after the revocation phrase instead of a part
+  of Settings, and can be skipped.
+- The menu of a message offers all eight reactions, so the separate window for
+  them is gone. Deleting, "Seen by" and "Reactions" slide up from the bottom on
+  a phone and are a small card on a desktop.
+- The top of a chat shows a clock with the message timer. The **⋮** menu is gone:
+  clicking the name opens the chat settings.
+- Settings and chats no longer explain themselves in small print.
+- Messages such as "Invite sent" are a small bar above the message field instead
+  of a wide one across the chat name, and a new one replaces the last at once.
+- Mono Dark: every contact picture stands out from the background.
+- An installed desktop app shows one account. The two-pane window is only for
+  `./gradlew run`.
+- The contact QR code contains the whole contact link. On Android it is read
+  from a full picture instead of a thumbnail.
+- The Android background service uses the `specialUse` type. Android stops
+  `dataSync` services after 6 hours in the background. If the system stops or
+  refuses the service anyway, the app checks for messages periodically.
+- Slow connections: a request fails when nothing arrives for 30 seconds, not
+  when the whole transfer takes longer than that.
+
+### Fixed
+
+Accounts and servers:
+
+- Contacts could no longer reach an account 30 days after it registered or
+  last moved. The app now renews its home-server binding in time.
+- An interrupted first registration left the account unable to register. It
+  can be repeated now.
+- A plain `http://` server address left the app reporting "busy" until a
+  restart.
+- After moving to another server, new people could not add the account, and
+  messages waiting on the old server were lost.
+- Contacts on another server became unreachable after 12 hours if they had
+  added us, not the other way round.
+- The server came up without its accounts after its key file was restored next
+  to a database without the matching identity row.
+- A server that stopped answering could hold up delivery to all others.
+- After an outage between two servers, newer messages could arrive before older
+  ones. For a group member on the other server, that could split the group.
+- Groups went silent after a move to a server that the group's server did not
+  know yet. The app keeps asking, so it works once an operator adds the server.
+
+Messages and groups:
+
+- Busy groups lost messages to the per-contact rate limit.
+- Group messages from two members with the same number were shown as one.
+- Two members changing a group at the same time could split it. Changes now
+  take effect when the group's server confirms them, and are repeated if they
+  never reached it.
+- An add or removal that failed halfway blocked further changes to the group.
+- A new member missed messages sent before their welcome arrived.
+- A group file was lost if its first download failed. It is tried again.
+- Names of group members disappeared after reopening the app.
+- Turning on disappearing messages also deleted earlier messages. A setting
+  or delete request could expire before an offline contact received it.
+- With disappearing messages set to more than an hour, a message was dropped
+  after one hour if the contact was offline. It now waits as long as its timer.
+- Messages could be lost if the app was closed while saving.
+- A message that crossed one of ours, or another member's, could arrive
+  without a notification or unread badge.
+
+Calls:
+
+- A call that could not be set up showed nothing for 15 seconds and then blamed
+  the server address.
+- The caller sent no audio when the other side took longer than about 20
+  seconds to answer.
+- In the two-pane window only the caller had a microphone and a speaker, so a
+  call between the panes was silent.
+- A finished call kept a processor core busy, and the next call could freeze the
+  app. A broken connection kept showing as a live call. A short interruption no
+  longer ends the call.
+- Call audio stuttered while the app was waiting for the server.
+
+App:
+
+- Every second new message stayed hidden behind the message field until the next
+  one arrived.
+- The Linux installer did not contain the engine library, so the installed app
+  could not create or open an account.
+- The sign-in form stretched over the whole width of a desktop window.
+- After a restart, Settings showed the default server address instead of the
+  one in use. Pressing Connect then moved the account to that server.
+- The contact QR code never appeared.
+- The chat list showed a changed message timer as a bare number.
+- **Accept** and **Admit** came back after a restart, although they had been used.
+  An invite now also says when you are in the group.
+- Whoever accepted two invites to the same group could only be let in with the
+  second request, and was in the group twice after both.
+- After letting someone into a group, the next **Admit** did nothing for four
+  seconds.
+- Without a connection, some errors showed the address of a request.
+- A local package kept the old engine when nothing but the engine had changed.
+- `./scripts/desktop-run.sh`: a rebuild no longer crashes the open window.
+- Rotating the phone locked the app and ended the call.
+
+### Security
+
+- `zbus` 5.19.2 and `zvariant` 5.15.2 carry the fixes for the current RustSec
+  advisories. Only the Linux app uses them, for the system keyring.
+
+### Known limits
+
+- Android: every release up to 0.5.3 was signed with a key of its own, so 0.6.0
+  does not install over it. Uninstalling the old app deletes the account on that
+  phone.
+- macOS: the app is not notarized. On the first start, choose **Open Anyway** in
+  **System Settings → Privacy & Security**.
+- Someone who was removed from a group cannot come back to it. Adding them again
+  shows them as a member, but they get no messages.
+- Everyone in a new group must use the same server.
+- Replies, reactions and deletes address a bare sequence number, so they stay
+  ambiguous when two people used the same one. A fix needs a wire change.
+
 ## [0.5.3] - 2026-12-12
 
 ### Added

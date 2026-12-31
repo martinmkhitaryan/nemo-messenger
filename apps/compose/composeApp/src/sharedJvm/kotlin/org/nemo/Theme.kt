@@ -154,7 +154,7 @@ private val MonoOutgoingGradientDark = listOf(
 )
 
 private val MonoIncomingLight = Color(0xFFFFFFFF)
-private val MonoIncomingDark = Color(0xFF1F1F1F)
+private val MonoIncomingDark = Color(0xFF2E2E2E)
 private val MonoChatLight = Color(0xFFE9E7E0)
 private val MonoChatDark = Color(0xFF141414)
 private val MonoListLight = Color(0xFFF5F3EC)
@@ -194,11 +194,19 @@ private val MonoAvatars = listOf(
     Color(0xFF888888),
 )
 
-/** Deterministic avatar color for a chat title; mono uses the grayscale set. */
-internal fun avatarColor(title: String, mono: Boolean): Color {
-    val colors = if (mono) MonoAvatars else AvatarPaletteColors
-    return colors[kotlin.math.abs(title.hashCode()) % colors.size]
-}
+/** Light enough to stand out from every dark surface, dark enough for white letters. */
+internal val MonoAvatarsDark = listOf(
+    Color(0xFF505050),
+    Color(0xFF565656),
+    Color(0xFF5C5C5C),
+    Color(0xFF626262),
+    Color(0xFF686868),
+    Color(0xFF6E6E6E),
+    Color(0xFF747474),
+)
+
+/** Deterministic avatar color for a chat title, from the [colors] of the theme. */
+internal fun avatarColor(title: String, colors: List<Color>): Color = colors[kotlin.math.abs(title.hashCode()) % colors.size]
 
 private val MonoLightColors = lightColorScheme(
     primary = Color(0xFF000000),
@@ -269,7 +277,8 @@ private val BlueLightPalette = NemoPalette(
     bubbleShadow = NemoBubbleShadowLight,
     avatars = AvatarPaletteColors,
     mineBody = Color(0xFF0F172A),
-    mineMeta = Color(0xFF5B6770).copy(alpha = 0.85f),
+    card = Color(0xFF1B62AD),
+    cardInk = Color(0xFF0B3A66),
 )
 
 private val BlueDarkPalette = NemoPalette(
@@ -285,7 +294,8 @@ private val BlueDarkPalette = NemoPalette(
     bubbleShadow = NemoBubbleShadowDark,
     avatars = AvatarPaletteColors,
     mineBody = Color(0xFFE8F4FF),
-    mineMeta = Color(0xFFB8D4E8).copy(alpha = 0.9f),
+    card = Color(0xFF2B5278),
+    cardInk = Color(0xFF17324C),
 )
 
 private val MonoLightPalette = NemoPalette(
@@ -301,7 +311,8 @@ private val MonoLightPalette = NemoPalette(
     bubbleShadow = NemoBubbleShadowLight,
     avatars = MonoAvatars,
     mineBody = Color(0xFFFFFFFF),
-    mineMeta = Color(0xFFFFFFFF).copy(alpha = 0.75f),
+    card = Color(0xFF1C1C1C),
+    cardInk = Color(0xFF141414),
 )
 
 private val MonoDarkPalette = NemoPalette(
@@ -315,9 +326,10 @@ private val MonoDarkPalette = NemoPalette(
     onboardGradient = MonoOnboardGradientDark,
     patternDot = NemoPatternDotDark,
     bubbleShadow = NemoBubbleShadowDark,
-    avatars = MonoAvatars,
+    avatars = MonoAvatarsDark,
     mineBody = Color(0xFF000000),
-    mineMeta = Color(0xFF000000).copy(alpha = 0.65f),
+    card = Color(0xFF2E2E2E),
+    cardInk = Color(0xFF141414),
 )
 
 internal val LocalNemoPalette = staticCompositionLocalOf { BlueLightPalette }

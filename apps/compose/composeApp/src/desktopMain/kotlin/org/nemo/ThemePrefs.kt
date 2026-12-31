@@ -13,4 +13,4 @@ internal actual fun saveThemeMode(mode: NemoThemeMode) {
     file.writeText(mode.name)
 }
 
-private fun themeFile(): File = File(System.getProperty("user.home"), ".local/share/nemo/theme_mode")
+private fun themeFile(): File = File(dataDir, "theme_mode")

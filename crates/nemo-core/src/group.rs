@@ -52,6 +52,9 @@ pub(crate) const LEAF_BINDING_CONTEXT: &str = "leaf-identity-binding";
 pub const UPDATE_BEFORE_SEND: Duration = Duration::from_secs(72 * 3600);
 pub const UPDATE_INTERVAL: Duration = Duration::from_secs(7 * 24 * 3600);
 pub const UPDATE_ON_ONLINE: Duration = Duration::from_secs(24 * 3600);
+/// Earlier epochs whose application messages can still be read. A message sent
+/// around the same time as someone's Commit can land behind it in the stream.
+const PAST_EPOCHS: usize = 5;
 
 pub type MlsProvider = OpenMlsRustCrypto;
 
@@ -79,6 +82,166 @@ struct PendingOwn {
     kind: PendingKind,
     /// Set for `SigningKeyRotate`: becomes the leaf signer once merged.
     new_signer: Option<SigningKey>,
+}
+
+/// A membership or key change this member asked for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GroupOp {
+    Update,
+    Add {
+        key_package: Vec<u8>,
+        credential_id: [u8; KEY_LEN],
+        /// Where the Welcome goes.
+        hpke: [u8; KEY_LEN],
+        cap: [u8; KEY_LEN],
+    },
+    Remove {
+        credential_id: [u8; KEY_LEN],
+    },
+}
+
+/// An own Commit on its way through the group stream. It takes effect when the
+/// host echoes it (ADR-0017), so what is needed to append it again, or to stage
+/// it again after losing the epoch, is kept until then.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GroupChange {
+    pub op: GroupOp,
+    /// Bytes to append. Empty: another Commit won the epoch, stage it again.
+    pub body: Vec<u8>,
+    /// Welcome for an added member. Not valid before the Commit is merged.
+    pub welcome: Vec<u8>,
+    /// Times appended so far.
+    pub tries: u64,
+    /// Append again at this time (Unix) if there is still no echo.
+    pub retry_at: u64,
+}
+
+impl GroupChange {
+    pub fn message_type(&self) -> MessageType {
+        match self.op {
+            GroupOp::Remove { .. } => MessageType::RemoveBundle,
+            GroupOp::Update | GroupOp::Add { .. } => MessageType::MlsHandshake,
+        }
+    }
+}
+
+/// What a group still has to send. Saved with the vault.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GroupOutbox {
+    pub change: Option<GroupChange>,
+    /// Encoded [`OuterEnvelope`]s with Welcomes that were not delivered yet.
+    pub welcomes: Vec<Vec<u8>>,
+}
+
+impl GroupOutbox {
+    /// Record what became of our Commit.
+    pub fn settle(&mut self, outcome: HandshakeOutcome) -> Result<()> {
+        match outcome {
+            HandshakeOutcome::Applied => {}
+            HandshakeOutcome::OwnCommitSuperseded => {
+                if let Some(c) = self.change.as_mut() {
+                    c.body.clear();
+                    c.welcome.clear();
+                    c.tries = 0;
+                    c.retry_at = 0;
+                }
+            }
+            HandshakeOutcome::OwnCommitMerged => {
+                if let Some(GroupChange {
+                    op: GroupOp::Add { hpke, cap, .. },
+                    welcome,
+                    ..
+                }) = self.change.take()
+                {
+                    let outer = Group::wrap_handshake(&hpke, cap, TtlBucket::DEFAULT, welcome)?;
+                    self.welcomes.push(outer.encode());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn encode(&self) -> Vec<u8> {
+        let mut pairs = vec![(0, Value::Uint(1))];
+        if let Some(c) = &self.change {
+            let op = match &c.op {
+                GroupOp::Update => vec![Value::Uint(1)],
+                GroupOp::Add {
+                    key_package,
+                    credential_id,
+                    hpke,
+                    cap,
+                } => vec![
+                    Value::Uint(2),
+                    Value::Bytes(credential_id.to_vec()),
+                    Value::Bytes(key_package.clone()),
+                    Value::Bytes(hpke.to_vec()),
+                    Value::Bytes(cap.to_vec()),
+                ],
+                GroupOp::Remove { credential_id } => {
+                    vec![Value::Uint(3), Value::Bytes(credential_id.to_vec())]
+                }
+            };
+            pairs.push((1, Value::Array(op)));
+            pairs.push((2, Value::Bytes(c.body.clone())));
+            pairs.push((3, Value::Bytes(c.welcome.clone())));
+            pairs.push((4, Value::Uint(c.tries)));
+            pairs.push((5, Value::Uint(c.retry_at)));
+        }
+        pairs.push((
+            6,
+            Value::Array(self.welcomes.iter().cloned().map(Value::Bytes).collect()),
+        ));
+        cbor::encode(&Value::Map(pairs))
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self> {
+        Self::parse(bytes).map_err(|_| CoreError::VaultCorrupt)
+    }
+
+    fn parse(bytes: &[u8]) -> Result<Self> {
+        let bad = || CoreError::VaultCorrupt;
+        let Value::Map(m) = cbor::decode(bytes)? else {
+            return Err(bad());
+        };
+        if cbor::expect_uint(cbor::map_get(&m, 0)?)? != 1 {
+            return Err(bad());
+        }
+        let change = match cbor::map_get_opt(&m, 1) {
+            Some(op) => {
+                let op = cbor::expect_array(op)?;
+                let at = |i: usize| -> Result<&[u8]> {
+                    Ok(cbor::expect_bytes(op.get(i).ok_or_else(bad)?)?)
+                };
+                let op = match cbor::expect_uint(op.first().ok_or_else(bad)?)? {
+                    1 => GroupOp::Update,
+                    2 => GroupOp::Add {
+                        credential_id: copy_fixed(at(1)?)?,
+                        key_package: at(2)?.to_vec(),
+                        hpke: copy_fixed(at(3)?)?,
+                        cap: copy_fixed(at(4)?)?,
+                    },
+                    3 => GroupOp::Remove {
+                        credential_id: copy_fixed(at(1)?)?,
+                    },
+                    _ => return Err(bad()),
+                };
+                Some(GroupChange {
+                    op,
+                    body: cbor::expect_bytes(cbor::map_get(&m, 2)?)?.to_vec(),
+                    welcome: cbor::expect_bytes(cbor::map_get(&m, 3)?)?.to_vec(),
+                    tries: cbor::expect_uint(cbor::map_get(&m, 4)?)?,
+                    retry_at: cbor::expect_uint(cbor::map_get(&m, 5)?)?,
+                })
+            }
+            None => None,
+        };
+        let welcomes = cbor::expect_array(cbor::map_get(&m, 6)?)?
+            .iter()
+            .map(|w| Ok(cbor::expect_bytes(w)?.to_vec()))
+            .collect::<Result<_>>()?;
+        Ok(Self { change, welcomes })
+    }
 }
 
 /// Result of applying a handshake object from the group stream.
@@ -190,6 +353,18 @@ impl Group {
         ids.sort();
         ids.dedup();
         ids
+    }
+
+    /// Every member with the host `credential_id` that removes them. A member
+    /// whose leaf carries no `0xF001` cannot be removed and is left out.
+    pub fn members(&self) -> Vec<(IdentityId, [u8; KEY_LEN])> {
+        self.mls
+            .members()
+            .filter_map(|m| {
+                let pk = identity_pk_from_credential(&m.credential).ok()?;
+                Some((identity_id(&pk), *self.credential_ids.get(&m.index)?))
+            })
+            .collect()
     }
 
     /// Invitee identity public key from a KeyPackage (not the group signing key).
@@ -376,6 +551,13 @@ impl Group {
                 .clear_pending_commit(provider.storage())
                 .map_err(mls_err)?;
         }
+        // Groups saved by an earlier version kept no past epochs.
+        let past = PastEpochDeletionPolicy::MaxEpochs(PAST_EPOCHS);
+        if *g.mls.past_epoch_deletion_policy() != past {
+            g.mls
+                .set_past_epoch_deletion_policy(provider, past)
+                .map_err(mls_err)?;
+        }
         g.sync_credential_ids();
         Ok(g)
     }
@@ -461,13 +643,10 @@ impl Group {
     ) -> Result<(Vec<u8>, IdentityId)> {
         let processed = self.process(provider, ciphertext)?;
         let sender = match processed.sender() {
-            Sender::Member(index) => {
-                let member = self
-                    .mls
-                    .members()
-                    .find(|m| m.index == *index)
-                    .ok_or(CoreError::Mls("unknown message sender".into()))?;
-                identity_id(&identity_pk_from_credential(&member.credential)?)
+            // Not looked up in the tree: that is the current epoch's, and the
+            // sender of an older message may have left since.
+            Sender::Member(_) => {
+                identity_id(&identity_pk_from_credential(processed.credential())?)
             }
             _ => return Err(CoreError::ExternalMlsJoin),
         };
@@ -536,14 +715,21 @@ impl Group {
         self.apply_handshake(provider, body)
     }
 
-    /// Epoch carried by a handshake ciphertext. Compared with [`Group::epoch`]
-    /// when OpenMLS reports `WrongEpoch`: a lower epoch is an echo of a
-    /// commit this member already merged.
-    pub fn handshake_message_epoch(inner: &InnerEnvelope) -> Result<u64> {
-        let body = mailbox::expect_type(inner, MessageType::MlsHandshake)?;
-        let msg = decode_mls(body)?;
+    /// MLS group id and epoch of a stream object. A Commit from an epoch below
+    /// [`Group::epoch`] lost the race for it, or was appended twice.
+    pub fn stream_position(inner: &InnerEnvelope) -> Result<(Vec<u8>, u64)> {
+        let type_ = inner.padded_message.type_;
+        let body = mailbox::expect_type(inner, type_)?;
+        let msg = if type_ == MessageType::RemoveBundle {
+            decode_mls(&RemoveBundle::decode(body)?.mls_commit)?
+        } else {
+            decode_mls(body)?
+        };
         let protocol = msg.try_into_protocol_message().map_err(mls_err)?;
-        Ok(protocol.epoch().as_u64())
+        Ok((
+            protocol.group_id().as_slice().to_vec(),
+            protocol.epoch().as_u64(),
+        ))
     }
 
     pub fn wrap_remove(
@@ -698,6 +884,43 @@ impl Group {
             new_signer: Some(new_signing),
         });
         Ok((replace, serialize_msg(&bundle.into_commit())?))
+    }
+
+    /// Stage `op`. `None`: there is nothing left to do, for example because
+    /// someone else removed that member first.
+    pub fn stage(
+        &mut self,
+        provider: &MlsProvider,
+        host_group_id: [u8; KEY_LEN],
+        op: GroupOp,
+    ) -> Result<Option<GroupChange>> {
+        let (body, welcome) = match &op {
+            GroupOp::Update => (self.self_update(provider)?, Vec::new()),
+            GroupOp::Add {
+                key_package,
+                credential_id,
+                ..
+            } => {
+                if self.leaf_index_for(*credential_id).is_some() {
+                    return Ok(None);
+                }
+                self.admit(provider, key_package, *credential_id)?
+            }
+            GroupOp::Remove { credential_id } => {
+                if self.leaf_index_for(*credential_id).is_none() {
+                    return Ok(None);
+                }
+                let bundle = self.remove(provider, host_group_id, *credential_id)?;
+                (bundle.encode()?, Vec::new())
+            }
+        };
+        Ok(Some(GroupChange {
+            op,
+            body,
+            welcome,
+            tries: 0,
+            retry_at: 0,
+        }))
     }
 
     /// Stage an Add. `expected_credential_id` is the host-reserved id for this
@@ -1274,6 +1497,7 @@ fn group_create_config(leaf: Extensions<LeafNode>) -> Result<MlsGroupCreateConfi
         .ciphersuite(CIPHERSUITE)
         .use_ratchet_tree_extension(true)
         .sender_ratchet_configuration(SenderRatchetConfiguration::new(1000, 2000))
+        .max_past_epochs(PAST_EPOCHS)
         .capabilities(nemo_capabilities())
         .with_leaf_node_extensions(leaf)
         .map_err(mls_err)?

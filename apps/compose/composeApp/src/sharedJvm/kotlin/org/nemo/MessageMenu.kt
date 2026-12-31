@@ -7,7 +7,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
@@ -26,7 +25,6 @@ import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -34,12 +32,17 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -74,9 +77,6 @@ internal fun quoteAccentKey(quote: DisplayRow): String = when {
     else -> "peer"
 }
 
-/** Fixed horizontal chrome of [ReplyQuoteHeader]: bar start + bar + gaps + end padding. */
-internal const val REPLY_QUOTE_DECOR_DP: Int = 27
-
 internal fun quoteAuthorName(quote: DisplayRow, mine: Boolean, contacts: Map<String, String> = emptyMap()): String = when {
     quote.outgoing || mine -> "You"
     quote.senderName.isNotBlank() -> quote.senderName
@@ -108,12 +108,11 @@ internal fun ReplyQuoteHeader(
             .width(IntrinsicSize.Max)
             .clip(RoundedCornerShape(8.dp))
             .then(if (onJump != null) Modifier.clickable(onClick = onJump) else Modifier)
-            .padding(vertical = 6.dp),
+            .padding(top = 2.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
             Modifier
-                .padding(start = 8.dp)
                 .width(3.dp)
                 .height(32.dp)
                 .clip(RoundedCornerShape(2.dp))
@@ -144,7 +143,8 @@ internal fun ReplyQuoteHeader(
 
 /** One fluid reaction cell: pops on press, ring when it's mine. */
 @Composable
-private fun FluidReactionCell(emoji: String, selected: Boolean, onToggle: () -> Unit) {
+private fun FluidReactionCell(emoji: String, selected: Boolean, modifier: Modifier, onToggle: (LayoutCoordinates?) -> Unit) {
+    var place by remember { mutableStateOf<LayoutCoordinates?>(null) }
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
@@ -158,46 +158,37 @@ private fun FluidReactionCell(emoji: String, selected: Boolean, onToggle: () -> 
     Surface(
         shape = CircleShape,
         color = if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
-        modifier = Modifier.size(44.dp),
+        modifier = modifier,
     ) {
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
+                .onGloballyPositioned { place = it }
                 .scale(scale)
                 .clickable(
                     interactionSource = interactionSource,
                     indication = null,
-                    onClick = onToggle,
+                    onClick = { onToggle(place) },
                 ),
         ) {
-            Text(text = emoji, fontSize = 26.sp)
+            Text(text = emoji, fontSize = 24.sp)
         }
     }
 }
 
-private data class MenuAction(
-    val label: String,
-    val icon: @Composable () -> Unit,
-    val destructive: Boolean = false,
-    val onClick: () -> Unit,
-)
+private data class MenuAction(val label: String, val icon: ImageVector, val destructive: Boolean = false, val onClick: () -> Unit)
 
 /**
- * Fluid/crystal context menu content (no window of its own).
- *
- * Top: floating reaction bar (quick emojis, tap toggles, `+` expands to the
- * full picker). Bottom: crystal action card (translucent surface, rounded
- * 18dp) with Reply / Copy / Save / Delete. The caller anchors it near the
- * bubble (see `MessageBubble`) so edge cases flip it above/below instead of
- * centering on screen.
+ * What a message offers when it is held or clicked: a bar with every reaction,
+ * and a card with the actions under it, equally wide. [BubbleMenu] places them
+ * next to the message.
  */
 @Composable
 internal fun FluidMessageMenuContent(
     pills: List<ReactionPill>,
     canSave: Boolean,
     canCopy: Boolean,
-    onQuickReact: (String) -> Unit,
-    onExpandReactions: () -> Unit,
+    onQuickReact: (String, LayoutCoordinates?) -> Unit,
     onReply: () -> Unit,
     onCopy: () -> Unit,
     onSave: () -> Unit,
@@ -205,13 +196,16 @@ internal fun FluidMessageMenuContent(
     onSeenBy: (() -> Unit)? = null,
 ) {
     val mineEmojis = pills.filter { it.mine }.map { it.emoji }.toSet()
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = Modifier.widthIn(max = 300.dp),
-    ) {
-        // --- Fluid reaction bar ---
+    val actions = buildList {
+        add(MenuAction("Reply", Icons.AutoMirrored.Filled.Reply, onClick = onReply))
+        if (onSeenBy != null) add(MenuAction("Seen by", Icons.Filled.Visibility, onClick = onSeenBy))
+        if (canCopy) add(MenuAction("Copy", Icons.Filled.ContentCopy, onClick = onCopy))
+        if (canSave) add(MenuAction("Save", Icons.Filled.Download, onClick = onSave))
+        add(MenuAction("Delete", Icons.Filled.Delete, destructive = true, onClick = onDelete))
+    }
+    Column(Modifier.widthIn(max = 320.dp).fillMaxWidth()) {
         Surface(
-            shape = RoundedCornerShape(28.dp),
+            shape = CircleShape,
             // Near-opaque surface over the chat: floating feel without
             // washing out against busy wallpaper.
             color = MaterialTheme.colorScheme.surface.copy(alpha = 0.97f),
@@ -219,101 +213,40 @@ internal fun FluidMessageMenuContent(
             tonalElevation = 0.dp,
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                for (emoji in QUICK_REACTIONS.take(5)) {
+                for (emoji in QUICK_REACTIONS) {
                     FluidReactionCell(
                         emoji = emoji,
                         selected = emoji in mineEmojis,
-                        onToggle = { onQuickReact(emoji) },
+                        modifier = Modifier.weight(1f).height(44.dp),
+                        onToggle = { onQuickReact(emoji, it) },
                     )
-                }
-                // Expand chevron to the full picker.
-                Surface(
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.surfaceVariant,
-                    modifier = Modifier.size(44.dp),
-                ) {
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier.clickable(onClick = onExpandReactions),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.KeyboardArrowDown,
-                            contentDescription = "More reactions",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(26.dp),
-                        )
-                    }
                 }
             }
         }
-        Spacer(Modifier.height(12.dp))
-        // --- Crystal action card ---
+        Spacer(Modifier.height(8.dp))
         Surface(
             shape = RoundedCornerShape(18.dp),
             color = MaterialTheme.colorScheme.surface.copy(alpha = 0.98f),
             shadowElevation = 16.dp,
             tonalElevation = 0.dp,
         ) {
-            Column(modifier = Modifier.padding(vertical = 6.dp).widthIn(min = 240.dp)) {
-                val actions = buildList {
-                    add(
-                        MenuAction("Reply", { Icon(Icons.AutoMirrored.Filled.Reply, null) }) {
-                            onReply()
-                        },
-                    )
-                    val seen = onSeenBy
-                    if (seen != null) {
-                        add(
-                            MenuAction("Seen by", { Icon(Icons.Filled.Visibility, null) }) {
-                                seen()
-                            },
-                        )
-                    }
-                    if (canCopy) {
-                        add(
-                            MenuAction("Copy", { Icon(Icons.Filled.ContentCopy, null) }) {
-                                onCopy()
-                            },
-                        )
-                    }
-                    if (canSave) {
-                        add(
-                            MenuAction("Save", { Icon(Icons.Filled.Download, null) }) {
-                                onSave()
-                            },
-                        )
-                    }
-                    add(
-                        MenuAction(
-                            "Delete",
-                            { Icon(Icons.Filled.Delete, null) },
-                            destructive = true,
-                        ) {
-                            onDelete()
-                        },
-                    )
-                }
-                for ((i, a) in actions.withIndex()) {
+            Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+                for ((i, action) in actions.withIndex()) {
+                    val tint = if (action.destructive) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable(onClick = a.onClick)
+                            .clickable(onClick = action.onClick)
                             .padding(horizontal = 16.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        val tint = if (a.destructive) {
-                            MaterialTheme.colorScheme.error
-                        } else {
-                            MaterialTheme.colorScheme.onSurface
-                        }
-                        a.icon()
+                        Icon(action.icon, contentDescription = null, tint = tint)
                         Spacer(Modifier.width(14.dp))
                         Text(
-                            text = a.label,
+                            text = action.label,
                             color = tint,
                             style = MaterialTheme.typography.bodyLarge,
                             modifier = Modifier.weight(1f),

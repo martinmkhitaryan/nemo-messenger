@@ -46,6 +46,14 @@ class FriendlyErrorTest {
         )
     }
 
+    /** The server is fine then, only the relay for calls is not. */
+    @Test
+    fun callFailuresDoNotBlameTheAddress() {
+        val expected = "Couldn't connect the call. Try again later."
+        assertEquals(expected, friendlyErrorMessage(RuntimeException("v1=call: ICE gathering timed out")))
+        assertEquals(expected, friendlyErrorMessage(RuntimeException("call: no relay ICE candidates")))
+    }
+
     @Test
     fun unknownErrorsStayVisible() {
         assertEquals("weird engine detail", friendlyErrorMessage(RuntimeException("weird engine detail")))
@@ -66,5 +74,11 @@ class FriendlyErrorTest {
         assertEquals(true, isOverTextLimit("x".repeat(8193)))
         assertEquals(true, isOverTextLimit("👍".repeat(2049)))
         assertEquals(false, isOverTextLimit("  "))
+    }
+
+    @Test
+    fun anUnreachableServerIsNotShownAsAnAddress() {
+        val raw = "home transport: error sending request for url (http://127.0.0.1:8080/v1/groups/ab/accept)"
+        assertEquals("Couldn't reach the home server. Check the address and try again.", friendlyErrorMessage(Exception(raw)))
     }
 }

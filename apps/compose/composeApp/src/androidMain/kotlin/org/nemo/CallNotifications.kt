@@ -21,14 +21,10 @@ import android.util.Log
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.material3.Surface
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -128,6 +124,9 @@ internal actual fun onCallChanged(client: NemoClient, previous: CallView?, next:
     }
 }
 
+@Composable
+internal actual fun CallAlert(call: CallScreen?) = Unit
+
 private fun stopFailedCall(ctx: Context, store: NemoVaultStore, call: CallView) {
     CoroutineScope(Dispatchers.Main).launch {
         Toast.makeText(ctx, "Could not start call audio", Toast.LENGTH_SHORT).show()
@@ -155,13 +154,11 @@ internal class CallActivity : ComponentActivity() {
                 LaunchedEffect(Unit) { finish() }
             } else {
                 NemoTheme(theme, {}) {
-                    Surface {
-                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            CallControls(store, current, autoAnswer = answer) { message ->
-                                Toast.makeText(this@CallActivity, message, Toast.LENGTH_SHORT).show()
-                            }
-                        }
-                    }
+                    CallPage(
+                        rememberCallScreen(store, current, autoAnswer = answer) { message ->
+                            Toast.makeText(this@CallActivity, message, Toast.LENGTH_SHORT).show()
+                        },
+                    )
                 }
             }
         }
@@ -202,7 +199,7 @@ internal class CallService : Service() {
         try {
             val notification = callNotification(this, call, call.title(store))
             startForeground(ACTIVE_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
-            CallAudio.start(this, store.client)
+            CallAudio.start(this, store.client, store.sound)
         } catch (_: RuntimeException) {
             stopFailedCall(applicationContext, store, call)
             stopSelf(startId)

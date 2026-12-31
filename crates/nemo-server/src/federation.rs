@@ -1,6 +1,6 @@
 //! S2S hop (phase 5). In-process `pump` is for tests; the mTLS listener is `s2s.rs`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use nemo_wire::envelope::OuterEnvelope;
 use nemo_wire::hpke::ENCAP_LEN;
@@ -16,6 +16,13 @@ use crate::home::{HomeServer, HPKE_ENC_WINDOW};
 pub const PEER_RATE_PER_SEC: u32 = 100;
 pub const OUTBOUND_MAX_AGE_SECS: u64 = 14 * 24 * 3600;
 pub const BACKOFF_CAP_SECS: u64 = 300;
+/// How long a refused row is retried. `fail` names no cause, so a full rate
+/// window looks the same as a dead capability; the window clears, the
+/// capability does not.
+pub const REFUSED_RETRY_SECS: u64 = 3600;
+/// Cap on the backoff of a refused row that others wait behind. One row per
+/// lane is retried, so it can be tried often.
+pub const LANE_BACKOFF_CAP_SECS: u64 = 15;
 
 #[derive(Clone, Debug)]
 pub struct PeerState {
@@ -65,6 +72,66 @@ pub struct OutboundRow {
     pub enqueued_at: u64,
     pub next_attempt: u64,
     pub backoff_secs: u64,
+    /// Rows for one destination and lane are delivered in order: one that has
+    /// to wait holds back those behind it. Group members need this, since the
+    /// first Commit of an epoch counts. Without a lane, order is free.
+    pub lane: Option<[u8; KEY_LEN]>,
+    /// First `fail` for this row. In-memory only: a restart starts the
+    /// [`REFUSED_RETRY_SECS`] window again.
+    pub refused_since: Option<u64>,
+}
+
+impl OutboundRow {
+    pub(crate) fn back_off(&mut self, now: u64) {
+        self.backoff_secs = self.backoff_secs.saturating_mul(2).min(BACKOFF_CAP_SECS);
+        self.next_attempt = now.saturating_add(self.backoff_secs);
+    }
+
+    /// The peer answered `fail`. Returns false once the row should be dropped.
+    pub(crate) fn refused(&mut self, now: u64) -> bool {
+        match self.refused_since {
+            Some(since) if now.saturating_sub(since) >= REFUSED_RETRY_SECS => return false,
+            Some(_) => {}
+            None => {
+                // Earlier backoff counted lost connections, not refusals.
+                self.refused_since = Some(now);
+                self.backoff_secs = 1;
+            }
+        }
+        self.back_off(now);
+        if self.lane.is_some() {
+            self.backoff_secs = self.backoff_secs.min(LANE_BACKOFF_CAP_SECS);
+            self.next_attempt = now.saturating_add(self.backoff_secs);
+        }
+        true
+    }
+}
+
+/// The rows that may be sent now, in queue order.
+pub(crate) fn due(rows: &[OutboundRow], now: u64) -> impl Iterator<Item = &OutboundRow> {
+    let mut held = HashSet::new();
+    rows.iter().filter(move |r| {
+        let waits = r.next_attempt > now;
+        match r.lane {
+            Some(lane) if waits => {
+                held.insert((r.dest, lane));
+                false
+            }
+            Some(lane) => !held.contains(&(r.dest, lane)),
+            None => !waits,
+        }
+    })
+}
+
+/// Drop a row that was refused for too long, and those waiting behind it: they
+/// go to the same member, who is gone.
+pub(crate) fn drop_refused(home: &mut HomeServer, row: &OutboundRow) {
+    let ciphertext = &row.outer.hpke_ciphertext;
+    home.outbound.retain(|r| {
+        r.dest != row.dest
+            || (r.outer.hpke_ciphertext != *ciphertext && (r.lane.is_none() || r.lane != row.lane))
+    });
+    home.mark_outbound_dirty();
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -139,6 +206,7 @@ pub fn pump(from: &mut HomeServer, to: &mut HomeServer) -> Result<PumpStats> {
 
     let now = from.now;
     let mut stats = PumpStats::default();
+    let mut held = HashSet::new();
     let mut i = 0;
     while i < from.outbound.len() {
         if from.outbound[i].dest != dest {
@@ -151,7 +219,9 @@ pub fn pump(from: &mut HomeServer, to: &mut HomeServer) -> Result<PumpStats> {
             stats.expired += 1;
             continue;
         }
-        if from.outbound[i].next_attempt > now {
+        let lane = from.outbound[i].lane;
+        if from.outbound[i].next_attempt > now || lane.is_some_and(|l| held.contains(&l)) {
+            held.extend(lane);
             stats.deferred += 1;
             i += 1;
             continue;
@@ -163,25 +233,28 @@ pub fn pump(from: &mut HomeServer, to: &mut HomeServer) -> Result<PumpStats> {
                 from.mark_outbound_dirty();
                 stats.delivered += 1;
             }
-            Err(ServerError::Denied) | Err(ServerError::PeerRefused) => {
+            Err(ServerError::Denied) => {
+                if from.outbound[i].refused(now) {
+                    held.extend(lane);
+                    from.mark_outbound_dirty();
+                    i += 1;
+                } else {
+                    drop_refused(from, &row);
+                }
+                stats.failed += 1;
+            }
+            Err(ServerError::PeerRefused) => {
                 from.outbound.remove(i);
                 from.mark_outbound_dirty();
                 stats.failed += 1;
             }
-            Err(ServerError::CounterGap) => {
-                reset_link(from, dest);
-                reset_link(to, from.server_id());
-                let back = from.outbound[i].backoff_secs;
-                from.outbound[i].backoff_secs = (back.saturating_mul(2)).min(BACKOFF_CAP_SECS);
-                from.outbound[i].next_attempt = now.saturating_add(from.outbound[i].backoff_secs);
-                from.mark_outbound_dirty();
-                stats.failed += 1;
-                i += 1;
-            }
-            Err(_) => {
-                let back = from.outbound[i].backoff_secs;
-                from.outbound[i].backoff_secs = (back.saturating_mul(2)).min(BACKOFF_CAP_SECS);
-                from.outbound[i].next_attempt = now.saturating_add(from.outbound[i].backoff_secs);
+            Err(e) => {
+                if matches!(e, ServerError::CounterGap) {
+                    reset_link(from, dest);
+                    reset_link(to, from.server_id());
+                }
+                held.extend(lane);
+                from.outbound[i].back_off(now);
                 from.mark_outbound_dirty();
                 stats.failed += 1;
                 i += 1;

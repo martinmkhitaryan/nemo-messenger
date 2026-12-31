@@ -5,6 +5,8 @@ import androidx.compose.runtime.rememberUpdatedState
 import uniffi.nemo.NemoClient
 import java.io.File
 
+internal actual val hasNotifyModes: Boolean = false
+
 internal actual fun loadNotifyMode(): NemoNotifyMode {
     val raw = notifyFile().takeIf { it.isFile }?.readText()?.trim().orEmpty()
     // Foreground is the default: real-time delivery unless the user opts out.
@@ -18,7 +20,7 @@ internal actual fun saveNotifyMode(mode: NemoNotifyMode) {
     file.writeText(mode.name)
 }
 
-private fun notifyFile(): File = File(System.getProperty("user.home"), ".local/share/nemo/notify_mode")
+private fun notifyFile(): File = File(dataDir, "notify_mode")
 
 /** Desktop has no background delivery: the app syncs only while it runs. */
 internal actual fun applyNotifyMode(mode: NemoNotifyMode) {

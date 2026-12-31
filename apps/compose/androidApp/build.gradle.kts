@@ -17,19 +17,29 @@ android {
         applicationId = "org.nemo"
         minSdk = 35
         targetSdk = 36
-        versionCode = 20
-        versionName = "0.5.3"
+        versionCode = 21
+        versionName = "0.6.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_11
         targetCompatibility = JavaVersion.VERSION_11
     }
-    // Local/dev only: sign release with the debug key so sideload works.
-    // Replace with a real release keystore before Play / wide distribution.
+    // Android installs an update only when it is signed with the same key. The
+    // debug key is different on every machine, so published builds need their
+    // own: see docs/testing.md. Local builds fall back to the debug key.
+    val keystore = System.getenv("NEMO_ANDROID_KEYSTORE").orEmpty()
+    if (keystore.isNotEmpty()) {
+        signingConfigs.create("release") {
+            storeFile = file(keystore)
+            storePassword = System.getenv("NEMO_ANDROID_KEYSTORE_PASSWORD")
+            keyAlias = System.getenv("NEMO_ANDROID_KEY_ALIAS")
+            keyPassword = System.getenv("NEMO_ANDROID_KEY_PASSWORD")
+        }
+    }
     buildTypes {
         release {
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName(if (keystore.isEmpty()) "debug" else "release")
         }
     }
     // One APK per CPU ABI so phones don't ship the emulator .so (and vice versa).

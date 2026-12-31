@@ -12,12 +12,15 @@ plugins {
 }
 
 group = "org.nemo"
-version = "0.5.3"
+version = "0.6.0"
 
 val repoRoot = rootProject.projectDir.parentFile.parentFile
 val ffiDebugDir = repoRoot.resolve("target/debug")
 val ffiReleaseDir = repoRoot.resolve("target/release")
-val ffiLibDir = ffiDebugDir // desktopTest + default JNA path
+val engineLibName: String = System.mapLibraryName("nemo_ffi")
+val onMac = System.getProperty("os.name").startsWith("Mac")
+val minMacVersion = "12.0"
+val engineResources = layout.buildDirectory.dir("engine")
 val jniLibsDir = project.layout.projectDirectory.dir("src/androidMain/jniLibs")
 
 kotlin {
@@ -117,8 +120,12 @@ compose.desktop {
         }
         nativeDistributions {
             targetFormats(TargetFormat.Deb)
-            packageName = "nemo-messenger"
-            packageVersion = "0.5.3"
+            // The engine travels inside the app; locateEngine() finds it there.
+            appResourcesRootDir.set(engineResources)
+            // From `./gradlew suggestRuntimeModules`.
+            modules("java.instrument", "jdk.unsupported")
+            packageName = if (onMac) "Nemo" else "nemo-messenger"
+            packageVersion = "0.6.0"
             description = "Nemo Messenger"
             vendor = "Nemo"
             copyright = "Copyright (c) 2026 Martin Mkhitaryan. AGPL-3.0-only."
@@ -126,6 +133,21 @@ compose.desktop {
                 debMaintainer = "nemo"
                 menuGroup = "Network"
                 iconFile.set(project.file("src/desktopMain/resources/nemo_logo_512.png"))
+            }
+            macOS {
+                bundleID = "org.nemo.messenger"
+                // macOS does not accept a version that starts with 0: 0.6.0 becomes 1.6.0.
+                packageVersion = version.toString().replaceFirst(Regex("^0\\."), "1.")
+                minimumSystemVersion = minMacVersion
+                appCategory = "public.app-category.social-networking"
+                iconFile.set(project.file("packaging/nemo.icns"))
+                entitlementsFile.set(project.file("packaging/entitlements.plist"))
+                infoPlist {
+                    extraKeysRawXml = """
+                        <key>NSMicrophoneUsageDescription</key>
+                        <string>Nemo uses the microphone for voice calls.</string>
+                    """.trimIndent()
+                }
             }
         }
     }
@@ -170,6 +192,12 @@ tasks.register<Exec>("cargoBuildFfiRelease") {
     group = "nemo"
     workingDir = repoRoot
     environment("CARGO_TARGET_DIR", repoRoot.resolve("target").absolutePath)
+    if (onMac) {
+        environment("MACOSX_DEPLOYMENT_TARGET", minMacVersion)
+        // Hide Homebrew's libraries. An engine linked to them would only start
+        // on Macs that have them too.
+        environment("PKG_CONFIG_LIBDIR", layout.buildDirectory.dir("no-pkg-config").get().asFile.absolutePath)
+    }
     commandLine("cargo", "build", "--release", "-p", "nemo-ffi", "-p", "nemo-server")
 }
 
@@ -228,7 +256,7 @@ tasks.register<Exec>("generateUniffi") {
         "--",
         "generate",
         "--library",
-        "target/debug/libnemo_ffi.so",
+        "target/debug/$engineLibName",
         "--language",
         "kotlin",
         "--out-dir",
@@ -237,11 +265,33 @@ tasks.register<Exec>("generateUniffi") {
     )
 }
 
+val stageEngine = tasks.register<Copy>("stageEngine") {
+    group = "nemo"
+    dependsOn("cargoBuildFfiRelease")
+    from(ffiReleaseDir) { include(engineLibName) }
+    into(engineResources.map { it.dir("common") })
+}
+
+// Not TargetFormat.Dmg: jpackage signs the app again without our entitlements,
+// and leaves out the Applications shortcut when it cannot script the Finder.
+tasks.register<Exec>("packageDmg") {
+    group = "nemo"
+    dependsOn("createDistributable")
+    val binaries = layout.buildDirectory.dir("compose/binaries/main").get().asFile
+    commandLine(
+        repoRoot.resolve("scripts/package-mac-dmg.sh").absolutePath,
+        binaries.resolve("app/Nemo.app").absolutePath,
+        binaries.resolve("dmg/Nemo-$version.dmg").absolutePath,
+    )
+}
+
 afterEvaluate {
     tasks.named<Test>("desktopTest") {
         dependsOn("cargoBuildFfi")
+        inputs.file(ffiDebugDir.resolve(engineLibName)).withPropertyName("nemoEngine")
         systemProperty("jna.library.path", ffiDebugDir.absolutePath)
         environment("jna.library.path", ffiDebugDir.absolutePath)
+        environment("NEMO_BIND_DIR", layout.buildDirectory.dir("test-binds").get().asFile.absolutePath)
     }
     fun org.gradle.api.tasks.JavaExec.withFfi(dir: java.io.File, cargoTask: String) {
         dependsOn(cargoTask)
@@ -249,6 +299,15 @@ afterEvaluate {
         environment("jna.library.path", dir.absolutePath)
         jvmArgs = (jvmArgs ?: emptyList()).filterNot { it.startsWith("-Djna.library.path=") } +
             "-Djna.library.path=${dir.absolutePath}"
+        // Run a copy: the app loads its classes as it needs them, and crashed when
+        // a build replaced them under the open window.
+        val copies = temporaryDir
+        val built = layout.buildDirectory.get().asFile
+        doFirst {
+            copies.listFiles()?.forEach { it.deleteRecursively() }
+            val copy = copies.resolve(System.nanoTime().toString())
+            classpath = files(classpath.map { if (it.startsWith(built)) it.copyTo(copy.resolve(it.name)) else it })
+        }
     }
     tasks.findByName("run")?.let { (it as org.gradle.api.tasks.JavaExec).withFfi(ffiDebugDir, "cargoBuildFfi") }
     tasks.findByName("runRelease")?.let {
@@ -264,10 +323,15 @@ afterEvaluate {
             it.name.startsWith("packageUber") ||
             it.name.startsWith("packageDistribution") ||
             it.name.startsWith("packageRelease") ||
-            it.name.startsWith("createReleaseDistributable") ||
-            it.name == "runReleaseDistributable" ||
-            it.name == "runDistributable"
-    }.configureEach { dependsOn("cargoBuildFfiRelease") }
+            it.name == "createDistributable" ||
+            it.name == "createReleaseDistributable"
+    }.configureEach {
+        dependsOn(stageEngine)
+        // Without this, a change to the engine alone packages the old one again.
+        inputs.dir(engineResources).withPropertyName("nemoEngine")
+    }
+    // `run` needs this task too, but not a release build of the engine.
+    tasks.named("prepareAppResources") { mustRunAfter(stageEngine) }
     tasks.matching { it.name.contains("AndroidTest") && it.name.startsWith("connected") }.configureEach {
         dependsOn("cargoNdkFfi")
     }

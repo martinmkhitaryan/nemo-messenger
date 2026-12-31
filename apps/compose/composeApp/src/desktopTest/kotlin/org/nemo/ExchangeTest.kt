@@ -12,8 +12,8 @@ class ExchangeTest {
     @Test
     fun twoVaultDirsExchangeTextViaLocalServer() {
         val root = repoRoot()
-        val lib = File(root, "target/debug/libnemo_ffi.so")
-        assertTrue(lib.isFile, "build nemo-ffi first (libnemo_ffi.so)")
+        val lib = File(root, "target/debug/$engineLibName")
+        assertTrue(lib.isFile, "build nemo-ffi first ($engineLibName)")
         System.setProperty("jna.library.path", lib.parentFile.absolutePath)
 
         val server = File(root, "target/debug/nemo-server")
@@ -57,11 +57,29 @@ class ExchangeTest {
             assertEquals("note.txt", file[0].fileName)
             assertEquals("hello file", file[0].fileBytes.decodeToString())
 
+            // The Add panel: a new group invites a contact, who answers from their side.
+            val stranger = "00".repeat(32)
+            val group = right.createGroup("crew")
+            val invites = right.inviteToGroup(group, listOf(leftId, stranger))
+            assertEquals(listOf(leftId), invites.sent.map { it.convId })
+            assertEquals(listOf(stranger), invites.missed)
+            val invite = left.fetchNow().single().text
+            assertEquals(NemoLink.Invite(invite), readLink("Join us: $invite", left.fingerprint(), left::previewContact))
+            val request = left.joinRequestFor(invite)
+            assertTrue(isJoinRequestUri(request))
+            // An invite works once, so sending it again must not accept it again.
+            assertEquals(request, left.joinRequestFor(request))
+            left.sendText(right.identityIdHex(), request)
+            right.admitJoin(right.fetchNow().single().text)
+            assertEquals(2, right.groupMembers(group).size)
+            left.fetchNow()
+
             left.close()
             right.close()
 
             val left2 = NemoClient.openAt(leftDir.absolutePath, pass, ByteArray(0))
             val right2 = NemoClient.openAt(rightDir.absolutePath, pass, ByteArray(0))
+            assertEquals(home, left2.homeUrl())
             right2.sendText(leftId, "still there")
             val second = left2.fetchNow()
             assertEquals(1, second.size)
@@ -79,8 +97,8 @@ class ExchangeTest {
     @Test
     fun threeClientsGroupJoinRestartAndRemove() {
         val root = repoRoot()
-        val lib = File(root, "target/debug/libnemo_ffi.so")
-        assertTrue(lib.isFile, "build nemo-ffi first (libnemo_ffi.so)")
+        val lib = File(root, "target/debug/$engineLibName")
+        assertTrue(lib.isFile, "build nemo-ffi first ($engineLibName)")
         System.setProperty("jna.library.path", lib.parentFile.absolutePath)
 
         val server = File(root, "target/debug/nemo-server")
@@ -162,8 +180,8 @@ class ExchangeTest {
     @Test
     fun groupJoinRelayViaOneToOneText() {
         val root = repoRoot()
-        val lib = File(root, "target/debug/libnemo_ffi.so")
-        assertTrue(lib.isFile, "build nemo-ffi first (libnemo_ffi.so)")
+        val lib = File(root, "target/debug/$engineLibName")
+        assertTrue(lib.isFile, "build nemo-ffi first ($engineLibName)")
         System.setProperty("jna.library.path", lib.parentFile.absolutePath)
 
         val server = File(root, "target/debug/nemo-server")

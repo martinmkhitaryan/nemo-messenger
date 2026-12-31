@@ -31,9 +31,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.snapshots.SnapshotStateMap
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.testTag
@@ -517,23 +515,20 @@ internal fun FloatingChatDate(
 internal fun DatedMessageItem(
     row: DisplayRow,
     chronoIndex: Int,
+    /** Index of the row right after the "Unread messages" marker, which ends a run. */
+    firstUnread: Int?,
     messages: List<DisplayRow>,
     outgoing: Map<String, Boolean>,
     outgoingStatus: Map<String, OutgoingStatus>,
     floatingDate: FloatingDateUiState,
-    seedDone: Boolean,
-    knownKeys: MutableSet<String>,
-    useFlyMorph: Boolean,
-    flyingKeys: Set<String>,
-    overlayRoot: LayoutCoordinates?,
-    flyTargets: MutableMap<String, Rect>,
-    onReact: (DisplayRow) -> Unit,
+    moves: ListMoves,
+    /** Height of the messages that came in together with a new one. */
+    room: () -> Int,
     onDelete: (DisplayRow) -> Unit,
     onSave: (DisplayRow) -> Unit,
     onAdmitJoin: ((DisplayRow) -> Unit)? = null,
     onAcceptInvite: ((DisplayRow) -> Unit)? = null,
-    acceptedInvites: Set<String> = emptySet(),
-    admittedJoins: Set<String> = emptySet(),
+    cardState: (DisplayRow) -> CardState = { CardState() },
     showSenderNames: Boolean = false,
     allMessages: List<DisplayRow> = messages,
     onReply: (DisplayRow) -> Unit = {},
@@ -541,32 +536,28 @@ internal fun DatedMessageItem(
     onPillLongClick: (DisplayRow) -> Unit = {},
     contacts: Map<String, String> = emptyMap(),
     onCopy: (DisplayRow) -> Unit = {},
-    onQuickReact: (DisplayRow, String) -> Unit = { _, _ -> },
+    onQuickReact: (DisplayRow, EmojiJump) -> Unit = { _, _ -> },
+    jump: EmojiJump? = null,
+    leaving: Boolean = false,
     readReceiptsEnabled: Boolean = true,
     onSeenBy: (DisplayRow) -> Unit = {},
+    modifier: Modifier = Modifier,
 ) {
     val key = outgoingMapKey(row)
     val mine = row.outgoing || outgoing[key] == true
-    val prevMine = messages.getOrNull(chronoIndex - 1)?.let { prev ->
-        prev.outgoing || outgoing[outgoingMapKey(prev)] == true
-    }
-    val nextMine = messages.getOrNull(chronoIndex + 1)?.let { next ->
-        next.outgoing || outgoing[outgoingMapKey(next)] == true
-    }
     val showDateHeader = floatingDate.dateNeedsHeader.getOrNull(chronoIndex) == true
     val dayKey = floatingDate.dateDayKeys.getOrNull(chronoIndex)
     val dayLabel = dayKey?.let { floatingDate.dayLabels[it] }
-    val nextStartsNewDay = messages.getOrNull(chronoIndex + 1)?.let { next ->
-        needsDateHeader(row.sentAt, next.sentAt)
-    } == true
-    val clusteredAbove = prevMine == mine && !showDateHeader
-    val clusteredBelow = nextMine == mine && !nextStartsNewDay
+    val clusteredAbove = chronoIndex != firstUnread &&
+        messages.getOrNull(chronoIndex - 1)?.let { sameRun(it, row, outgoing) } == true
+    val clusteredBelow = chronoIndex + 1 != firstUnread &&
+        messages.getOrNull(chronoIndex + 1)?.let { sameRun(row, it, outgoing) } == true
     val gap = if (showDateHeader) {
         2.dp
     } else if (clusteredAbove) {
-        2.dp
+        3.dp
     } else {
-        8.dp
+        12.dp
     }
     val listKey = messageListKey(row)
     // Scans over the thread, memoized per row: without this every bubble
@@ -575,13 +566,14 @@ internal fun DatedMessageItem(
         reactionsFor(allMessages, row.convId, row.convSeq, contacts)
     }
     val quote = remember(allMessages, row) { replyOriginal(allMessages, row) }
-    val isFlying = useFlyMorph && listKey in flyingKeys
-    val animateEnter = remember(listKey) {
-        val neu = seedDone && listKey !in knownKeys
-        if (neu) knownKeys.add(listKey)
-        neu
-    }
-    Column(Modifier.fillMaxWidth()) {
+    val status = outgoingStatus[key].takeIf { mine }
+    val isNew = remember(listKey) { listKey in moves.arrived }
+    Column(
+        modifier
+            .fillMaxWidth()
+            .steadyWithTime(showsTime(clusteredBelow, status), moves.active)
+            .arriving(listKey, moves, room),
+    ) {
         if (showDateHeader && dayKey != null && dayLabel != null) {
             ChatDateSeparator(
                 label = dayLabel,
@@ -590,24 +582,17 @@ internal fun DatedMessageItem(
                 onDisposed = { floatingDate.onHeaderDisposed(dayKey) },
             )
         }
+        if (isNotice(row)) {
+            NoticeLine(row, status, Modifier.padding(top = gap))
+            return@Column
+        }
         MessageBubble(
             row = row,
             mine = mine,
-            status = if (mine) outgoingStatus[key] else null,
+            status = status,
             clusteredAbove = clusteredAbove,
             clusteredBelow = clusteredBelow,
-            animateEnter = animateEnter && !isFlying,
-            conceal = isFlying,
-            onBubbleCoords = if (isFlying) {
-                { coords ->
-                    overlayRoot?.let { parent ->
-                        flyTargets[listKey] = boundsInParent(parent, coords)
-                    }
-                }
-            } else {
-                null
-            },
-            onReact = { onReact(row) },
+            isNew = isNew,
             onDelete = { onDelete(row) },
             onReply = { onReply(row) },
             pills = pills,
@@ -615,21 +600,20 @@ internal fun DatedMessageItem(
             onPillClick = { emoji -> onPillClick(row, emoji) },
             onPillLongClick = { onPillLongClick(row) },
             onCopy = { onCopy(row) },
-            onQuickReact = { emoji -> onQuickReact(row, emoji) },
+            onQuickReact = { onQuickReact(row, it) },
+            jump = jump?.takeIf { it.message == listKey },
+            leaving = leaving,
             contacts = contacts,
             onSave = { onSave(row) },
             onAdmitJoin = onAdmitJoin,
             onAcceptInvite = onAcceptInvite,
-            inviteAccepted = acceptedInvites.contains(messageListKey(row)),
-            joinAdmitted = admittedJoins.contains(messageListKey(row)),
+            card = cardState(row),
             showSenderNames = showSenderNames,
             onSeenBy = if (mine && showSenderNames && readReceiptsEnabled) {
                 { onSeenBy(row) }
             } else {
                 null
             },
-            // No animateItem: with reverseLayout, a new message shifts every
-            // visible index and placement animation makes the thread shake.
             modifier = Modifier.padding(top = gap),
         )
     }

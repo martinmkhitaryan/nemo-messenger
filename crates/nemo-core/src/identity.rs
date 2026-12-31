@@ -1,5 +1,6 @@
 //! One installation is one Ed25519 identity (ADR-0003). Revocation secret is not stored.
 
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -53,6 +54,10 @@ pub struct Installation {
     /// Unix seconds when the current signed prekey was minted.
     signed_pre_key_at: u64,
     binding_seq: u64,
+    /// One-time prekeys the current home is not known to hold: published to a
+    /// previous home, or the upload was never confirmed. The keys stay, because
+    /// someone may still use one, but they do not count as stock.
+    unlisted_prekeys: HashSet<u32>,
     pub(crate) mls_provider: OpenMlsRustCrypto,
     /// Crash-safety guard (not serialized). `dr_dirty` bumps on every Double
     /// Ratchet advance; `mark_persisted` sets `dr_persisted` to it after the
@@ -100,6 +105,7 @@ impl Installation {
             signed_pre_key_id: SignedPreKeyId::from(1u32),
             signed_pre_key_at: 0,
             binding_seq: 0,
+            unlisted_prekeys: HashSet::new(),
             mls_provider: OpenMlsRustCrypto::default(),
             dr_dirty: AtomicU64::new(0),
             dr_persisted: AtomicU64::new(0),
@@ -154,6 +160,7 @@ impl Installation {
             session_key: self.session_identity_key()?,
             recipient,
             signature: [0; 64],
+            home_host: None,
         };
         intro.signature = nemo_wire::sign::sign(
             &self.identity,
@@ -189,6 +196,10 @@ impl Installation {
 
     pub fn binding_seq(&self) -> u64 {
         self.binding_seq
+    }
+
+    pub(crate) fn set_binding_seq(&mut self, seq: u64) {
+        self.binding_seq = seq;
     }
 
     pub fn fingerprint(&self) -> String {
@@ -239,8 +250,22 @@ impl Installation {
         )?)
     }
 
+    /// Unused one-time prekeys the current home can hand out.
     pub fn unused_one_time_prekeys(&self) -> usize {
-        self.store.all_pre_key_ids().count()
+        self.store
+            .all_pre_key_ids()
+            .filter(|id| !self.unlisted_prekeys.contains(&u32::from(**id)))
+            .count()
+    }
+
+    /// The current home confirmed it stores this prekey.
+    pub(crate) fn prekey_listed(&mut self, prekey_id: u32) {
+        self.unlisted_prekeys.remove(&prekey_id);
+    }
+
+    /// A new home starts with no prekeys, whatever the previous one held.
+    pub(crate) fn unlist_prekeys(&mut self) {
+        self.unlisted_prekeys = self.store.all_pre_key_ids().map(|id| u32::from(*id)).collect();
     }
 
     pub fn needs_restock(&self) -> bool {
@@ -248,6 +273,7 @@ impl Installation {
     }
 
     /// Mint a discovery blob. Always includes a one-time EC prekey and a one-time Kyber prekey.
+    /// Counts as stock only after [`Self::prekey_listed`].
     pub fn mint_prekey(&mut self) -> Result<SignedPrekey> {
         let mut rng = rand09::rngs::OsRng.unwrap_err();
         let otpk_id = PreKeyId::from(self.next_pre_key_id);
@@ -257,6 +283,7 @@ impl Installation {
             self.store
                 .save_pre_key(otpk_id, &PreKeyRecord::new(otpk_id, &otpk)),
         )?;
+        self.unlisted_prekeys.insert(u32::from(otpk_id));
 
         let kyber_id = KyberPreKeyId::from(self.next_kyber_id);
         self.next_kyber_id = self.next_kyber_id.saturating_add(1);
@@ -291,7 +318,7 @@ impl Installation {
 
     pub fn restock(&mut self) -> Result<Vec<SignedPrekey>> {
         let mut out = Vec::new();
-        while self.unused_one_time_prekeys() < PREKEY_STOCK_TARGET {
+        while self.store.all_pre_key_ids().count() < PREKEY_STOCK_TARGET {
             out.push(self.mint_prekey()?);
         }
         Ok(out)
@@ -540,6 +567,15 @@ impl Installation {
     }
 
     pub fn encode_snapshot(&self) -> Result<Vec<u8>> {
+        // Used prekeys leave the store; drop their ids here so the set stays small.
+        let mut unlisted: Vec<u32> = self
+            .store
+            .all_pre_key_ids()
+            .map(|id| u32::from(*id))
+            .filter(|id| self.unlisted_prekeys.contains(id))
+            .collect();
+        unlisted.sort_unstable();
+        let unlisted = unlisted.into_iter().map(|id| Value::Uint(id.into())).collect();
         Ok(cbor::encode(&Value::Map(vec![
             (0, Value::Uint(1)),
             (1, Value::Bytes(self.identity.to_bytes().to_vec())),
@@ -550,6 +586,7 @@ impl Installation {
             (6, Value::Uint(u32::from(self.signed_pre_key_id) as u64)),
             (7, Value::Uint(self.binding_seq)),
             (8, Value::Uint(self.signed_pre_key_at)),
+            (9, Value::Array(unlisted)),
         ])))
     }
 
@@ -599,6 +636,17 @@ impl Installation {
             Some(v) => cbor::expect_uint(v).map_err(|_| CoreError::VaultCorrupt)?,
             None => 0,
         };
+        // Snapshots without field 9 counted prekeys the home may not have.
+        // Treating them all as unlisted publishes one fresh batch.
+        let unlisted_prekeys = match cbor::map_get_opt(&m, 9) {
+            Some(v) => cbor::expect_array(v)
+                .map_err(|_| CoreError::VaultCorrupt)?
+                .iter()
+                .map(|id| cbor::expect_uint(id).map(|id| id as u32))
+                .collect::<std::result::Result<_, _>>()
+                .map_err(|_| CoreError::VaultCorrupt)?,
+            None => store.all_pre_key_ids().map(|id| u32::from(*id)).collect(),
+        };
         let id = identity_id(&identity.verifying_key().to_bytes());
         let address = ProtocolAddress::new(hex_bytes(&id), bundle::device_id());
         Ok(Self {
@@ -611,6 +659,7 @@ impl Installation {
             signed_pre_key_id,
             signed_pre_key_at,
             binding_seq,
+            unlisted_prekeys,
             mls_provider: OpenMlsRustCrypto::default(),
             dr_dirty: AtomicU64::new(0),
             dr_persisted: AtomicU64::new(0),

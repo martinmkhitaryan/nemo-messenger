@@ -179,8 +179,8 @@ async fn flow_incremental_rounds(pool: &sqlx::PgPool) {
         .append(created.group_id, &created.cred, MessageType::MlsHandshake, vec![7, 7])
         .unwrap();
     assert_eq!(appended.seq, 1);
-    for outer in appended.outers {
-        home.enqueue(outer).unwrap();
+    for (member, outer) in appended.outers {
+        home.enqueue_fanout(member, outer).unwrap();
     }
     assert_eq!(home.mailbox_head(id), 2);
     home.note_group_membership(id, created.group_id);
@@ -328,12 +328,20 @@ async fn flow_queues_and_windows(pool: &sqlx::PgPool) {
     };
     let outbound_before = home.outbound_len();
     assert!(matches!(
-        home.enqueue(remote).unwrap(),
+        home.enqueue_fanout([7; KEY_LEN], remote.clone()).unwrap(),
         nemo_server::federation::Enqueue::Queued
     ));
     assert_eq!(home.outbound_len(), outbound_before + 1);
     let (mut home, mut groups) = reload(&pool, &mut home, &mut groups).await;
     assert_eq!(home.outbound_len(), outbound_before + 1);
+    // The next write rewrites the queue from what was loaded.
+    home.enqueue(remote).unwrap();
+    let (mut home, mut groups) = reload(&pool, &mut home, &mut groups).await;
+    let lanes: Vec<Option<Vec<u8>>> = sqlx::query_scalar("SELECT lane FROM outbound ORDER BY id")
+        .fetch_all(pool)
+        .await
+        .unwrap();
+    assert_eq!(lanes[outbound_before..], [Some(vec![7; KEY_LEN]), None]);
 
     // Fill the HPKE dedup window past its 1024-entry wrap, then reload.
     // (30 ingests/min per capability: rotate through fresh caps.)
@@ -393,13 +401,9 @@ async fn flow_token_gc(pool: &sqlx::PgPool) {
     home.now = base + 2 * 24 * 3600 + CONTACT_CAP_IDLE_SECS + 100;
     // Refresh newest use so it is not idle.
     home.ingest(&seal_for(&home, c_new, vec![4])).unwrap();
-    let swept = home.sweep_dead_tokens();
-    // s_res (7d reserved fuse) plus the two idle contacts. The two bare shares
-    // (s_expire, s_burn; 1d fuse) were already reclaimed by the opportunistic
-    // prune when c_new was minted at base+48h, so they are not re-counted here;
-    // c_new is the surviving newest contact. The end-state checks below confirm
-    // every dead token stays gone after reload, regardless of which sweep took it.
-    assert_eq!(swept, 3, "expected s_res + two idle contacts swept, got {swept}");
+    // Minting `c_new` on day 2 already swept the two shares without a
+    // reservation. Left: the reserved share and the two idle contacts.
+    assert_eq!(home.sweep_dead_tokens(), 3);
 
     let keys = home.identity_keys();
     pg::persist(pool, &mut home, &mut groups)
@@ -442,10 +446,98 @@ async fn flow_token_gc(pool: &sqlx::PgPool) {
         .expect("persist gc r3");
 }
 
+async fn count(pool: &sqlx::PgPool, sql: &'static str) -> i64 {
+    sqlx::query_scalar(sql).fetch_one(pool).await.expect(sql)
+}
+
+async fn flow_group_retention(pool: &sqlx::PgPool) {
+    const STREAM: &str = "SELECT count(*) FROM group_stream";
+    const FILES: &str = "SELECT count(*) FROM group_files";
+    let mut home = HomeServer::advertise("pg-test-retention".to_string(), 8443);
+    let mut groups = GroupHost::new();
+    let created = groups
+        .create_group(
+            [9; KEY_LEN],
+            FanoutTarget {
+                delivery_capability: [1; KEY_LEN],
+                home_hpke_public: home.hpke_public(),
+            },
+        )
+        .unwrap();
+    let (rows, files) = (count(pool, STREAM).await, count(pool, FILES).await);
+    let reserve = |token: u8| {
+        AttachmentReserve {
+            fetch_token: [token; KEY_LEN],
+            size_bucket: AttachmentSizeBucket::A1,
+            ttl_bucket: TtlBucket::DAY,
+        }
+        .encode()
+    };
+    let gid = created.group_id;
+    groups
+        .append(gid, &created.cred, MessageType::MlsApp, vec![1])
+        .unwrap();
+    groups
+        .append(gid, &created.cred, MessageType::AttachmentReserve, reserve(0xa1))
+        .unwrap();
+    pg::persist(pool, &mut home, &mut groups).await.expect("persist");
+    assert_eq!(count(pool, STREAM).await, rows + 2);
+    assert_eq!(count(pool, FILES).await, files + 1);
+
+    // A month later both rows and the expired file leave with the next append.
+    groups.now += nemo_server::group::STREAM_MAX_AGE_SECS + 1;
+    groups
+        .append(gid, &created.cred, MessageType::AttachmentReserve, reserve(0xa2))
+        .unwrap();
+    let (_, mut loaded) = reload(pool, &mut home, &mut groups).await;
+    assert_eq!(count(pool, STREAM).await, rows + 1);
+    assert_eq!(count(pool, FILES).await, files + 1);
+    // Sequence numbers keep counting.
+    let next = loaded
+        .append(gid, &created.cred, MessageType::MlsApp, vec![2])
+        .unwrap();
+    assert_eq!(next.seq, 4);
+}
+
+/// The key file came back from a backup, the database did not.
+async fn flow_restored_key_file(pool: &sqlx::PgPool) {
+    let path = std::env::temp_dir().join(format!("nemo-restored-{}.key", rand::random::<u64>()));
+    let wipe = "DELETE FROM server_identity";
+    sqlx::query(wipe).execute(pool).await.unwrap();
+    let (first, _) = pg::load_or_init(pool, "pg-test-restore", 8443, &path)
+        .await
+        .expect("first start");
+    sqlx::query(wipe).execute(pool).await.unwrap();
+
+    let (mut home, mut groups) = pg::load_or_init(pool, "pg-test-restore", 8443, &path)
+        .await
+        .expect("restored start");
+    assert_eq!(home.server_id(), first.server_id());
+    let sk = SigningKey::generate(&mut rand::rng());
+    let pk = sk.verifying_key().to_bytes();
+    let id = identity_id(&pk);
+    home.register(id, pk).unwrap();
+    let cap = home.mint_contact_capability(id).unwrap();
+    pg::persist(pool, &mut home, &mut groups).await.expect("persist");
+
+    let (home, _) = pg::load_or_init(pool, "pg-test-restore", 8443, &path)
+        .await
+        .expect("second start");
+    assert_eq!(home.capability_mailbox(&cap), Some(id));
+
+    // A database already in that state gets its accounts back.
+    sqlx::query(wipe).execute(pool).await.unwrap();
+    let (home, _) = pg::load_or_init(pool, "pg-test-restore", 8443, &path)
+        .await
+        .expect("healed start");
+    assert_eq!(home.capability_mailbox(&cap), Some(id));
+    let _ = std::fs::remove_file(&path);
+}
+
 /// B8: a batch larger than one INSERT chunk must persist as several statements.
-/// Sized past Postgres's 65535-bind ceiling for the 5-bind outbound batcher
-/// (>13107 rows), so pre-fix (single statement) this errored; post-fix it
-/// round-trips as chunks.
+/// At 6 binds per outbound row (dest, cbor, enqueued_at, next_attempt, backoff,
+/// lane), a single 13_200-row statement would blow past Postgres's 65535-param
+/// ceiling; pre-fix that errored, post-fix it round-trips as fixed-size chunks.
 async fn flow_b8_chunked_outbound(pool: &sqlx::PgPool) {
     let mut home = HomeServer::advertise("pg-test-b8".to_string(), 8443);
     let mut groups = GroupHost::new();
@@ -470,7 +562,7 @@ async fn flow_b8_chunked_outbound(pool: &sqlx::PgPool) {
     }
     let before = home.outbound_len();
     assert_eq!(before, n);
-    let (home, _) = reload(&pool, &mut home, &mut groups).await;
+    let (home, _) = reload(pool, &mut home, &mut groups).await;
     assert_eq!(home.outbound_len(), before);
 }
 
@@ -487,5 +579,7 @@ async fn postgres_incremental_persist() {
     flow_incremental_rounds(&pool).await;
     flow_queues_and_windows(&pool).await;
     flow_token_gc(&pool).await;
+    flow_group_retention(&pool).await;
+    flow_restored_key_file(&pool).await;
     flow_b8_chunked_outbound(&pool).await;
 }

@@ -14,6 +14,7 @@ use subtle::ConstantTimeEq;
 use crate::error::{Result, ServerError};
 use crate::home::random_token;
 
+/// Past this, or past [`STREAM_MAX_AGE_SECS`], the oldest rows go (ADR-0031).
 pub const STREAM_MAX_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 /// Live group file blobs (reserved or uploaded, unexpired). Distinct from the stream cap.
 pub const FILE_BUDGET_BYTES: u64 = 4 * 1024 * 1024 * 1024;
@@ -72,7 +73,8 @@ pub struct PendingLookup {
 #[derive(Clone, Debug)]
 pub struct StreamAppend {
     pub seq: u64,
-    pub outers: Vec<OuterEnvelope>,
+    /// One copy per member, with the credential it is for.
+    pub outers: Vec<([u8; KEY_LEN], OuterEnvelope)>,
 }
 
 pub(crate) struct CredRecord {
@@ -607,6 +609,7 @@ impl GroupHost {
         idem: Option<[u8; KEY_LEN]>,
     ) -> Result<StreamAppend> {
         let reserve = AttachmentReserve::decode(&body)?;
+        self.evict_expired_files();
         if self.files.contains_key(&reserve.fetch_token) {
             return Err(ServerError::Denied);
         }
@@ -739,14 +742,16 @@ impl GroupHost {
         });
         self.dirty.groups.insert(group_id);
         self.dirty.stream_new.push((group_id, seq));
-        let targets: Vec<FanoutTarget> = g
+        // 0.6.0 lane: carry each copy's member id so the outbound row is tagged
+        // with the credential it is for (per-member fan-out ordering/dedup).
+        let targets: Vec<([u8; KEY_LEN], FanoutTarget)> = g
             .creds
-            .values()
-            .filter(|rec| rec.live && rec.fanout.is_some())
-            .filter_map(|rec| rec.fanout.clone())
+            .iter()
+            .filter(|(_, rec)| rec.live)
+            .filter_map(|(id, rec)| Some((*id, rec.fanout.clone()?)))
             .collect();
         let mut outers = Vec::new();
-        for t in targets {
+        for (member, t) in targets {
             // #3: with a client idempotency token, derive each fanned-out
             // inner's token deterministically from it so a retry (even after a
             // restart, where the in-memory seen-token set is gone) produces the
@@ -762,7 +767,7 @@ impl GroupHost {
                 idempotency_token,
                 padded_message: nemo_wire::PaddedMessage::pad(type_, body.clone())?,
             };
-            outers.push(seal_to_server(&t.home_hpke_public, &inner)?);
+            outers.push((member, seal_to_server(&t.home_hpke_public, &inner)?));
         }
         Ok(StreamAppend { seq, outers })
     }
@@ -877,7 +882,7 @@ impl GroupHost {
         self.groups.get(&group_id).map(|g| g.invites.len()).unwrap_or(0)
     }
 
-    fn authorize_live(&self, group_id: GroupId, cred: &MemberCred) -> Result<()> {
+    pub(crate) fn authorize_live(&self, group_id: GroupId, cred: &MemberCred) -> Result<()> {
         let Some(g) = self.groups.get(&group_id) else {
             dummy_scan();
             return Err(ServerError::Denied);

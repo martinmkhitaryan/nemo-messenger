@@ -136,7 +136,8 @@ fn display_roundtrip_keeps_group_names() {
     let mut nicks = HashMap::new();
     nicks.insert("id-a".to_string(), "Alice".to_string());
     let mut timers = HashMap::new();
-    timers.insert("id-a".to_string(), 60u64);
+    let log = vec![(4, 60), (9, 0), (12, 3600)];
+    timers.insert("id-a".to_string(), log.clone());
     let mut groups = HashMap::new();
     groups.insert("gid-1".to_string(), "crew".to_string());
     vault.save_display(&nicks, &timers, &groups).unwrap();
@@ -144,7 +145,101 @@ fn display_roundtrip_keeps_group_names() {
     let (vault, _) = Vault::open(&dir, "correct horse").unwrap();
     let (n, t, g) = vault.load_display().unwrap();
     assert_eq!(n.get("id-a").map(String::as_str), Some("Alice"));
-    assert_eq!(t.get("id-a"), Some(&60u64));
+    assert_eq!(t.get("id-a"), Some(&log));
     assert_eq!(g.get("gid-1").map(String::as_str), Some("crew"));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn several_saves_are_one() {
+    use std::collections::HashMap;
+    let dir = temp_dir();
+    let (install, _) = Installation::create().unwrap();
+    let vault = Vault::create(&dir, "correct horse", &install).unwrap();
+    let nicks = |name: &str| HashMap::from([("id".to_string(), name.to_string())]);
+    let save = |name: &str| vault.save_display(&nicks(name), &HashMap::new(), &HashMap::new());
+    vault.in_transaction(|_| save("before")).unwrap();
+    // The second half fails, as it would if the app were killed here.
+    let failed: Result<(), CoreError> = vault.in_transaction(|_| {
+        save("half")?;
+        Err(CoreError::VaultCorrupt)
+    });
+    failed.unwrap_err();
+    assert_eq!(vault.load_display().unwrap().0, nicks("before"));
+    vault.in_transaction(|_| save("after")).unwrap();
+    assert_eq!(vault.load_display().unwrap().0, nicks("after"));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn unfinished_group_work_roundtrips() {
+    use nemo_core::{FileMeta, GroupChange, GroupOp, GroupOutbox, Joining, PendingFile};
+    use nemo_wire::envelope::{InnerEnvelope, MessageType, PaddedMessage, TtlBucket};
+    let dir = temp_dir();
+    let (install, _) = Installation::create().unwrap();
+    let vault = Vault::create(&dir, "correct horse", &install).unwrap();
+    assert!(vault.load_group_outboxes().unwrap().is_empty());
+    assert!(vault.load_pending_files().unwrap().is_empty());
+    let ops = [
+        GroupOp::Update,
+        GroupOp::Add {
+            key_package: vec![1, 2],
+            credential_id: [3; 32],
+            hpke: [4; 32],
+            cap: [5; 32],
+        },
+        GroupOp::Remove {
+            credential_id: [6; 32],
+        },
+    ];
+    for op in ops {
+        let outbox = GroupOutbox {
+            change: Some(GroupChange {
+                op,
+                body: vec![7],
+                welcome: vec![8, 9],
+                tries: 2,
+                retry_at: 10,
+            }),
+            welcomes: vec![vec![11], vec![12, 13]],
+        };
+        vault.save_group_outboxes([(&[1; 32], &outbox)]).unwrap();
+        assert_eq!(vault.load_group_outboxes().unwrap()[&[1; 32]], outbox);
+    }
+    let file = PendingFile {
+        group_id: [1; 32],
+        token: [2; 32],
+        key: vec![3; 64],
+        meta: FileMeta {
+            name: "a.txt".into(),
+            mime: "text/plain".into(),
+            size: 4,
+        },
+        conv_seq: 5,
+        sent_at: 6,
+        reply_to: 7,
+        sender_id: "ab".into(),
+        since: 8,
+        tries: 9,
+        retry_at: 10,
+    };
+    vault.save_pending_files(std::slice::from_ref(&file)).unwrap();
+    assert_eq!(vault.load_pending_files().unwrap(), [file]);
+
+    assert_eq!(vault.load_joining().unwrap(), Joining::default());
+    let joining = Joining {
+        early: vec![InnerEnvelope {
+            delivery_capability: [1; 32],
+            ttl_bucket: TtlBucket::DEFAULT,
+            idempotency_token: [2; 32],
+            padded_message: PaddedMessage::pad(MessageType::MlsApp, vec![3; 200]).unwrap(),
+        }],
+        names: [([4; 32], "crew".into())].into(),
+    };
+    vault.save_joining(&joining).unwrap();
+    let loaded = vault.load_joining().unwrap();
+    assert_eq!(loaded.names, joining.names);
+    let bytes = |j: &Joining| j.early[0].encode_padded().unwrap();
+    assert_eq!(bytes(&loaded), bytes(&joining));
     let _ = fs::remove_dir_all(&dir);
 }
