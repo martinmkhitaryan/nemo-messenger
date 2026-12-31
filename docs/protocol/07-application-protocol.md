@@ -66,7 +66,7 @@ A file that cannot be downloaded from the group host is tried again with growing
 
 ## 4. Disappearing messages
 
-After `seconds` from `sent_at` (sender claim) **or** from local display, whichever the setting defines: v1 is **from display**. Delete plaintext and message keys. Envelope `ttl_bucket` SHOULD be 2 or 1 so undelivered ciphertext dies. Not a confidentiality guarantee against the other party.
+After `seconds` from `sent_at` (sender claim) **or** from local display, whichever the setting defines: v1 is **from display**. Delete plaintext and message keys. Envelope `ttl_bucket` SHOULD be the shortest one that is not shorter than `seconds` (0 when `seconds` is more than a day), so undelivered ciphertext dies but a contact who is offline for less than the timer still gets the message. Not a confidentiality guarantee against the other party.
 
 A `disappear` setting applies to messages with a higher `conv_seq` than its own. It leaves earlier messages alone. Reactions disappear together with their target. `disappear` and `delete` themselves use the default `ttl_bucket`: a contact who is offline for a day must still get them.
 

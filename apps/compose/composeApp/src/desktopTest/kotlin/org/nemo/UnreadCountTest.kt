@@ -19,12 +19,9 @@ class UnreadCountTest {
     }
 
     @Test
-    fun incomingInviteCountsButRingingAcknowledgementDoesNot() {
-        val rows = listOf(
-            row(convSeq = 1UL, kind = "call_invite"),
-            row(convSeq = 2UL, kind = "call_ringing"),
-        )
-        assertEquals(1, unreadCount(CONV, rows, emptyMap()))
+    fun onlyMissedCallsCount() {
+        assertEquals(1, unreadCount(CONV, listOf(row(kind = "call_missed")), emptyMap()))
+        assertEquals(0, unreadCount(CONV, listOf(row(kind = "call_unanswered", outgoing = true)), emptyMap()))
     }
 
     @Test

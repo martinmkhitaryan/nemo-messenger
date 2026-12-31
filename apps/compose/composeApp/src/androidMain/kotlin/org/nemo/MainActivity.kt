@@ -184,6 +184,13 @@ actual fun copyToClipboard(text: String) {
     clipboard.setPrimaryClip(ClipData.newPlainText("nemo", text))
 }
 
+internal actual fun pasteFromClipboard(): String? {
+    val ctx = appContext ?: return null
+    val clipboard = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+    val clip = clipboard.primaryClip?.takeIf { it.itemCount > 0 } ?: return null
+    return clip.getItemAt(0).coerceToText(ctx)?.toString()
+}
+
 @Composable
 actual fun NemoBackHandler(enabled: Boolean, onBack: () -> Unit) {
     androidx.activity.compose.BackHandler(enabled = enabled, onBack = onBack)

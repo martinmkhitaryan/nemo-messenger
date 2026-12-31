@@ -94,6 +94,16 @@ pub struct GroupView {
     pub viewers: Vec<GroupViewer>,
 }
 
+/// One current member of a group. `name` is the local nickname, or empty.
+/// `credential_id` is what [`NemoClient::remove_group_member`] takes.
+#[derive(uniffi::Record, Clone, Debug, PartialEq, Eq)]
+pub struct GroupMember {
+    pub identity_id: String,
+    pub credential_id: String,
+    pub name: String,
+    pub is_self: bool,
+}
+
 /// Local nickname for a 1:1 contact. No keys.
 #[derive(uniffi::Record, Clone, Debug, PartialEq, Eq)]
 pub struct ContactRow {
@@ -148,6 +158,10 @@ struct PendingEntry {
     host: HostAccept,
 }
 
+/// Joins that wait to be admitted, by group id and credential id. Whoever
+/// accepts two invites to a group has two, and either can be the admitted one.
+type PendingJoins = HashMap<([u8; KEY_LEN], [u8; KEY_LEN]), PendingEntry>;
+
 /// Only current, actionable calls are exposed to the UI, never historical rows.
 #[derive(uniffi::Record, Clone, Debug, PartialEq, Eq)]
 pub struct CallView {
@@ -186,7 +200,7 @@ struct Inner {
     /// Each member sends one `read` inside MLS. Not a bubble.
     group_read: HashMap<String, HashMap<String, u64>>,
     groups: Vec<LiveGroup>,
-    pending: HashMap<[u8; KEY_LEN], PendingEntry>,
+    pending: PendingJoins,
     minted: HashMap<[u8; KEY_LEN], GroupInvite>,
     /// Names and messages of groups whose Welcome is still on its way.
     joining: Joining,
@@ -709,7 +723,7 @@ fn save_all(inner: &Inner, vault: &Vault) -> Result<(), FfiError> {
             let pending: Vec<_> = inner
                 .pending
                 .iter()
-                .map(|(gid, e)| (*gid, &e.pending, &e.host))
+                .map(|((gid, _), e)| (*gid, &e.pending, &e.host))
                 .collect();
             vault.save_pending(&pending)?;
             let invites: Vec<_> = inner.minted.values().cloned().collect();
@@ -959,7 +973,7 @@ enum MlsRowFate {
 fn apply_group_mailbox_row(
     session: &mut HomeSession<HttpHome>,
     groups: &mut Vec<LiveGroup>,
-    pending: &mut HashMap<[u8; KEY_LEN], PendingEntry>,
+    pending: &mut PendingJoins,
     joining: &mut Joining,
     inbox: &mut Vec<DisplayRow>,
     next_seq: &mut HashMap<String, u64>,
@@ -976,20 +990,22 @@ fn apply_group_mailbox_row(
         if let Ok(body) = mailbox::expect_type(&row.inner, MessageType::MlsHandshake) {
             if PendingJoin::is_welcome(body) {
                 let keys: Vec<_> = pending.keys().copied().collect();
-                for gid in keys {
-                    let matches = pending.get(&gid).is_some_and(|e| {
+                for key in keys {
+                    let gid = key.0;
+                    let matches = pending.get(&key).is_some_and(|e| {
                         e.pending
                             .welcome_matches(session.install.mls_provider(), body)
                     });
                     if !matches {
                         continue;
                     }
-                    let Some(entry) = pending.remove(&gid) else {
+                    let Some(entry) = pending.remove(&key) else {
                         continue;
                     };
                     let backup = entry.pending.encode().ok();
                     match entry.pending.join(session.install.mls_provider(), body) {
                         Ok(mls) => {
+                            pending.retain(|(other, _), _| *other != gid);
                             let live = HostGroup {
                                 group_id: gid,
                                 cred: entry.host.cred,
@@ -1032,7 +1048,7 @@ fn apply_group_mailbox_row(
                                     PendingJoin::decode(session.install.mls_provider(), &bytes)
                                 {
                                     pending.insert(
-                                        gid,
+                                        key,
                                         PendingEntry {
                                             pending: restored,
                                             host: entry.host,
@@ -2493,7 +2509,8 @@ impl NemoClient {
             _ => Vec::new(),
         };
         for (gid, pending, host) in pending_rows {
-            inner.pending.insert(gid, PendingEntry { pending, host });
+            let key = (gid, pending.credential_id);
+            inner.pending.insert(key, PendingEntry { pending, host });
         }
         if !expire_rows(&mut inner).is_empty() {
             persist(&inner)?;
@@ -2549,6 +2566,16 @@ impl NemoClient {
             PrivacyMode::High => "high".into(),
             PrivacyMode::Maximum => "maximum".into(),
         })
+    }
+
+    /// The home server this account is registered on.
+    pub fn home_url(&self) -> Result<String, FfiError> {
+        let inner = self.inner.lock().map_err(|_| lock_err())?;
+        match inner.state.as_ref() {
+            Some(ClientState::Registered(session)) => Ok(session.home_base.clone()),
+            Some(ClientState::Local(_)) => Err(CoreError::NotRegistered.into()),
+            None => Err(FfiError::Core("busy".into())),
+        }
     }
 
     /// Shown once at identity creation. Never stored in the vault.
@@ -2862,7 +2889,7 @@ impl NemoClient {
                 acc.invitee_binding,
             );
             pending.insert(
-                invite.group_id,
+                (invite.group_id, pending_join.credential_id),
                 PendingEntry {
                     pending: pending_join,
                     host: acc,
@@ -2877,7 +2904,18 @@ impl NemoClient {
     pub fn admit_join(&self, join_request_uri: String) -> Result<String, FfiError> {
         let req = parse_join_request(&join_request_uri)?;
         let mut inner = self.inner.lock().map_err(|_| lock_err())?;
-        let (invitee_id, credential_id) = {
+        finish_change(&mut inner, &req.group_id)?;
+        let (session, g) = group_parts(&mut inner, &req.group_id)?;
+        let invitee_pk =
+            Group::key_package_identity_pk(session.install.mls_provider(), &req.key_package)?;
+        let invitee_id = nemo_wire::identity_id(&invitee_pk);
+        // Someone who was invited twice sends two requests. An identity is one
+        // installation (ADR-0003), so a member never needs a second leaf.
+        if let Some(present) = g.mls.credential_id_for_identity(&invitee_id) {
+            persist(&inner)?;
+            return Ok(ids::to_hex(&present));
+        }
+        let credential_id = {
             let Inner {
                 state,
                 groups,
@@ -2889,9 +2927,6 @@ impl NemoClient {
                 Some(ClientState::Local(_)) => return Err(CoreError::NotRegistered.into()),
                 None => return Err(FfiError::Core("busy".into())),
             };
-            let invitee_pk =
-                Group::key_package_identity_pk(session.install.mls_provider(), &req.key_package)?;
-            let invitee_id = nemo_wire::identity_id(&invitee_pk);
             block_on(session.check_discovery_not_revoked(invitee_id, now_unix()))?;
             let host_cred = groups
                 .iter()
@@ -2922,9 +2957,8 @@ impl NemoClient {
                 proof.verify(&vk)?;
             }
             let _ = (minted, req.nonce, req.invitee_binding);
-            (invitee_id, looked.credential_id)
+            looked.credential_id
         };
-        finish_change(&mut inner, &req.group_id)?;
         {
             let (session, g) = group_parts(&mut inner, &req.group_id)?;
             // A key package that cannot be added must fail before the host
@@ -3335,6 +3369,42 @@ impl NemoClient {
             .into_iter()
             .map(|c| ids::to_hex(&c))
             .collect())
+    }
+
+    /// Current members for the group screen: this installation first, then
+    /// named contacts by name, then everybody else.
+    pub fn group_members(&self, group_id_hex: String) -> Result<Vec<GroupMember>, FfiError> {
+        let inner = self.inner.lock().map_err(|_| lock_err())?;
+        let id = parse_identity_id(&group_id_hex)?;
+        let g = inner
+            .groups
+            .iter()
+            .find(|g| g.host.group_id == id)
+            .ok_or_else(|| FfiError::Core("unknown group".into()))?;
+        let own = inner.install()?.identity_id();
+        let mut members: Vec<GroupMember> = g
+            .mls
+            .members()
+            .into_iter()
+            .map(|(identity, credential)| {
+                let identity_id = ids::to_hex(&identity);
+                GroupMember {
+                    name: inner.nicknames.get(&identity_id).cloned().unwrap_or_default(),
+                    is_self: identity == own,
+                    credential_id: ids::to_hex(&credential),
+                    identity_id,
+                }
+            })
+            .collect();
+        members.sort_by_cached_key(|m| {
+            (
+                !m.is_self,
+                m.name.is_empty(),
+                m.name.to_lowercase(),
+                m.identity_id.clone(),
+            )
+        });
+        Ok(members)
     }
 
     pub fn react(
@@ -3949,11 +4019,16 @@ fn push_file(
     row
 }
 
+/// How long the server keeps an undelivered message: the shortest bucket that
+/// is not shorter than the timer. A recipient who is offline for less than the
+/// timer must still get the message.
 fn ttl_for(disappear: &HashMap<String, TimerLog>, conv: &str) -> TtlBucket {
     match current_timer(disappear, conv) {
         0 => TtlBucket::DEFAULT,
         1..=60 => TtlBucket::SECONDS_60,
-        _ => TtlBucket::HOUR,
+        61..=3_600 => TtlBucket::HOUR,
+        3_601..=86_400 => TtlBucket::DAY,
+        _ => TtlBucket::DEFAULT,
     }
 }
 
@@ -4355,7 +4430,9 @@ mod tests {
             Vec::new(),
         )
         .unwrap();
-        alice.register(a.clone()).unwrap();
+        alice.home_url().unwrap_err();
+        alice.register(format!("{a}/")).unwrap();
+        assert_eq!(alice.home_url().unwrap(), a);
         let err = alice.register(a).unwrap_err();
         assert!(err.to_string().contains("already registered"));
         alice.register(b.clone()).unwrap();
@@ -4367,6 +4444,7 @@ mod tests {
             Vec::new(),
         )
         .unwrap();
+        assert_eq!(opened.home_url().unwrap(), b);
         assert!(opened
             .register(b)
             .unwrap_err()
@@ -4646,16 +4724,6 @@ mod tests {
     }
 
     impl NemoClient {
-        fn test_home_base(&self) -> String {
-            self.inner
-                .lock()
-                .unwrap()
-                .registered()
-                .unwrap()
-                .home_base
-                .clone()
-        }
-
         /// Send at the current epoch, without waiting for our own Commit.
         fn send_text_unprepared(&self, gid: &str, text: &str) {
             self.test_group(gid, |inner, id| {
@@ -4759,6 +4827,43 @@ mod tests {
     }
 
     #[test]
+    fn group_members_have_names_and_can_be_removed() {
+        let ([alice, bob, cara], dirs, gid) = crew("members");
+        let [alice_id, bob_id, cara_id] =
+            [&alice, &bob, &cara].map(|c| c.identity_id_hex().unwrap());
+        // A member without a contact entry has no name, and comes last.
+        alice.set_nickname(cara_id.clone(), "Cara".into()).unwrap();
+        let members = alice.group_members(gid.clone()).unwrap();
+        let seen: Vec<_> = members
+            .iter()
+            .map(|m| (m.identity_id.as_str(), m.name.as_str(), m.is_self))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                (alice_id.as_str(), "", true),
+                (cara_id.as_str(), "Cara", false),
+                (bob_id.as_str(), "", false),
+            ]
+        );
+        // Everyone sees themselves first.
+        assert_eq!(bob.group_members(gid.clone()).unwrap()[0].identity_id, bob_id);
+
+        alice
+            .remove_group_member(gid.clone(), members[1].credential_id.clone())
+            .unwrap();
+        let left: Vec<_> = alice
+            .group_members(gid.clone())
+            .unwrap()
+            .into_iter()
+            .map(|m| m.identity_id)
+            .collect();
+        assert_eq!(left, [alice_id, bob_id]);
+        assert!(alice.group_members(cara_id).is_err());
+        cleanup(dirs);
+    }
+
+    #[test]
     fn simultaneous_commits_do_not_split_the_group() {
         let ([alice, bob, cara], dirs, gid) = crew("race");
         // Both change the group before either has seen the other's Commit.
@@ -4819,7 +4924,7 @@ mod tests {
         let invite = alice.mint_group_invite(gid.clone()).unwrap();
         let cara_dir = temp_dir("nemo-ffi-lost-commit-c");
         let cara = client_at(&cara_dir);
-        cara.register(alice.test_home_base()).unwrap();
+        cara.register(alice.home_url().unwrap()).unwrap();
         alice
             .admit_join(cara.accept_group_invite(invite).unwrap())
             .unwrap();
@@ -4872,7 +4977,7 @@ mod tests {
         alice
             .send_group_file(gid.clone(), "crew.bin".into(), "x/y".into(), b"bytes".to_vec())
             .unwrap();
-        let home = bob.test_home_base();
+        let home = bob.home_url().unwrap();
         let set_host = |c: &NemoClient, base: &str| {
             c.test_group(&gid, |inner, id| {
                 let session = inner.registered().unwrap();
@@ -4914,6 +5019,23 @@ mod tests {
             assert_eq!(row.sender_name, "Alice");
         }
         cleanup(dirs);
+    }
+
+    #[test]
+    fn undelivered_messages_are_kept_as_long_as_their_timer() {
+        for (secs, bucket) in [
+            (0, TtlBucket::DEFAULT),
+            (30, TtlBucket::SECONDS_60),
+            (3_600, TtlBucket::HOUR),
+            (86_400, TtlBucket::DAY),
+            (604_800, TtlBucket::DEFAULT),
+        ] {
+            let mut timers = HashMap::new();
+            set_timer(&mut timers, "c", 1, secs);
+            assert_eq!(ttl_for(&timers, "c"), bucket, "{secs}");
+            let kept = bucket.ttl_secs().unwrap_or(u64::MAX);
+            assert!(kept >= secs);
+        }
     }
 
     #[test]
@@ -5027,6 +5149,46 @@ mod tests {
         let msg = rows.iter().find(|r| r.text == "hi crew").expect("group text");
         assert_eq!(msg.sender_id, alice_id);
         assert_eq!(msg.sender_name, "Alice");
+        drop(alice);
+        drop(bob);
+        let _ = fs::remove_dir_all(&alice_dir);
+        let _ = fs::remove_dir_all(&bob_dir);
+    }
+
+    #[test]
+    fn a_member_is_not_admitted_twice() {
+        let base = serve_home();
+        let alice_dir = temp_dir("nemo-ffi-twice-a");
+        let bob_dir = temp_dir("nemo-ffi-twice-b");
+        let alice = client_at(&alice_dir);
+        let bob = client_at(&bob_dir);
+        alice.register(base.clone()).unwrap();
+        bob.register(base).unwrap();
+        let gid = alice.create_group("crew".into()).unwrap();
+        let joins: Vec<String> = (0..2)
+            .map(|_| {
+                let invite = alice.mint_group_invite(gid.clone()).unwrap();
+                bob.accept_group_invite(invite).unwrap()
+            })
+            .collect();
+        // The second request does not replace the first, also after a restart.
+        drop(bob);
+        let bob = NemoClient::open_at(
+            bob_dir.to_string_lossy().into_owned(),
+            "correct horse".into(),
+            Vec::new(),
+        )
+        .unwrap();
+        let first = alice.admit_join(joins[0].clone()).unwrap();
+        let second = alice.admit_join(joins[1].clone()).unwrap();
+        assert_eq!(first, second);
+        assert_eq!(alice.group_members(gid.clone()).unwrap().len(), 2);
+
+        let _ = bob.fetch_now().unwrap();
+        assert_eq!(bob.group_members(gid.clone()).unwrap().len(), 2);
+        alice.send_group_text(gid, "hi crew".into()).unwrap();
+        let rows = bob.fetch_now().unwrap();
+        assert!(rows.iter().any(|r| r.text == "hi crew"));
         drop(alice);
         drop(bob);
         let _ = fs::remove_dir_all(&alice_dir);

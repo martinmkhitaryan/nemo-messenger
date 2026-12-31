@@ -309,6 +309,18 @@ impl Group {
         ids
     }
 
+    /// Every member with the host `credential_id` that removes them. A member
+    /// whose leaf carries no `0xF001` cannot be removed and is left out.
+    pub fn members(&self) -> Vec<(IdentityId, [u8; KEY_LEN])> {
+        self.mls
+            .members()
+            .filter_map(|m| {
+                let pk = identity_pk_from_credential(&m.credential).ok()?;
+                Some((identity_id(&pk), *self.credential_ids.get(&m.index)?))
+            })
+            .collect()
+    }
+
     /// Invitee identity public key from a KeyPackage (not the group signing key).
     pub fn key_package_identity_pk(
         provider: &MlsProvider,

@@ -20,12 +20,15 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import uniffi.nemo.CallView
 import uniffi.nemo.DisplayRow
+import uniffi.nemo.FfiException
 import uniffi.nemo.GroupView
 import uniffi.nemo.NemoClient
 import java.io.File
 import java.util.IdentityHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.cancellation.CancellationException
+import kotlin.time.TimeMark
+import kotlin.time.TimeSource
 
 /**
  * Everyone numbers their own messages, so crossing sends can share a
@@ -137,6 +140,9 @@ internal fun mergeDisplayRows(current: List<DisplayRow>, incoming: List<DisplayR
     return merged
 }
 
+/** Who is being called. Each call has its own, so an old one can tell that it was cancelled. */
+internal class Dial(val peerId: String)
+
 /**
  * Single sync owner per vault.
  *
@@ -160,6 +166,19 @@ internal class NemoVaultStore(val vaultDir: File, client: NemoClient) {
     private val callMutex = Mutex()
     private val currentCall = MutableStateFlow<CallView?>(null)
     val call = currentCall.asStateFlow()
+
+    /** When the current call got through. Set before [call] says so. */
+    @Volatile
+    var callSince: TimeMark? = null
+        private set
+
+    /** Mute, and how loud the other side is. */
+    val sound = CallSound()
+    private val currentDial = MutableStateFlow<Dial?>(null)
+
+    /** A call that is still being set up: nobody rings yet and [call] is empty. */
+    val dial = currentDial.asStateFlow()
+    private val dialMutex = Mutex()
     private var expiry: Job? = null
 
     @Volatile
@@ -170,6 +189,7 @@ internal class NemoVaultStore(val vaultDir: File, client: NemoClient) {
             field = value
             expiry?.cancel()
             currentCall.value = null
+            sound.reset()
         }
 
     private val started = AtomicBoolean(false)
@@ -195,6 +215,11 @@ internal class NemoVaultStore(val vaultDir: File, client: NemoClient) {
             val next = c.callView()
             val previous = currentCall.value
             if (client !== c || previous == next) return@withLock
+            if (next?.phase != "live") {
+                callSince = null
+            } else if (previous?.phase != "live" || previous.callId != next.callId) {
+                callSince = TimeSource.Monotonic.markNow()
+            }
             currentCall.value = next
             expiry?.cancel()
             if (next != null && next.expiresAt != 0UL) {
@@ -207,21 +232,49 @@ internal class NemoVaultStore(val vaultDir: File, client: NemoClient) {
                 }
             }
             onCallChanged(c, previous, next)
+            if (previous?.callId != next?.callId) sound.reset()
         }
     }
 
+    /** Setting up can take seconds, or fail after them, so [dial] says at once who is being called. */
+    suspend fun startCall(peerId: String) {
+        val c = client
+        val mine = Dial(peerId)
+        if (!currentDial.compareAndSet(null, mine)) return
+        val wanted = { currentDial.value === mine }
+        try {
+            // A cancelled call may still be setting up. It has to end first.
+            dialMutex.withLock {
+                if (!wanted()) return
+                changeCallRows(c) {
+                    val invite = c.startCall(peerId)
+                    if (wanted()) listOf(invite) else listOf(invite, c.endCall())
+                }
+            }
+        } catch (e: FfiException) {
+            if (wanted()) throw e
+        } finally {
+            currentDial.compareAndSet(mine, null)
+        }
+    }
+
+    fun cancelDial() {
+        currentDial.value = null
+    }
+
     /** Notification buttons and the open app use the same client and state stream. */
-    suspend fun changeCall(c: NemoClient, action: () -> DisplayRow) {
+    suspend fun changeCall(c: NemoClient, action: () -> DisplayRow) = changeCallRows(c) { listOf(action()) }
+
+    private suspend fun changeCallRows(c: NemoClient, action: () -> List<DisplayRow>) {
         // Finishing a notification activity must not interrupt a half-completed answer.
         scope.async {
             if (client !== c) return@async
-            val row = try {
+            val rows = try {
                 action()
             } finally {
                 syncCall(c)
             }
             if (client === c) {
-                val rows = listOf(row)
                 messagesFlow.update { mergeDisplayRows(it, rows) }
                 freshRows.emit(rows)
             }

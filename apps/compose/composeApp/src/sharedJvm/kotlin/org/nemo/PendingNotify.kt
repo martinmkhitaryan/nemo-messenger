@@ -29,11 +29,11 @@ internal fun notifiable(kind: String): Boolean = kind.isEmpty() || kind == "file
 
 /**
  * Kinds that increment the chat-list badge (option 2: user content + missed
- * calls). All other system rows (reactions, deletions, call end states,
+ * calls, see [foldCalls]). All other system rows (reactions, deletions, call end states,
  * disappear notices, lost/revoked/binding_conflict, …) update the preview
  * only and never badge.
  */
-internal fun countableForBadge(kind: String): Boolean = notifiable(kind) || kind == "call_invite"
+internal fun countableForBadge(kind: String): Boolean = notifiable(kind) || kind == "call_missed"
 
 /**
  * Where the high-water mark for [row] is kept. Group members number their

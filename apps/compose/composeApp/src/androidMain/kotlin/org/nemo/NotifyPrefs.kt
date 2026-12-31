@@ -2,6 +2,8 @@ package org.nemo
 
 import java.io.File
 
+internal actual val hasNotifyModes: Boolean = true
+
 internal actual fun loadNotifyMode(): NemoNotifyMode {
     val ctx = appContext ?: return NemoNotifyMode.Foreground
     val raw = File(ctx.filesDir, "notify_mode").takeIf { it.isFile }?.readText()?.trim().orEmpty()

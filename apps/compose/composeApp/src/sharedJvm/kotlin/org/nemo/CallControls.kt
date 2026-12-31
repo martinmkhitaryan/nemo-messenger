@@ -1,43 +1,70 @@
 package org.nemo
 
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.material3.Button
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.graphics.Color
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import uniffi.nemo.CallView
+import java.util.Locale
+import kotlin.time.TimeMark
 
-/** The same controls are available above every chat and from a notification. */
+/** Red in every theme, with a white icon on it. */
+internal val HANG_UP = Color(0xFFE5484D)
+
+/** One call as the screen shows it, and what can be done with it. [since] is when both sides got through. */
+internal data class CallScreen(
+    /** Empty while the call is still being set up. */
+    val id: String,
+    val name: String,
+    val phase: String,
+    val since: TimeMark?,
+    val answering: Boolean,
+    val busy: Boolean,
+    val sound: CallSound,
+    val onAnswer: () -> Unit,
+    val onHangUp: () -> Unit,
+) {
+    /** Both sides got through. */
+    val isOn: Boolean get() = phase == "live"
+}
+
+/** The call there is right now, once the chats are open. */
 @Composable
-internal fun CallControls(store: NemoVaultStore, call: CallView, autoAnswer: Boolean = false, onError: (String) -> Unit) {
+internal fun currentCall(store: NemoVaultStore?, atHome: Boolean, onError: (String) -> Unit): CallScreen? {
+    if (store == null || !atHome) return null
+    val view by store.call.collectAsState()
+    val dial by store.dial.collectAsState()
+    val contacts by store.contactsFlow.collectAsState()
+    view?.let { return rememberCallScreen(store, it, onError = onError) }
+    return dial?.let {
+        val name = contacts.nameOf(it.peerId)
+        CallScreen("", name, "calling", since = null, answering = false, busy = false, store.sound, onAnswer = {}, store::cancelDial)
+    }
+}
+
+/** Calls look the same in the app and from a notification. Keep this in place for as long as the call lasts. */
+@Composable
+internal fun rememberCallScreen(store: NemoVaultStore, call: CallView, autoAnswer: Boolean = false, onError: (String) -> Unit): CallScreen =
     key(call.callId, call.peerId) {
         val scope = rememberCoroutineScope()
         val contacts by store.contactsFlow.collectAsState()
-        val name = contacts[call.peerId]?.takeIf { it.isNotBlank() } ?: shortId(call.peerId)
+        val name = contacts.nameOf(call.peerId)
         var busy by remember { mutableStateOf(false) }
+        var answering by remember { mutableStateOf(false) }
         fun respond(answer: Boolean) {
             if (busy) return
             busy = true
+            answering = answer
             scope.launch {
                 try {
                     store.respondToCall(call, answer)
@@ -47,6 +74,7 @@ internal fun CallControls(store: NemoVaultStore, call: CallView, autoAnswer: Boo
                     onError(friendlyErrorMessage(e))
                 } finally {
                     busy = false
+                    answering = false
                 }
             }
         }
@@ -54,32 +82,35 @@ internal fun CallControls(store: NemoVaultStore, call: CallView, autoAnswer: Boo
         LaunchedEffect(autoAnswer) {
             if (autoAnswer && call.canAnswer()) requestMic()
         }
-        Surface(color = MaterialTheme.colorScheme.secondaryContainer) {
-            Row(
-                Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 12.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    val status = when (call.phase) {
-                        "ringing" -> "Incoming call"
-                        "calling" -> "Calling…"
-                        else -> "In call"
-                    }
-                    Text(status, style = MaterialTheme.typography.labelSmall)
-                }
-                TextButton(onClick = { respond(false) }, enabled = !busy) {
-                    val label = when (call.phase) {
-                        "ringing" -> "Decline"
-                        "calling" -> "Cancel"
-                        else -> "Hang up"
-                    }
-                    Text(label, color = MaterialTheme.colorScheme.error)
-                }
-                if (call.phase == "ringing") {
-                    Button(onClick = requestMic, enabled = !busy) { Text("Answer") }
-                }
-            }
+        val hangUp = { respond(false) }
+        CallScreen(call.callId, name, call.phase, store.callSince, answering, busy, store.sound, onAnswer = requestMic, onHangUp = hangUp)
+    }
+
+/** What the call is doing, in a word or as the time it has been on. */
+@Composable
+internal fun callStatus(call: CallScreen): String = when {
+    call.answering -> "Connecting…"
+    call.phase == "ringing" -> "Incoming call"
+    call.phase == "calling" -> "Calling…"
+    else -> callTime(call.since)
+}
+
+/** Counts up while it is on screen. */
+@Composable
+private fun callTime(since: TimeMark?): String {
+    var seconds by remember(since) { mutableLongStateOf(since?.elapsedNow()?.inWholeSeconds ?: 0L) }
+    LaunchedEffect(since) {
+        while (since != null) {
+            val passed = since.elapsedNow().inWholeMilliseconds
+            seconds = passed / 1000L
+            delay(1000L - passed % 1000L)
         }
     }
+    return callClock(seconds)
+}
+
+/** 02:14, and 1:02:14 from an hour on. */
+internal fun callClock(seconds: Long): String {
+    val rest = "%02d:%02d".format(Locale.ROOT, seconds / 60 % 60, seconds % 60)
+    return if (seconds < 3_600) rest else "${seconds / 3_600}:$rest"
 }

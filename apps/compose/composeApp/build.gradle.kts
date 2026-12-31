@@ -288,6 +288,7 @@ tasks.register<Exec>("packageDmg") {
 afterEvaluate {
     tasks.named<Test>("desktopTest") {
         dependsOn("cargoBuildFfi")
+        inputs.file(ffiDebugDir.resolve(engineLibName)).withPropertyName("nemoEngine")
         systemProperty("jna.library.path", ffiDebugDir.absolutePath)
         environment("jna.library.path", ffiDebugDir.absolutePath)
         environment("NEMO_BIND_DIR", layout.buildDirectory.dir("test-binds").get().asFile.absolutePath)
@@ -298,6 +299,15 @@ afterEvaluate {
         environment("jna.library.path", dir.absolutePath)
         jvmArgs = (jvmArgs ?: emptyList()).filterNot { it.startsWith("-Djna.library.path=") } +
             "-Djna.library.path=${dir.absolutePath}"
+        // Run a copy: the app loads its classes as it needs them, and crashed when
+        // a build replaced them under the open window.
+        val copies = temporaryDir
+        val built = layout.buildDirectory.get().asFile
+        doFirst {
+            copies.listFiles()?.forEach { it.deleteRecursively() }
+            val copy = copies.resolve(System.nanoTime().toString())
+            classpath = files(classpath.map { if (it.startsWith(built)) it.copyTo(copy.resolve(it.name)) else it })
+        }
     }
     tasks.findByName("run")?.let { (it as org.gradle.api.tasks.JavaExec).withFfi(ffiDebugDir, "cargoBuildFfi") }
     tasks.findByName("runRelease")?.let {
@@ -315,7 +325,11 @@ afterEvaluate {
             it.name.startsWith("packageRelease") ||
             it.name == "createDistributable" ||
             it.name == "createReleaseDistributable"
-    }.configureEach { dependsOn(stageEngine) }
+    }.configureEach {
+        dependsOn(stageEngine)
+        // Without this, a change to the engine alone packages the old one again.
+        inputs.dir(engineResources).withPropertyName("nemoEngine")
+    }
     // `run` needs this task too, but not a release build of the engine.
     tasks.named("prepareAppResources") { mustRunAfter(stageEngine) }
     tasks.matching { it.name.contains("AndroidTest") && it.name.startsWith("connected") }.configureEach {

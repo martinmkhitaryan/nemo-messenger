@@ -14,6 +14,12 @@ versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - macOS app for Apple silicon (ADR-0037). CI builds a `.dmg` on every push, and
   the release workflow publishes it.
+- Calls ring on a desktop. While Nemo is behind another window, a small card with
+  **Decline** and **Answer** shows above the other apps.
+- **Mute** during a call.
+- Chat settings: click the name above a chat to rename the contact, choose when
+  messages are deleted, or compare fingerprints. For a group it lists the
+  members, and is the place to invite and remove people.
 - CI runs the PostgreSQL persistence tests. They skipped themselves before,
   because no database was available.
 - The release workflow signs Android APKs with a fixed key when the
@@ -22,6 +28,40 @@ versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- New Settings. They open on your QR code, with the Nemo logo in the middle, and
+  everything else is behind a tile. On a desktop they sit beside the open chat.
+- "Copy my link" makes a link of its own, and the code on screen is renewed
+  before it expires and after someone new has written.
+- New chat is a page with your own QR code, **Paste a link** and **Scan QR**. A
+  copied link is read at once, also out of a whole message, and only the name is
+  left to type.
+- New group picks its people and invites them in one step.
+- Join group is gone from the **+** menu. New chat recognizes a group invite,
+  asks who sent it and sends them the join request. A pasted join request lets
+  that person into your group.
+- Messages of one person that follow each other share one time below them, and in
+  a group one name and picture. A file shows its size, and a changed message
+  timer is a line in the middle instead of a message.
+- Calls have a page of their own, with a circle that moves with the other side's
+  voice. The arrow puts it away into a bar, and the chats can be used. In a wide
+  window a call is a card in the corner. A call you make shows at once, and can
+  be cancelled before the other side rings.
+- A call is one line in the chat, such as "Call, 2 min" or "Missed call",
+  instead of one message for each step. Only missed calls count as unread.
+- Chats open and close over the list, a chat with a new message glides to the
+  top, reactions jump from the menu onto the message, and a deleted message fades
+  while the others close the gap.
+- Connecting to a server is a page after the revocation phrase instead of a part
+  of Settings, and can be skipped.
+- The menu of a message offers all eight reactions, so the separate window for
+  them is gone. Deleting, "Seen by" and "Reactions" slide up from the bottom on
+  a phone and are a small card on a desktop.
+- The top of a chat shows a clock with the message timer. The **⋮** menu is gone:
+  clicking the name opens the chat settings.
+- Settings and chats no longer explain themselves in small print.
+- Messages such as "Invite sent" are a small bar above the message field instead
+  of a wide one across the chat name, and a new one replaces the last at once.
+- Mono Dark: every contact picture stands out from the background.
 - An installed desktop app shows one account. The two-pane window is only for
   `./gradlew run`.
 - The contact QR code contains the whole contact link. On Android it is read
@@ -67,24 +107,44 @@ Messages and groups:
 - Names of group members disappeared after reopening the app.
 - Turning on disappearing messages also deleted earlier messages. A setting
   or delete request could expire before an offline contact received it.
+- With disappearing messages set to more than an hour, a message was dropped
+  after one hour if the contact was offline. It now waits as long as its timer.
 - Messages could be lost if the app was closed while saving.
 - A message that crossed one of ours, or another member's, could arrive
   without a notification or unread badge.
 
 Calls:
 
+- A call that could not be set up showed nothing for 15 seconds and then blamed
+  the server address.
 - The caller sent no audio when the other side took longer than about 20
   seconds to answer.
+- In the two-pane window only the caller had a microphone and a speaker, so a
+  call between the panes was silent.
 - A finished call kept a processor core busy, and a broken connection kept
   showing as a live call. A short interruption no longer ends the call.
 - Call audio stuttered while the app was waiting for the server.
 
 App:
 
+- Every second new message stayed hidden behind the message field until the next
+  one arrived.
 - The Linux installer did not contain the engine library, so the installed app
   could not create or open an account.
 - The sign-in form stretched over the whole width of a desktop window.
+- After a restart, Settings showed the default server address instead of the
+  one in use. Pressing Connect then moved the account to that server.
 - The contact QR code never appeared.
+- The chat list showed a changed message timer as a bare number.
+- **Accept** and **Admit** came back after a restart, although they had been used.
+  An invite now also says when you are in the group.
+- Whoever accepted two invites to the same group could only be let in with the
+  second request, and was in the group twice after both.
+- After letting someone into a group, the next **Admit** did nothing for four
+  seconds.
+- Without a connection, some errors showed the address of a request.
+- A local package kept the old engine when nothing but the engine had changed.
+- `./scripts/desktop-run.sh`: a rebuild no longer crashes the open window.
 - Rotating the phone locked the app and ended the call.
 
 ## [0.5.3] - 2026-12-12

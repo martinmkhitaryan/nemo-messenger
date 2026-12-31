@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -18,6 +19,7 @@ import androidx.compose.ui.window.rememberWindowState
 import uniffi.nemo.CallView
 import uniffi.nemo.NemoClient
 import java.awt.Toolkit
+import java.awt.datatransfer.DataFlavor
 import java.awt.datatransfer.StringSelection
 import java.io.File
 
@@ -31,17 +33,19 @@ fun main() {
             state = rememberWindowState(width = 1280.dp, height = 800.dp),
         ) {
             var themeMode by remember { mutableStateOf(loadThemeMode()) }
-            NemoTheme(
-                mode = themeMode,
-                onModeChange = {
-                    themeMode = it
-                    saveThemeMode(it)
-                },
-            ) {
-                if (isInstalled) {
-                    SessionPane(label = "Nemo", vaultDir = File(dataDir, "main"), modifier = Modifier.fillMaxSize())
-                } else {
-                    TwoPanes()
+            CompositionLocalProvider(LocalAppWindow provides window) {
+                NemoTheme(
+                    mode = themeMode,
+                    onModeChange = {
+                        themeMode = it
+                        saveThemeMode(it)
+                    },
+                ) {
+                    if (isInstalled) {
+                        SessionPane(label = "Nemo", vaultDir = File(dataDir, "main"), modifier = Modifier.fillMaxSize())
+                    } else {
+                        TwoPanes()
+                    }
                 }
             }
         }
@@ -133,6 +137,10 @@ actual fun copyToClipboard(text: String) {
     Toolkit.getDefaultToolkit().systemClipboard.setContents(StringSelection(text), null)
 }
 
+internal actual fun pasteFromClipboard(): String? = runCatching {
+    Toolkit.getDefaultToolkit().systemClipboard.getData(DataFlavor.stringFlavor) as? String
+}.getOrNull()
+
 @Suppress("UNUSED_PARAMETER")
 @Composable
 actual fun NemoBackHandler(enabled: Boolean, onBack: () -> Unit) {
@@ -144,10 +152,11 @@ internal actual fun messageSendFlyDurationMs(): Int = 420
 internal actual fun messageSendFlyMobileFeel(): Boolean = false
 
 internal actual fun onCallChanged(client: NemoClient, previous: CallView?, next: CallView?) {
+    if (next?.phase == "ringing") Ringtone.start(client, next.remainingMillis()) else Ringtone.stop(client)
     if (next != null && next.phase != "ringing") {
-        DesktopCallAudio.start(client)
+        VaultStores.findByClient(client)?.let { DesktopCallAudio.start(client, it.sound) }
     } else if (previous != null && previous.phase != "ringing") {
-        DesktopCallAudio.stop()
+        DesktopCallAudio.stop(client)
     }
 }
 

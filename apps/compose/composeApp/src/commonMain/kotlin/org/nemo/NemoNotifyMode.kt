@@ -18,16 +18,13 @@ internal enum class NemoNotifyMode {
 
     val label: String
         get() = when (this) {
-            Foreground -> "Persistent connection"
-            Poll -> "Periodic check"
-        }
-
-    val description: String
-        get() = when (this) {
-            Foreground -> "Real-time. Shows a silent ongoing notification."
-            Poll -> "About every 15 minutes. No ongoing notification; messages arrive late."
+            Foreground -> "Right away"
+            Poll -> "Every 15 minutes"
         }
 }
+
+/** False where messages only arrive while the app runs, so there is nothing to choose. */
+internal expect val hasNotifyModes: Boolean
 
 internal expect fun loadNotifyMode(): NemoNotifyMode
 

@@ -1,0 +1,561 @@
+package org.nemo
+
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.keyframes
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.CallEnd
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.MicOff
+import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.lerp
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.util.lerp
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
+
+/** Quick at first, with a long settle. For everything that travels across the screen. */
+internal val TravelEasing = CubicBezierEasing(0.2f, 0.8f, 0.2f, 1f)
+
+/** Goes a little too far and comes back. */
+internal val PopEasing = CubicBezierEasing(0.3f, 1.5f, 0.5f, 1f)
+
+private const val SHRINK_MS = 460
+private val PAGE_FACE = 136.dp
+private val CARD_FACE = 52.dp
+private val CARD_WIDTH = 390.dp
+
+/** Where the call is on screen: over everything, or a bar above the chats. A wide window has a card instead. */
+@Stable
+internal class CallStage {
+    var width by mutableStateOf(0.dp)
+    val wide: Boolean get() = width >= TWO_PANES
+
+    /** The page was put away, so the chats can be used. */
+    var small by mutableStateOf(false)
+
+    /** How far the page is on its way into the bar, from 0 to 1. */
+    internal val shrink = Animatable(0f)
+
+    internal var layer: LayoutCoordinates? by mutableStateOf(null)
+    internal var bar: LayoutCoordinates? by mutableStateOf(null)
+    internal var barFace: LayoutCoordinates? by mutableStateOf(null)
+    internal var pageFace: LayoutCoordinates? by mutableStateOf(null)
+
+    /** Where [part] is, seen from the layer the page is drawn in. */
+    internal fun inLayer(part: LayoutCoordinates?): Rect? {
+        val root = layer?.takeIf { it.isAttached } ?: return null
+        val at = part?.takeIf { it.isAttached } ?: return null
+        return root.localBoundingBoxOf(at, clipBounds = false)
+    }
+}
+
+/** The call as it was, for as long as its picture is still leaving the screen. */
+@Composable
+private fun rememberLast(call: CallScreen?): CallScreen? {
+    val last = remember { arrayOfNulls<CallScreen>(1) }
+    if (call != null) last[0] = call
+    return last[0]
+}
+
+/** Lies over the whole app. The card keeps clear of chat settings that are open on the right. */
+@Composable
+internal fun BoxScope.CallLayer(call: CallScreen?, stage: CallStage, detailsOpen: Boolean) {
+    val end = if (detailsOpen && stage.width >= THREE_PANES) SIDE_PANE else 0.dp
+    val on = call?.isOn == true
+    LaunchedEffect(call?.id, on) { if (call != null && !on) stage.small = false }
+    PageOverChats(call.takeIf { !stage.wide }, stage)
+    val last = rememberLast(call)
+    AnimatedVisibility(
+        visible = call != null && stage.wide,
+        modifier = Modifier.align(Alignment.TopEnd),
+        enter = fadeIn(tween(220)) + slideInVertically(tween(420, easing = TravelEasing)) { -it / 2 } +
+            scaleIn(tween(420, easing = TravelEasing), initialScale = 0.92f),
+        exit = fadeOut(tween(180)) + slideOutVertically(tween(180)) { -it / 4 },
+    ) {
+        if (last != null) {
+            CallCard(last, Modifier.statusBarsPadding().padding(start = 14.dp, end = end + 14.dp, top = 14.dp, bottom = 40.dp))
+        }
+    }
+}
+
+/** The page, and its way into the bar and back. */
+@Composable
+private fun PageOverChats(call: CallScreen?, stage: CallStage) {
+    val last = rememberLast(call)
+    val on = call?.isOn == true
+    val visible by animateFloatAsState(if (call != null) 1f else 0f, tween(if (call != null) 220 else 180), label = "call")
+    val shrink = stage.shrink
+    LaunchedEffect(stage.small, on, call == null) {
+        when {
+            stage.small -> shrink.animateTo(1f, tween(SHRINK_MS, easing = TravelEasing))
+            on -> shrink.animateTo(0f, tween(SHRINK_MS, easing = TravelEasing))
+            call != null -> shrink.snapTo(0f)
+        }
+    }
+    if (last == null || visible == 0f || shrink.value == 1f) return
+    NemoBackHandler(enabled = on && !stage.small) { stage.small = true }
+    Box(
+        Modifier
+            .fillMaxSize()
+            .onGloballyPositioned { stage.layer = it }
+            .graphicsLayer {
+                alpha = visible
+                // It leaves a little smaller than it came.
+                val size = if (call == null) lerp(0.92f, 1f, visible) else 1f
+                scaleX = size
+                scaleY = size
+            },
+    ) {
+        CallPage(last, stage, onSmall = { stage.small = true })
+    }
+}
+
+/** Covers the window: a call that rings, one being made and one that is on. Without [onSmall] it cannot be put away. */
+@Composable
+internal fun CallPage(call: CallScreen, stage: CallStage = remember { CallStage() }, onSmall: (() -> Unit)? = null) {
+    val shrink = { stage.shrink.value }
+    // Takes the keyboard from the message field behind it, or Enter would still send a draft there.
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(stage.small) { if (!stage.small) focus.requestFocus() }
+    val arrive = rememberArrival(stage)
+    val page = LocalNemoPalette.current.chat
+    val pill = MaterialTheme.colorScheme.surface
+    val leaving = Modifier.graphicsLayer {
+        alpha = (1f - shrink() * 3f).coerceAtLeast(0f)
+        translationY = -shrink() * 60.dp.toPx()
+    }
+    Box(
+        Modifier
+            .fillMaxSize()
+            .focusRequester(focus)
+            .focusable()
+            .pointerInput(Unit) {} // Nothing behind it can be clicked.
+            .drawBehind {
+                val p = shrink()
+                val all = Rect(Offset.Zero, size)
+                val at = stage.inLayer(stage.bar)?.takeIf { p > 0f }?.let { lerp(all, it, p) } ?: all
+                // The bar itself is already there, so the last part of the way is a fade.
+                val fade = ((1f - p) * 5f).coerceIn(0f, 1f)
+                drawRoundRect(lerp(page, pill, p), at.topLeft, at.size, CornerRadius(p * at.height / 2f), alpha = fade)
+            },
+    ) {
+        CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface) {
+            Column(
+                Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Spacer(Modifier.weight(1f))
+                CallFace(
+                    call,
+                    PAGE_FACE,
+                    Modifier
+                        .onGloballyPositioned { stage.pageFace = it }
+                        .graphicsLayer {
+                            val size = lerp(0.8f, 1f, arrive.face.value)
+                            scaleX = size
+                            scaleY = size
+                            translationY = (1f - arrive.face.value) * 30.dp.toPx()
+                        }
+                        .graphicsLayer {
+                            val p = shrink()
+                            val from = stage.inLayer(stage.pageFace)
+                            val to = stage.inLayer(stage.barFace)
+                            if (p > 0f && from != null && to != null) {
+                                val at = lerp(from, to, p)
+                                transformOrigin = TransformOrigin(0f, 0f)
+                                scaleX = at.width / from.width
+                                scaleY = at.height / from.height
+                                translationX = at.left - from.left
+                                translationY = at.top - from.top
+                            }
+                        },
+                    glow = { 1f - (shrink() * 3f).coerceAtMost(1f) },
+                )
+                Spacer(Modifier.height(26.dp))
+                Text(
+                    call.name,
+                    leaving,
+                    style = MaterialTheme.typography.headlineMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(callStatus(call), leaving, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.weight(2f))
+                PageButtons(call, arrive, leaving)
+                Spacer(Modifier.height(24.dp))
+            }
+            AnimatedVisibility(
+                visible = onSmall != null && call.isOn,
+                modifier = Modifier.statusBarsPadding().padding(12.dp).then(leaving),
+                enter = fadeIn(tween(180)),
+                exit = fadeOut(tween(180)),
+            ) {
+                RoundCallButton(44.dp, "Show the chats", Icons.Filled.ExpandMore, pill, LocalContentColor.current) { onSmall?.invoke() }
+            }
+        }
+    }
+}
+
+/** How far the parts of the page have come in. */
+private class Arrival(start: Float) {
+    val face = Animatable(start)
+    val left = Animatable(start)
+    val right = Animatable(start)
+}
+
+@Composable
+private fun rememberArrival(stage: CallStage): Arrival {
+    // Out of the bar they come with the page.
+    val arrival = remember { Arrival(if (stage.shrink.value > 0f) 1f else 0f) }
+    LaunchedEffect(Unit) {
+        launch { arrival.face.animateTo(1f, tween(480, easing = PopEasing)) }
+        delay(120)
+        launch { arrival.left.animateTo(1f, tween(440, easing = PopEasing)) }
+        delay(70)
+        arrival.right.animateTo(1f, tween(440, easing = PopEasing))
+    }
+    return arrival
+}
+
+@Composable
+private fun PageButtons(call: CallScreen, arrive: Arrival, modifier: Modifier) {
+    fun rising(at: Animatable<Float, *>) = Modifier.graphicsLayer {
+        alpha = at.value.coerceIn(0f, 1f)
+        translationY = (1f - at.value) * 130.dp.toPx()
+    }
+    AnimatedContent(
+        targetState = call.phase,
+        modifier = modifier,
+        transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(180)) },
+        contentAlignment = Alignment.Center,
+        label = "call-buttons",
+    ) { phase ->
+        val size = 72.dp
+        Row(
+            Modifier.widthIn(max = 300.dp).fillMaxWidth(),
+            horizontalArrangement = if (phase == "calling") Arrangement.Center else Arrangement.SpaceBetween,
+        ) {
+            when (phase) {
+                "ringing" -> {
+                    Labeled("Decline", rising(arrive.left)) { HangUpButton(size, "Decline", call) }
+                    Labeled("Answer", rising(arrive.right)) { AnswerButton(size, call) }
+                }
+
+                "calling" -> Labeled("Cancel", rising(arrive.left)) { HangUpButton(size, "Cancel", call) }
+
+                else -> {
+                    val muted by call.sound.muted.collectAsState()
+                    Labeled(if (muted) "Unmute" else "Mute", rising(arrive.left)) { MuteButton(size, call) }
+                    Labeled("Hang up", rising(arrive.right)) { HangUpButton(size, "Hang up", call) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Labeled(label: String, modifier: Modifier, button: @Composable () -> Unit) {
+    Column(
+        modifier.widthIn(min = 72.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        button()
+        // A screen reader already hears it from the button.
+        Text(label, Modifier.clearAndSetSemantics {}, style = MaterialTheme.typography.labelLarge)
+    }
+}
+
+@Composable
+private fun HangUpButton(size: Dp, label: String, call: CallScreen) =
+    RoundCallButton(size, label, Icons.Filled.CallEnd, HANG_UP, Color.White, enabled = !call.busy, onClick = call.onHangUp)
+
+@Composable
+private fun MuteButton(size: Dp, call: CallScreen) {
+    val scheme = MaterialTheme.colorScheme
+    val muted by call.sound.muted.collectAsState()
+    RoundCallButton(
+        size,
+        if (muted) "Unmute" else "Mute",
+        if (muted) Icons.Filled.MicOff else Icons.Filled.Mic,
+        if (muted) scheme.primary else scheme.surfaceVariant,
+        if (muted) scheme.onPrimary else scheme.onSurface,
+    ) { call.sound.muted.value = !muted }
+}
+
+/** Its receiver shakes now and then. */
+@Composable
+private fun AnswerButton(size: Dp, call: CallScreen) {
+    val shake by rememberInfiniteTransition(label = "answer").animateFloat(
+        initialValue = 0f,
+        targetValue = 0f,
+        animationSpec = infiniteRepeatable(
+            keyframes {
+                durationMillis = 2_400
+                0f at 2_060
+                -13f at 2_140
+                11f at 2_210
+                -8f at 2_280
+                5f at 2_350
+            },
+        ),
+        label = "shake",
+    )
+    val scheme = MaterialTheme.colorScheme
+    RoundCallButton(
+        size,
+        "Answer",
+        Icons.Filled.Call,
+        scheme.primary,
+        scheme.onPrimary,
+        enabled = !call.busy,
+        iconModifier = Modifier.graphicsLayer { rotationZ = shake },
+        onClick = call.onAnswer,
+    )
+}
+
+@Composable
+private fun RoundCallButton(
+    size: Dp,
+    label: String,
+    icon: ImageVector,
+    color: Color,
+    ink: Color,
+    enabled: Boolean = true,
+    iconModifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    FilledIconButton(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = Modifier.size(size),
+        colors = IconButtonDefaults.filledIconButtonColors(containerColor = color, contentColor = ink),
+    ) { Icon(icon, contentDescription = label, modifier = iconModifier.size(size * 0.45f)) }
+}
+
+/** The other person. Rings spread around them until the call is on, then a circle moves with their voice. */
+@Composable
+private fun CallFace(call: CallScreen, size: Dp, modifier: Modifier = Modifier, glow: () -> Float = { 1f }) {
+    Box(modifier.size(size), contentAlignment = Alignment.Center) {
+        when {
+            call.isOn -> VoiceCircle(call.sound, glow)
+            !call.answering -> Rings(glow)
+        }
+        Avatar(call.name, isGroup = false, size = size)
+    }
+}
+
+@Composable
+private fun BoxScope.VoiceCircle(sound: CallSound, glow: () -> Float) {
+    val loud by sound.voice.collectAsState()
+    val level by animateFloatAsState(loud, spring(stiffness = 300f), label = "voice")
+    val color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.18f)
+    Box(
+        Modifier
+            .matchParentSize()
+            .graphicsLayer {
+                scaleX = 1.06f + 0.24f * level
+                scaleY = scaleX
+                alpha = glow()
+            }
+            .background(color, CircleShape),
+    )
+}
+
+@Composable
+private fun BoxScope.Rings(glow: () -> Float) {
+    val clock by rememberInfiniteTransition(label = "rings").animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(2_700, easing = LinearEasing)),
+        label = "ring",
+    )
+    val color = MaterialTheme.colorScheme.onSurfaceVariant
+    Box(
+        Modifier.matchParentSize().drawBehind {
+            for (ring in 0..2) {
+                val t = (clock + ring / 3f) % 1f
+                val radius = size.minDimension / 2f * lerp(1f, 1.42f, FastOutSlowInEasing.transform(t))
+                drawCircle(color, radius, alpha = 0.7f * (1f - t) * glow(), style = Stroke(2.dp.toPx()))
+            }
+        },
+    )
+}
+
+/** A call in a wide window: the chats stay in view and in use. */
+@Composable
+internal fun CallCard(call: CallScreen, modifier: Modifier = Modifier, onOpen: (() -> Unit)? = null) {
+    Surface(
+        modifier.widthIn(max = CARD_WIDTH).fillMaxWidth(),
+        shape = RoundedCornerShape(28.dp),
+        color = MaterialTheme.colorScheme.surface,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        shadowElevation = 16.dp,
+    ) {
+        Row(
+            Modifier.then(if (onOpen != null) Modifier.clickable(onClick = onOpen) else Modifier).padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            CallFace(call, CARD_FACE)
+            Column(Modifier.weight(1f)) {
+                Text(
+                    call.name,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(callStatus(call), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            val size = 50.dp
+            when (call.phase) {
+                "ringing" -> {
+                    HangUpButton(size, "Decline", call)
+                    AnswerButton(size, call)
+                }
+
+                "calling" -> HangUpButton(size, "Cancel", call)
+
+                else -> {
+                    MuteButton(size, call)
+                    HangUpButton(size, "Hang up", call)
+                }
+            }
+        }
+    }
+}
+
+/** A call that was put away, above the chats: they stay usable. Returns what the chats below it need. */
+@Composable
+internal fun callBarAbove(call: CallScreen?, stage: CallStage): Modifier {
+    val up = call != null && call.isOn && stage.small && !stage.wide
+    val shown by animateFloatAsState(if (up) 1f else 0f, tween(SHRINK_MS, easing = TravelEasing), label = "call-bar")
+    val last = rememberLast(call)
+    if (last == null || shown == 0f) return Modifier
+    val statusBar = WindowInsets.statusBars
+    Box(
+        Modifier
+            .layout { measurable, constraints ->
+                val bar = measurable.measure(constraints)
+                // The chats already keep clear of the status bar, so they start from there.
+                val height = lerp(statusBar.getTop(this).toFloat(), bar.height.toFloat(), shown).roundToInt()
+                layout(bar.width, height) { bar.place(0, height - bar.height) }
+            }
+            // Behind the page until that is nearly as small.
+            .graphicsLayer { alpha = if (up) ((stage.shrink.value - 0.6f) * 5f).coerceIn(0f, 1f) else shown },
+    ) { CallBar(last, stage) }
+    // It already keeps clear of the status bar.
+    return Modifier.consumeWindowInsets(statusBar)
+}
+
+@Composable
+private fun CallBar(call: CallScreen, stage: CallStage) {
+    Surface(
+        onClick = { stage.small = false },
+        modifier = Modifier
+            .fillMaxWidth()
+            .statusBarsPadding()
+            .padding(start = 10.dp, end = 10.dp, top = 8.dp)
+            .onGloballyPositioned { stage.bar = it },
+        shape = CircleShape,
+        color = MaterialTheme.colorScheme.surface,
+        shadowElevation = 2.dp,
+    ) {
+        Row(
+            Modifier.padding(start = 10.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            // The one from the page is on its way here.
+            val face = Modifier.graphicsLayer { alpha = if (stage.shrink.value == 1f) 1f else 0f }
+            Box(face.onGloballyPositioned { stage.barFace = it }) { Avatar(call.name, isGroup = false, size = 34.dp) }
+            Column(Modifier.weight(1f)) {
+                Text(call.name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(callStatus(call), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            RoundCallButton(40.dp, "Hang up", Icons.Filled.CallEnd, HANG_UP, Color.White, !call.busy, onClick = call.onHangUp)
+        }
+    }
+}

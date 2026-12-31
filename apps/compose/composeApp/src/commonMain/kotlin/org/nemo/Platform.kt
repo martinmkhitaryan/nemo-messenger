@@ -11,6 +11,9 @@ expect fun defaultHomeUrl(): String
 
 expect fun copyToClipboard(text: String)
 
+/** The copied text, or null when nothing or something else was copied. */
+internal expect fun pasteFromClipboard(): String?
+
 /** System / gesture back. Android only; desktop is a no-op. */
 @Composable
 expect fun NemoBackHandler(enabled: Boolean = true, onBack: () -> Unit)

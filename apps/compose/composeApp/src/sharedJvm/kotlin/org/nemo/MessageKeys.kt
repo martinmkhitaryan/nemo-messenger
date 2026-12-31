@@ -2,11 +2,11 @@ package org.nemo
 
 import uniffi.nemo.DisplayRow
 
-/** Stable list identity for a vault row (optimistic locals keep their local id). */
+/** Stable list identity for a vault row (optimistic locals keep their local id). A call keeps its own while its kind changes. */
 internal fun messageListKey(row: DisplayRow): String = if (row.fetchToken.startsWith("local:")) {
     row.fetchToken
 } else {
-    "${row.convId}:${row.convSeq}:${row.kind}:${row.target}${directionSuffix(row)}"
+    "${row.convId}:${row.convSeq}:${if (isCallKind(row.kind)) "call" else row.kind}:${row.target}${directionSuffix(row)}"
 }
 
 internal fun outgoingMapKey(row: DisplayRow): String = if (row.fetchToken.startsWith("local:")) {

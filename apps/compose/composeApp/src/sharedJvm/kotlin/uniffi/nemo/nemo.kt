@@ -711,7 +711,11 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_nemo_ffi_checksum_method_nemoclient_group_member_ids(
     ): Int
+    external fun uniffi_nemo_ffi_checksum_method_nemoclient_group_members(
+    ): Int
     external fun uniffi_nemo_ffi_checksum_method_nemoclient_group_view(
+    ): Int
+    external fun uniffi_nemo_ffi_checksum_method_nemoclient_home_url(
     ): Int
     external fun uniffi_nemo_ffi_checksum_method_nemoclient_identity_id_hex(
     ): Int
@@ -855,7 +859,11 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_nemo_ffi_fn_method_nemoclient_group_member_ids(`ptr`: Long,`groupIdHex`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_nemo_ffi_fn_method_nemoclient_group_members(`ptr`: Long,`groupIdHex`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_nemo_ffi_fn_method_nemoclient_group_view(`ptr`: Long,`groupIdHex`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_nemo_ffi_fn_method_nemoclient_home_url(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_nemo_ffi_fn_method_nemoclient_identity_id_hex(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
@@ -1100,7 +1108,13 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_nemo_ffi_checksum_method_nemoclient_group_member_ids() and 0xFFFF) != 59161) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_nemo_ffi_checksum_method_nemoclient_group_members() and 0xFFFF) != 34359) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_nemo_ffi_checksum_method_nemoclient_group_view() and 0xFFFF) != 56681) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nemo_ffi_checksum_method_nemoclient_home_url() and 0xFFFF) != 38907) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nemo_ffi_checksum_method_nemoclient_identity_id_hex() and 0xFFFF) != 46282) {
@@ -1692,10 +1706,21 @@ public interface NemoClientInterface {
     fun `groupMemberIds`(`groupIdHex`: kotlin.String): List<kotlin.String>
     
     /**
+     * Current members for the group screen: this installation first, then
+     * named contacts by name, then everybody else.
+     */
+    fun `groupMembers`(`groupIdHex`: kotlin.String): List<GroupMember>
+    
+    /**
      * Other members' viewed watermarks for a group. Excludes this
      * installation and anyone who has left.
      */
     fun `groupView`(`groupIdHex`: kotlin.String): GroupView
+    
+    /**
+     * The home server this account is registered on.
+     */
+    fun `homeUrl`(): kotlin.String
     
     fun `identityIdHex`(): kotlin.String
     
@@ -2185,6 +2210,25 @@ open class NemoClient: Disposable, AutoCloseable, NemoClientInterface
 
     
     /**
+     * Current members for the group screen: this installation first, then
+     * named contacts by name, then everybody else.
+     */
+    @Throws(FfiException::class)override fun `groupMembers`(`groupIdHex`: kotlin.String): List<GroupMember> {
+            return FfiConverterSequenceTypeGroupMember.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_nemo_ffi_fn_method_nemoclient_group_members(
+        it,
+        
+        FfiConverterString.lower(`groupIdHex`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
      * Other members' viewed watermarks for a group. Excludes this
      * installation and anyone who has left.
      */
@@ -2196,6 +2240,23 @@ open class NemoClient: Disposable, AutoCloseable, NemoClientInterface
         it,
         
         FfiConverterString.lower(`groupIdHex`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * The home server this account is registered on.
+     */
+    @Throws(FfiException::class)override fun `homeUrl`(): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_nemo_ffi_fn_method_nemoclient_home_url(
+        it,
+        _status)
 }
     }
     )
@@ -3116,6 +3177,58 @@ public object FfiConverterTypeDisplayRow: FfiConverterRustBuffer<DisplayRow> {
 
 
 /**
+ * One current member of a group. `name` is the local nickname, or empty.
+ * `credential_id` is what [`NemoClient::remove_group_member`] takes.
+ */
+data class GroupMember (
+    var `identityId`: kotlin.String
+    , 
+    var `credentialId`: kotlin.String
+    , 
+    var `name`: kotlin.String
+    , 
+    var `isSelf`: kotlin.Boolean
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeGroupMember: FfiConverterRustBuffer<GroupMember> {
+    override fun read(buf: ByteBuffer): GroupMember {
+        return GroupMember(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterBoolean.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: GroupMember) = (
+            FfiConverterString.allocationSize(value.`identityId`) +
+            FfiConverterString.allocationSize(value.`credentialId`) +
+            FfiConverterString.allocationSize(value.`name`) +
+            FfiConverterBoolean.allocationSize(value.`isSelf`)
+    )
+
+    override fun write(value: GroupMember, buf: ByteBuffer) {
+            FfiConverterString.write(value.`identityId`, buf)
+            FfiConverterString.write(value.`credentialId`, buf)
+            FfiConverterString.write(value.`name`, buf)
+            FfiConverterBoolean.write(value.`isSelf`, buf)
+    }
+}
+
+
+
+/**
  * Hosted MLS group the shell can list. No signing keys.
  */
 data class GroupRow (
@@ -3494,6 +3607,34 @@ public object FfiConverterSequenceTypeDisplayRow: FfiConverterRustBuffer<List<Di
         buf.putInt(value.size)
         value.iterator().forEach {
             FfiConverterTypeDisplayRow.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeGroupMember: FfiConverterRustBuffer<List<GroupMember>> {
+    override fun read(buf: ByteBuffer): List<GroupMember> {
+        val len = buf.getInt()
+        return List<GroupMember>(len) {
+            FfiConverterTypeGroupMember.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<GroupMember>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeGroupMember.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<GroupMember>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeGroupMember.write(it, buf)
         }
     }
 }

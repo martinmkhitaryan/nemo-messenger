@@ -130,12 +130,12 @@ On **each** pane:
 
 1. **Create identity** — passphrase at least 8 characters. Copy says the identity cannot be recovered or exported.
 2. Write down the revocation phrase, then **I wrote it down**.
-3. Settings → **Home URL** `https://localhost:8443` → **Connect**.
-4. Settings → **Copy my contact card** (or show the QR).
+3. **Connect to a server** comes next: `https://localhost:8443` → **Connect**. **Not now** skips it; the bar above the chat list and Settings lead back to it.
+4. Settings → **Copy my link** (or show the QR).
 
-Add the other pane: **+** → **New chat** → paste the `nemo:1:…` URI (or **Scan QR** and pick a screenshot of the QR). Confirm the fingerprint, set a name, **Add**.
+Add the other pane: **+** → **New chat** → **Paste a link** with the copied `nemo:1:…` URI (or **Scan QR** and pick a screenshot of the QR). Set a name, open **Fingerprint** to compare it, **Add**.
 
-Only the initiator needs the card. After they send, the other pane can reply in the same chat (in-session contact capability). You do **not** need to add Left on Right for text to work both ways.
+Only the initiator needs the link. It adds one person and works for 30 minutes. After they send, the other pane can reply in the same chat (in-session contact capability). You do **not** need to add Left on Right for text to work both ways.
 
 To wipe a pane and create a fresh identity: on the unlock screen choose **Create a new identity** and confirm the delete, or from a shell:
 
@@ -151,8 +151,10 @@ Then:
 | --- | --- |
 | 1:1 text | Send from Left, see it on Right (and back). Quit and unlock both; send again. |
 | File | Paperclip on a 1:1 chat. |
-| Group | **+** → **New group**. Settings → **Copy invite**. Other pane: **+** → **Join group**, paste invite. That copies a `nemo-j:1:…` join request. First pane Settings → paste join request → **Admit to group**. Both send in the group. |
-| Live call | Open the 1:1 chat, grant the OS microphone if asked, press **Call**, answer on the other pane. Speak; you must hear the other side through coturn. End the call. |
+| Group | **+** → **New group**, name it, tick the other pane's contact, **Create**. Other pane: **Accept** in the chat. First pane: **Admit** in the chat. Both send in the group. |
+| Group by link | Click the group's name above the chat → **Invite someone** → **Copy invite link**. Other pane: **+** → **New chat** → **Paste a link** → **Someone else** → **Join**, which copies a `nemo-j:1:…` join request. First pane: **+** → **New chat** → **Paste a link** lets them in. |
+| Chat settings | Click the name above a 1:1 chat → **Delete messages** → **After 1 hour**. Both sides show the time under the name. |
+| Live call | Open the 1:1 chat, grant the OS microphone if asked, press **Call**, which rings, and answer there. Speak; you must hear the other side through coturn, and nothing while they are muted. The arrow at the top left turns the page into a bar with the call time. Hang up: the chat shows one line, such as "Call, 2 min". |
 
 Pass only if the call is audible with a real mic, not silence frames in a unit test.
 
@@ -176,8 +178,8 @@ source scripts/dev-env.sh
 
 Create / unlock / **Connect** like desktop. Pair with the desktop **Right** pane (or a second emulator).
 
-- Paste a contact card, or **Scan QR**: allow camera, photograph the desktop QR.
-- Confirm fingerprint before **Add**.
+- **+** → **New chat** → **Paste a link**, or **Scan QR**: allow camera, photograph the desktop QR.
+- Compare **Fingerprint** before **Add**.
 - Allow **Microphone** when calling.
 
 Wipe the vault: uninstall the app, or `adb uninstall org.nemo`.
@@ -195,7 +197,7 @@ adb devices   # must show 'device'
 # or: ./scripts/android-install.sh release
 ```
 
-On the phone, Settings → **Home URL** `https://<LAN-IP>:8443` → **Connect**. Do not leave `10.0.2.2` (that is emulator-only).
+On the phone, Settings → **Server address** `https://<LAN-IP>:8443` → **Connect**. Do not leave `10.0.2.2` (that is emulator-only).
 
 ICE UDP on Android binds `0.0.0.0`. TURN must be the same LAN address you set in `NEMO_TURN_URL` before compose up.
 
@@ -231,7 +233,8 @@ For a local build, set `NEMO_ANDROID_KEYSTORE` (path), `NEMO_ANDROID_KEYSTORE_PA
 | --- | --- |
 | `stddef.h` / bindgen failure building `webrtc-audio-processing-sys` | Missing `clang`/`libclang-dev`, or forgot `source scripts/dev-env.sh` |
 | `No connected devices!` on `installDebug` | Emulator not running / phone not authorized; use `./scripts/android-install.sh` or `adb devices` |
-| Connect fails from a phone | Home URL still `localhost` / `10.0.2.2`, or port 8443 not reachable on LAN |
+| Connect fails from a phone | Server address still `localhost` / `10.0.2.2`, or port 8443 not reachable on LAN |
 | Call rings, no audio | Coturn profile not up; `NEMO_TURN_URL` is still `127.0.0.1` on a phone |
+| Calls never connect with Docker in Colima | Its default `portForwarder: ssh` passes only TCP, and calls need UDP |
 | TURN 401 | `NEMO_TURN_SECRET` missing on `nemo-server` or not the same as coturn `--static-auth-secret` |
 | App will not install | Device below Android 15 (minSdk 35) |

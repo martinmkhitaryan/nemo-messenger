@@ -5,6 +5,8 @@ import androidx.compose.runtime.rememberUpdatedState
 import uniffi.nemo.NemoClient
 import java.io.File
 
+internal actual val hasNotifyModes: Boolean = false
+
 internal actual fun loadNotifyMode(): NemoNotifyMode {
     val raw = notifyFile().takeIf { it.isFile }?.readText()?.trim().orEmpty()
     // Foreground is the default: real-time delivery unless the user opts out.

@@ -1,11 +1,12 @@
 package org.nemo
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.AnimatedVisibilityScope
+import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.CubicBezierEasing
-import androidx.compose.animation.core.EaseOutCubic
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
@@ -13,22 +14,20 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
 import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -39,7 +38,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -48,34 +46,28 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.automirrored.filled.Send
-import androidx.compose.material.icons.filled.AccessTime
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudOff
-import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Done
-import androidx.compose.material.icons.filled.DoneAll
-import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Group
-import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CenterAlignedTopAppBar
@@ -84,29 +76,21 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.MenuDefaults
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.VerticalDivider
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
@@ -124,7 +108,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
@@ -134,6 +117,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isShiftPressed
@@ -144,6 +128,7 @@ import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.findRootCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -156,20 +141,20 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Popup
-import androidx.compose.ui.window.PopupProperties
+import androidx.compose.ui.zIndex
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.nemo.DisplayRow
+import uniffi.nemo.FfiException
 import uniffi.nemo.GroupView
 import uniffi.nemo.NemoClient
 import java.io.File
@@ -182,8 +167,6 @@ internal const val CANNOT_RECOVER =
 /** Quiet create-screen footnote — full policy stays in [CANNOT_RECOVER]. */
 internal const val CREATE_FOOTNOTE = "No recovery if you lose this passphrase."
 
-internal const val UNLOCK_FOOTNOTE = "There is no recovery if the passphrase is wrong."
-
 /**
  * Human-readable one-liner for backend/transport failures. Raw engine
  * strings ("busy", connection stack traces) must never reach the UI.
@@ -195,7 +178,7 @@ internal fun friendlyErrorMessage(e: Throwable): String {
     }
     val lower = raw.lowercase(Locale.US)
     val networkHints = listOf(
-        "connection refused", "connection reset", "connection timed out",
+        "error sending request", "connection refused", "connection reset", "connection timed out",
         "timed out", "timeout", "failed to connect", "unable to connect",
         "couldn't connect", "cannot connect", "network is unreachable",
         "no route to host", "unknown host", "name resolution",
@@ -205,9 +188,12 @@ internal fun friendlyErrorMessage(e: Throwable): String {
         "connectexception", "sockettimeout", "unknownhostexception",
     )
     return when {
+        "unknown group" in lower -> "You are not in that group."
         "not registered" in lower -> "Connect to a home server first."
         "already registered" in lower -> "Already connected to this home server."
+        "builder error" in lower -> "That is not a server address. It looks like https://chat.example.org."
         "exceeds 8192" in lower || "too long" in lower -> "Message is too long — keep it under 8192 bytes."
+        "call: " in lower -> "Couldn't connect the call. Try again later."
         "home http status" in lower -> "The home server returned an error. Try again later."
         networkHints.any { it in lower } -> "Couldn't reach the home server. Check the address and try again."
         else -> raw.ifBlank { "Something went wrong. Try again." }
@@ -219,9 +205,15 @@ internal fun isAlreadyRegisteredError(e: Throwable): Boolean {
     return "already registered" in lower
 }
 
-private enum class Phase { Locked, Create, Mnemonic, Home }
+private enum class Phase { Locked, Create, Mnemonic, Connect, Home }
 
-private enum class Sheet { None, AddContact, NewGroup, JoinGroup }
+/** What stands in the place of the chat list. */
+private enum class Side(val showsCode: Boolean = false) {
+    List,
+    Settings(showsCode = true),
+    NewChat(showsCode = true),
+    NewGroup,
+}
 
 /**
  * Screen-transition motion for top-level navigation.
@@ -235,17 +227,72 @@ private fun phaseOrder(p: Phase): Int = when (p) {
     Phase.Locked -> 0
     Phase.Create -> 1
     Phase.Mnemonic -> 2
-    Phase.Home -> 3
+    Phase.Connect -> 3
+    Phase.Home -> 4
 }
 
 private const val SCREEN_SLIDE_MS = 300
 private const val SCREEN_FADE_MS = 220
 private const val THREAD_FADE_MS = 180
+private const val LIST_MOVE_MS = 420
+
+/** Less than the 30 minutes that a contact link works. */
 
 /** Seen rows kept above the unread marker on open. */
 private const val UNREAD_CONTEXT_ABOVE = 2
 
 private data class ChatTarget(val id: String, val title: String, val isGroup: Boolean)
+
+/** The one screen a phone shows. [depth] tells forward from back. */
+private data class PhoneScreen(val side: Side, val chat: ChatTarget?, val details: Boolean) {
+    val depth: Int
+        get() = when {
+            side == Side.Settings -> 5
+            // These two lead forward to the new chat.
+            side != Side.List -> if (chat == null) 1 else 4
+            chat == null -> LIST
+            details -> 3
+            else -> CHAT
+        }
+
+    /** A renamed chat is still the same screen. */
+    val key: String
+        get() = "$side $depth ${chat?.id.takeIf { side == Side.List }.orEmpty()}"
+
+    companion object {
+        const val LIST = 0
+        const val CHAT = 2
+    }
+}
+
+/** Set when a phone goes from the list to a chat or back, until it goes anywhere else. */
+@Composable
+private fun rememberChatMove(screen: PhoneScreen): ChatMove? {
+    val last = remember { arrayOf(screen) }
+    return remember(screen.key) {
+        val from = last[0]
+        last[0] = screen
+        val list = setOf(from.depth, screen.depth) == setOf(PhoneScreen.LIST, PhoneScreen.CHAT)
+        (screen.chat ?: from.chat)?.takeIf { list }?.let { ChatMove(it.id, it.title, it.isGroup, opens = screen.chat != null) }
+    }
+}
+
+/** The messages come up while their chat opens, and go down with it. */
+@Composable
+private fun AnimatedVisibilityScope.risingMessages(move: ChatMove?): Modifier {
+    if (move == null) return Modifier
+    val rise = with(LocalDensity.current) { RISE.roundToPx() }
+    val spec = tween<IntOffset>(RISE_MS, easing = TravelEasing)
+    return Modifier.animateEnterExit(slideInVertically(spec) { rise }, slideOutVertically(spec) { rise })
+}
+
+/** One screen slides in over another. [from] and [to] are fractions of the width: 4 is a quarter to the right. */
+private fun push(from: Int, to: Int): ContentTransform {
+    val slide = tween<IntOffset>(SCREEN_SLIDE_MS, easing = FastOutSlowInEasing)
+    val enter = slideInHorizontally(slide) { it / from } + fadeIn(tween(SCREEN_FADE_MS))
+    val leave = slideOutHorizontally(slide) { it / to } + fadeOut(tween(SCREEN_FADE_MS))
+    return (enter togetherWith leave).apply { targetContentZIndex = 1f }
+}
 
 /** Ticks for outgoing bubbles: single ✓ on network accept, faded ✓✓ on
  * peer delivery, full-emphasis ✓✓ once the peer views it (read receipts). */
@@ -347,10 +394,8 @@ internal fun SessionPane(label: String, vaultDir: File, modifier: Modifier = Mod
     var confirmWipe by remember { mutableStateOf(false) }
     var mnemonic by remember { mutableStateOf<String?>(null) }
     var fingerprint by remember { mutableStateOf("") }
-    var identityHex by remember { mutableStateOf("") }
     var homeUrl by remember { mutableStateOf(defaultHomeUrl()) }
     var registered by remember { mutableStateOf(false) }
-    var shareUri by remember { mutableStateOf("") }
     var privacyMode by remember { mutableStateOf("normal") }
     var notifyMode by remember { mutableStateOf(loadNotifyMode()) }
     var readReceipts by remember { mutableStateOf(loadReadReceiptsEnabled()) }
@@ -364,23 +409,16 @@ internal fun SessionPane(label: String, vaultDir: File, modifier: Modifier = Mod
         }
         pendingNotify = null
     }
-    var groupName by remember { mutableStateOf("") }
-    var invitePaste by remember { mutableStateOf("") }
-    var inviteUri by remember { mutableStateOf("") }
-    var inviteSendTo by remember { mutableStateOf("") }
-    var joinUri by remember { mutableStateOf("") }
-    var joinSendTo by remember { mutableStateOf("") }
-    var joinPaste by remember { mutableStateOf("") }
-    var memberCred by remember { mutableStateOf("") }
+    // The group invite being answered. Once accepted, the join request that is
+    // still to be sent: an invite can only be accepted once.
+    var invite by remember { mutableStateOf("") }
     var draft by remember { mutableStateOf("") }
-    var disappearSecs by remember { mutableStateOf("0") }
-    var contactNickname by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
-    var sheet by remember { mutableStateOf(Sheet.None) }
-    var showSettings by remember { mutableStateOf(false) }
+    var side by remember { mutableStateOf(Side.List) }
     var selected by remember { mutableStateOf<ChatTarget?>(null) }
-    var addMenu by remember { mutableStateOf(false) }
-    var chatMenu by remember { mutableStateOf(false) }
+    // The chat whose settings are open. Another chat closes them.
+    var detailsFor by remember { mutableStateOf<String?>(null) }
+    var membersChanged by remember { mutableStateOf(0) }
     val messages = remember { mutableStateListOf<DisplayRow>() }
     val outgoing = remember { mutableStateMapOf<String, Boolean>() }
     val outgoingStatus = remember { mutableStateMapOf<String, OutgoingStatus>() }
@@ -391,20 +429,16 @@ internal fun SessionPane(label: String, vaultDir: File, modifier: Modifier = Mod
     val admittedJoins = remember { mutableStateSetOf<String>() }
     // Card marks persist across restarts (in-memory sets alone resurrect
     // Accept/Admit buttons for already-handled cards).
-    LaunchedEffect(vaultDir) {
-        val (accepted, admitted) = withContext(Dispatchers.IO) { loadCardMarks(vaultDir) }
-        if (accepted.isNotEmpty()) acceptedInvites.addAll(accepted)
-        if (admitted.isNotEmpty()) admittedJoins.addAll(admitted)
-    }
-    LaunchedEffect(acceptedInvites.size, admittedJoins.size) {
-        val accepted = acceptedInvites.toSet()
-        val admitted = admittedJoins.toSet()
-        withContext(Dispatchers.IO) { saveCardMarks(vaultDir, accepted, admitted) }
-    }
+    LaunchedEffect(vaultDir) { keepCardMarks(vaultDir, acceptedInvites, admittedJoins) }
     val contacts = remember { mutableStateMapOf<String, String>() }
     val groups = remember { mutableStateMapOf<String, String>() }
     val groupViews = remember { mutableStateMapOf<String, GroupView>() }
     val lastRead = remember { mutableStateMapOf<String, ULong>() }
+
+    /** Unlike a message shown inside [runIo], this does not keep buttons disabled. */
+    fun notice(text: String) {
+        scope.launch { snackbar.showNow(text) }
+    }
 
     fun runIo(block: suspend () -> Unit) {
         if (busy) return
@@ -413,11 +447,27 @@ internal fun SessionPane(label: String, vaultDir: File, modifier: Modifier = Mod
             try {
                 block()
             } catch (e: Throwable) {
-                snackbar.showSnackbar(friendlyErrorMessage(e))
+                notice(friendlyErrorMessage(e))
             } finally {
                 busy = false
             }
         }
+    }
+
+    /** Also moves an account that already has a server. */
+    fun connectTo(address: String) = runIo {
+        val moving = registered
+        try {
+            withContext(Dispatchers.IO) { client?.register(address) }
+            homeUrl = withContext(Dispatchers.IO) { runCatching { client?.homeUrl() }.getOrNull() } ?: address
+            notice(if (moving) "Moved to new home" else "Connected to home")
+        } catch (e: Throwable) {
+            // Same URL on an already-connected client is not a failure, just confirm the state.
+            if (!isAlreadyRegisteredError(e)) throw e
+            notice("Already connected to this home server.")
+        }
+        registered = true
+        if (phase == Phase.Connect) phase = Phase.Home
     }
 
     fun markOutgoing(row: DisplayRow, status: OutgoingStatus = OutgoingStatus.Sent) {
@@ -426,16 +476,21 @@ internal fun SessionPane(label: String, vaultDir: File, modifier: Modifier = Mod
         outgoingStatus[key] = status
     }
 
-    // Shared by both thread hosts: manual fallback when an invite arrives
-    // outside a 1:1 and the join request can't auto-send.
-    fun acceptFallback(joinRequest: String) {
-        runIo {
-            copyToClipboard(joinRequest)
-            joinUri = joinRequest
-            joinSendTo = ""
-            sheet = Sheet.JoinGroup
-            snackbar.showSnackbar("Invite accepted — pick a member")
+    fun showInvites(invites: Invites) {
+        messages.addAll(invites.sent)
+        invites.sent.forEach { markOutgoing(it) }
+        val missed = invites.missed.joinToString { contacts.nameOf(it) }
+        when {
+            missed.isNotEmpty() -> notice("Couldn't invite $missed")
+            invites.sent.size == 1 -> notice("Invite sent")
+            invites.sent.isNotEmpty() -> notice("Invites sent")
         }
+    }
+
+    /** An invite that did not come from a contact: ask who sent it. */
+    fun acceptFallback(joinRequest: String) {
+        invite = joinRequest
+        side = Side.NewChat
     }
 
     fun reloadRoster(c: NemoClient) {
@@ -500,12 +555,24 @@ internal fun SessionPane(label: String, vaultDir: File, modifier: Modifier = Mod
         }
     }
 
-    LaunchedEffect(showSettings) {
+    LaunchedEffect(side) {
         notificationsAllowed = areNotificationsAllowed()
     }
 
+    val call = currentCall(store, atHome = phase == Phase.Home, onError = ::notice)
+    val callStage = remember { CallStage() }
+    val listState = rememberLazyListState()
+    val faces = remember { Faces() }
+    CallAlert(call)
+
     Surface(modifier) {
-        Box(Modifier.fillMaxSize().imePadding()) {
+        val density = LocalDensity.current
+        Box(
+            Modifier
+                .fillMaxSize()
+                .onSizeChanged { callStage.width = with(density) { it.width.toDp() } }
+                .imePadding(),
+        ) {
             AnimatedContent(
                 targetState = phase,
                 modifier = Modifier.fillMaxSize(),
@@ -625,7 +692,6 @@ internal fun SessionPane(label: String, vaultDir: File, modifier: Modifier = Mod
                                         VaultStores.getOrCreate(vaultDir, c).also { it.client = c }
                                         publishClient(c)
                                         fingerprint = withContext(Dispatchers.IO) { c.fingerprint() }
-                                        identityHex = withContext(Dispatchers.IO) { c.identityIdHex() }
                                         withContext(Dispatchers.IO) { reloadRoster(c) }
                                         val inbox = withContext(Dispatchers.IO) { c.inbox() }
                                         applyIncoming(
@@ -655,13 +721,17 @@ internal fun SessionPane(label: String, vaultDir: File, modifier: Modifier = Mod
                                         }
                                         privacyMode = privacy.getOrDefault("normal")
                                         registered = privacy.isSuccess
+                                        // Settings must offer the server in use: connecting
+                                        // to any other address moves the account.
+                                        homeUrl = withContext(Dispatchers.IO) {
+                                            runCatching { c.homeUrl() }
+                                        }.getOrDefault(homeUrl)
                                         phase = Phase.Home
                                     }
                                 }
                             }
                             OnboardScaffold(
                                 headline = "Welcome back",
-                                footnote = UNLOCK_FOOTNOTE,
                                 footer = {
                                     TextButton(onClick = { confirmWipe = true }) {
                                         Text("Create a new identity")
@@ -708,9 +778,7 @@ internal fun SessionPane(label: String, vaultDir: File, modifier: Modifier = Mod
                                                 publishClient(null)
                                                 mnemonic = null
                                                 fingerprint = ""
-                                                identityHex = ""
                                                 registered = false
-                                                shareUri = ""
                                                 messages.clear()
                                                 contacts.clear()
                                                 groups.clear()
@@ -798,7 +866,7 @@ internal fun SessionPane(label: String, vaultDir: File, modifier: Modifier = Mod
                                         val phrase = mnemonic.orEmpty()
                                         if (phrase.isNotEmpty()) {
                                             copyToClipboard(phrase)
-                                            scope.launch { snackbar.showSnackbar("Copied") }
+                                            scope.launch { snackbar.showNow("Copied") }
                                         }
                                     },
                                 ) { Text("Copy phrase") }
@@ -809,21 +877,21 @@ internal fun SessionPane(label: String, vaultDir: File, modifier: Modifier = Mod
                                         runIo {
                                             val c = client ?: return@runIo
                                             fingerprint = withContext(Dispatchers.IO) { c.fingerprint() }
-                                            identityHex = withContext(Dispatchers.IO) { c.identityIdHex() }
-                                            showSettings = true
-                                            phase = Phase.Home
+                                            phase = Phase.Connect
                                         }
                                     },
                                     shape = RoundedCornerShape(14.dp),
                                 ) { Text("I wrote it down") }
                             }
                         }
+                        Phase.Connect -> {
+                            val skip = { phase = Phase.Home }
+                            NemoBackHandler(enabled = true, onBack = skip)
+                            ConnectPage(homeUrl, busy, onConnect = { connectTo(it) }, onSkip = skip)
+                        }
                         Phase.Home -> {
                             val c = client
-                            val call = store?.call?.collectAsState()?.value
-                            if (store != null && call != null) {
-                                CallControls(store, call) { error -> scope.launch { snackbar.showSnackbar(error) } }
-                            }
+                            val belowBar = callBarAbove(call, callStage)
                             val callStore = store?.takeIf { registered && privacyMode != "maximum" && call == null }
                             val pickFile = rememberPickFile { path ->
                                 val chat = selected ?: return@rememberPickFile
@@ -831,185 +899,61 @@ internal fun SessionPane(label: String, vaultDir: File, modifier: Modifier = Mod
                             }
                             val saveFile = rememberSaveFile { ok ->
                                 if (ok) {
-                                    scope.launch { snackbar.showSnackbar("Saved") }
+                                    scope.launch { snackbar.showNow("Saved") }
                                 }
                             }
-                            // Settings side-effects are hoisted here so the AnimatedContent below
-                            // stays pure (share-url minting must not replay for both children
-                            // mid-transition). No point minting before first connect.
-                            LaunchedEffect(showSettings, registered) {
-                                if (showSettings && registered) {
-                                    runIo {
-                                        shareUri = withContext(Dispatchers.IO) {
-                                            c?.mintShareUri().orEmpty()
-                                        }
-                                    }
-                                }
-                            }
-                            LaunchedEffect(showSettings, selected?.id) {
-                                val cur = selected
-                                if (showSettings && cur != null && !cur.isGroup) {
-                                    contactNickname = contacts[cur.id] ?: cur.title
-                                }
-                            }
+                            // Hoisted here so the AnimatedContent below stays pure (minting must not
+                            // replay for both children mid-transition).
+                            val known = messages.asSequence().map { it.convId }.toSet().size
+                            val link = rememberShareLink(c, shown = registered && side.showsCode, homeUrl, known)
+                            val timer = rememberTimer(c, selected?.id, messages)
+                            val openGroup = detailsFor?.takeIf { groups.containsKey(it) }
+                            val joined = groupViews[openGroup]?.others
+                            val members = rememberGroupMembers(c, openGroup, membersChanged, admittedJoins.size, joined)
                             val runIoFn: (suspend () -> Unit) -> Unit = { block -> runIo(block) }
                             val markOutgoingFn: (DisplayRow) -> Unit = { markOutgoing(it) }
-                            BoxWithConstraints(Modifier.fillMaxSize()) {
-                                val split = maxWidth >= 720.dp
+                            BoxWithConstraints(belowBar.fillMaxSize()) {
+                                val split = maxWidth >= TWO_PANES
+                                val roomy = maxWidth >= THREE_PANES
                                 val chat = selected
                                 val chatList = chats()
-                                // System / edge-swipe back: settings -> chat list -> leave app.
-                                NemoBackHandler(enabled = showSettings || selected != null) {
+                                val detailsOpen = chat != null && detailsFor == chat.id
+                                // System / edge-swipe back: settings -> chat settings -> chat list -> leave app.
+                                NemoBackHandler(enabled = side != Side.List || selected != null) {
                                     when {
-                                        showSettings -> showSettings = false
-                                        selected != null -> selected = null
+                                        side != Side.List -> side = Side.List
+                                        detailsOpen -> detailsFor = null
+                                        else -> selected = null
                                     }
                                 }
-                                AnimatedContent(
-                                    targetState = showSettings,
-                                    modifier = Modifier.fillMaxSize(),
-                                    transitionSpec = {
-                                        val slide = SCREEN_SLIDE_MS
-                                        val fade = SCREEN_FADE_MS
-                                        val transform = if (targetState) {
-                                            // Entering settings: new slides from right, old exits left.
-                                            (
-                                                slideInHorizontally(tween(slide, easing = FastOutSlowInEasing)) { it / 4 } +
-                                                    fadeIn(tween(fade))
-                                                ) togetherWith
-                                                (
-                                                    slideOutHorizontally(tween(slide, easing = FastOutSlowInEasing)) { -it / 8 } +
-                                                        fadeOut(tween(fade))
-                                                    )
-                                        } else {
-                                            (
-                                                slideInHorizontally(tween(slide, easing = FastOutSlowInEasing)) { -it / 8 } +
-                                                    fadeIn(tween(fade))
-                                                ) togetherWith
-                                                (
-                                                    slideOutHorizontally(tween(slide, easing = FastOutSlowInEasing)) { it / 4 } +
-                                                        fadeOut(tween(fade))
-                                                    )
-                                        }
-                                        transform.using(SizeTransform(clip = false)).apply { targetContentZIndex = 1f }
-                                    },
-                                    label = "settings",
-                                ) { settingsVisible ->
-                                    if (settingsVisible) {
-                                        SettingsScreen(
-                                            fingerprint = fingerprint,
-                                            identityHex = identityHex,
+                                val settingsPane: @Composable (Modifier) -> Unit = { pane ->
+                                    SettingsPanel(
+                                        state = SettingsState(
+                                            registered = registered,
                                             homeUrl = homeUrl,
-                                            onHomeUrl = { homeUrl = it },
-                                            shareUri = shareUri,
-                                            joinUri = joinUri,
-                                            joinPaste = joinPaste,
-                                            onJoinPaste = { joinPaste = it },
-                                            inviteUri = inviteUri,
-                                            inviteSendTo = inviteSendTo,
-                                            onInviteSendTo = { inviteSendTo = it },
-                                            roster = contacts.toMap(),
-                                            onSendInvite = {
-                                                runIo {
-                                                    val target = inviteSendTo
-                                                    val text = inviteUri
-                                                    if (target.isBlank() || text.isBlank()) return@runIo
-                                                    val row = withContext(Dispatchers.IO) {
-                                                        c?.sendText(target, text)
-                                                    } ?: return@runIo
-                                                    messages.add(row)
-                                                    markOutgoing(row)
-                                                    inviteUri = ""
-                                                    inviteSendTo = ""
-                                                    showSettings = false
-                                                    selected = ChatTarget(target, contacts[target] ?: shortId(target), false)
-                                                    snackbar.showSnackbar("Invite sent — they accept it in the chat")
-                                                }
-                                            },
-                                            memberCred = memberCred,
-                                            disappearSecs = disappearSecs,
-                                            onDisappearSecs = { disappearSecs = it },
-                                            contactNickname = contactNickname,
-                                            onContactNickname = { contactNickname = it },
-                                            selected = chat,
-                                            busy = busy,
-                                            onBack = { showSettings = false },
-                                            onRegister = {
-                                                runIo {
-                                                    val moving = registered
-                                                    try {
-                                                        withContext(Dispatchers.IO) { c?.register(homeUrl.trim()) }
-                                                    } catch (e: Throwable) {
-                                                        // Same URL on an already-connected client is
-                                                        // not a failure — just confirm the state.
-                                                        if (!isAlreadyRegisteredError(e)) throw e
-                                                        registered = true
-                                                        snackbar.showSnackbar("Already connected to this home server.")
-                                                        return@runIo
-                                                    }
-                                                    registered = true
-                                                    snackbar.showSnackbar(
-                                                        if (moving) "Moved to new home" else "Connected to home",
-                                                    )
-                                                }
-                                            },
-                                            onShare = {
-                                                runIo {
-                                                    shareUri = withContext(Dispatchers.IO) {
-                                                        c?.mintShareUri().orEmpty()
-                                                    }
-                                                    if (shareUri.isNotEmpty()) copyToClipboard(shareUri)
-                                                }
-                                            },
-                                            onAdmit = {
-                                                runIo {
-                                                    memberCred = withContext(Dispatchers.IO) {
-                                                        c?.admitJoin(joinPaste.trim()).orEmpty()
-                                                    }
-                                                    snackbar.showSnackbar("Admitted member")
-                                                }
-                                            },
-                                            onInviteGroup = {
-                                                val id = chat?.id ?: return@SettingsScreen
-                                                if (chat.isGroup.not()) return@SettingsScreen
-                                                runIo {
-                                                    val uri = withContext(Dispatchers.IO) {
-                                                        c?.mintGroupInvite(id).orEmpty()
-                                                    }
-                                                    inviteUri = uri
-                                                    copyToClipboard(uri)
-                                                    snackbar.showSnackbar("Invite copied — or send it via 1:1 below")
-                                                }
-                                            },
-                                            onSaveNickname = {
-                                                val id = chat?.id ?: return@SettingsScreen
-                                                if (chat.isGroup) return@SettingsScreen
-                                                runIo {
-                                                    val name = contactNickname.trim()
-                                                    withContext(Dispatchers.IO) {
-                                                        c?.setNickname(id, name)
-                                                    }
-                                                    if (name.isEmpty()) {
-                                                        contacts.remove(id)
-                                                    } else {
-                                                        contacts[id] = name
-                                                    }
-                                                    selected = chat.copy(title = name.ifBlank { shortId(id) })
-                                                    snackbar.showSnackbar("Contact name saved")
-                                                }
-                                            },
-                                            onDisappear = {
-                                                val id = chat?.id ?: return@SettingsScreen
-                                                runIo {
-                                                    val secs = disappearSecs.toULongOrNull() ?: 0UL
-                                                    val row = withContext(Dispatchers.IO) {
-                                                        c?.setDisappear(id, secs)
-                                                    } ?: return@runIo
-                                                    messages.add(row)
-                                                    markOutgoing(row)
-                                                }
-                                            },
+                                            shareUri = link.uri,
+                                            shareFailed = link.failed,
+                                            fingerprint = fingerprint,
                                             privacyMode = privacyMode,
+                                            readReceipts = readReceipts,
+                                            notifyMode = notifyMode,
+                                            notificationsAllowed = notificationsAllowed,
+                                            busy = busy,
+                                        ),
+                                        actions = SettingsActions(
+                                            onBack = { side = Side.List },
+                                            onConnect = { connectTo(it) },
+                                            onFirstConnect = { phase = Phase.Connect },
+                                            onCopyLink = {
+                                                // Its own link: the code on screen can add someone else.
+                                                runIo {
+                                                    val uri = withContext(Dispatchers.IO) { c?.mintShareUri().orEmpty() }
+                                                    if (uri.isEmpty()) return@runIo
+                                                    copyToClipboard(uri)
+                                                    notice("Link copied. It adds one person and works for 30 minutes.")
+                                                }
+                                            },
+                                            onRetryLink = { link.attempt++ },
                                             onPrivacyMode = { mode ->
                                                 runIo {
                                                     withContext(Dispatchers.IO) { c?.setPrivacyMode(mode) }
@@ -1017,305 +961,264 @@ internal fun SessionPane(label: String, vaultDir: File, modifier: Modifier = Mod
                                                     privacyMode = mode
                                                 }
                                             },
-                                            readReceiptsEnabled = readReceipts,
                                             onReadReceipts = { enabled ->
                                                 saveReadReceiptsEnabled(enabled)
                                                 readReceipts = enabled
                                             },
-                                            notifyMode = notifyMode,
                                             onNotifyMode = { mode ->
                                                 pendingNotify = mode
                                                 ensureNotifications()
                                             },
-                                            notificationsAllowed = notificationsAllowed,
                                             onOpenSystemSettings = { openSystemNotificationSettings() },
-                                        )
-                                    } else if (split) {
-                                        Row(Modifier.fillMaxSize()) {
-                                            ChatListPane(
-                                                label = label,
-                                                chats = chatList,
-                                                messages = messages,
-                                                lastRead = lastRead,
-                                                selectedId = chat?.id,
-                                                modifier = Modifier.width(340.dp).fillMaxHeight(),
-                                                onSelect = {
-                                                    selected = it
-                                                    showSettings = false
-                                                },
-                                                onSettings = { showSettings = true },
-                                                onAdd = { addMenu = true },
-                                                addMenu = addMenu,
-                                                onAddDismiss = { addMenu = false },
-                                                onAddContact = {
-                                                    addMenu = false
-                                                    sheet = Sheet.AddContact
-                                                },
-                                                onNewGroup = {
-                                                    addMenu = false
-                                                    sheet = Sheet.NewGroup
-                                                },
-                                                onJoinGroup = {
-                                                    addMenu = false
-                                                    sheet = Sheet.JoinGroup
-                                                },
-                                                showConnectBanner = !registered,
-                                                onConnect = { showSettings = true },
-                                            )
-                                            VerticalDivider()
-                                            Box(Modifier.weight(1f).fillMaxHeight()) {
-                                                // Split pane: crossfade only, the list never moves.
-                                                Crossfade(
-                                                    targetState = chat,
-                                                    animationSpec = tween(THREAD_FADE_MS),
-                                                    label = "thread",
-                                                    modifier = Modifier.fillMaxSize(),
-                                                ) { animated ->
-                                                    if (animated == null) {
-                                                        EmptyChatHint()
-                                                    } else {
-                                                        ActiveChatThread(
-                                                            c = c,
-                                                            callStore = callStore,
-                                                            target = animated,
-                                                            messages = messages,
-                                                            outgoing = outgoing,
-                                                            outgoingStatus = outgoingStatus,
-                                                            draft = draft,
-                                                            onDraft = { draft = it },
-                                                            showBack = false,
-                                                            onBack = { selected = null },
-                                                            onSettings = { showSettings = true },
-                                                            chatMenu = chatMenu,
-                                                            onChatMenu = { chatMenu = it },
-                                                            scope = scope,
-                                                            snackbar = snackbar,
-                                                            runIo = runIoFn,
-                                                            onMarkOutgoing = markOutgoingFn,
-                                                            saveFile = saveFile,
-                                                            lastRead = lastRead,
-                                                            vaultDir = vaultDir,
-                                                            readReceiptsEnabled = readReceipts,
-                                                            isForeground = isForeground,
-                                                            acceptedInvites = acceptedInvites,
-                                                            admittedJoins = admittedJoins,
-                                                            onAcceptFallback = ::acceptFallback,
-                                                            contacts = contacts,
-                                                            groupViews = groupViews,
-                                                        )
-                                                    }
+                                        ),
+                                        beside = split,
+                                        modifier = pane,
+                                    )
+                                }
+                                val listPane: @Composable (Modifier) -> Unit = { pane ->
+                                    ChatListPane(
+                                        label = label,
+                                        chats = chatList,
+                                        messages = messages,
+                                        lastRead = lastRead,
+                                        selectedId = chat?.id?.takeIf { split },
+                                        modifier = pane,
+                                        onSelect = { selected = it },
+                                        onSettings = { side = Side.Settings },
+                                        onNewChat = {
+                                            invite = ""
+                                            side = Side.NewChat
+                                        },
+                                        onNewGroup = { side = Side.NewGroup },
+                                        listState = listState,
+                                        faces = faces,
+                                        callId = call?.id,
+                                        showConnectBanner = !registered,
+                                        onConnect = { phase = Phase.Connect },
+                                    )
+                                }
+                                val newChatPane: @Composable (Modifier) -> Unit = { pane ->
+                                    NewChatPanel(
+                                        state = AddState(link.uri, link.failed, contacts, invite, busy),
+                                        actions = NewChatActions(
+                                            onBack = { side = Side.List },
+                                            onRetryLink = { link.attempt++ },
+                                            onRead = { text -> readLink(text, fingerprint) { c!!.previewContact(it) } },
+                                            onUnusable = { notice(it) },
+                                            onPerson = { uri, name ->
+                                                runIo {
+                                                    val peer = withContext(Dispatchers.IO) { c?.addContact(uri, name) } ?: return@runIo
+                                                    contacts[peer] = name
+                                                    selected = ChatTarget(peer, name, false)
+                                                    side = Side.List
                                                 }
-                                            }
-                                        }
-                                    } else {
-                                        // Phone: push navigation, thread slides from right.
-                                        AnimatedContent(
-                                            targetState = chat,
-                                            modifier = Modifier.fillMaxSize(),
-                                            transitionSpec = {
-                                                val slide = SCREEN_SLIDE_MS
-                                                val fade = SCREEN_FADE_MS
-                                                val transform = if (targetState != null) {
-                                                    (
-                                                        slideInHorizontally(tween(slide, easing = FastOutSlowInEasing)) { it / 4 } +
-                                                            fadeIn(tween(fade))
-                                                        ) togetherWith
-                                                        (
-                                                            slideOutHorizontally(tween(slide, easing = FastOutSlowInEasing)) { -it / 8 } +
-                                                                fadeOut(tween(fade))
-                                                            )
-                                                } else {
-                                                    (
-                                                        slideInHorizontally(tween(slide, easing = FastOutSlowInEasing)) { -it / 8 } +
-                                                            fadeIn(tween(fade))
-                                                        ) togetherWith
-                                                        (
-                                                            slideOutHorizontally(tween(slide, easing = FastOutSlowInEasing)) { it / 4 } +
-                                                                fadeOut(tween(fade))
-                                                            )
-                                                }
-                                                transform.using(SizeTransform(clip = false)).apply { targetContentZIndex = 1f }
                                             },
-                                            label = "chat-push",
-                                        ) { animated ->
-                                            if (animated == null) {
-                                                ChatListPane(
-                                                    label = label,
-                                                    chats = chatList,
-                                                    messages = messages,
-                                                    lastRead = lastRead,
-                                                    selectedId = null,
-                                                    modifier = Modifier.fillMaxSize(),
-                                                    onSelect = { selected = it },
-                                                    onSettings = { showSettings = true },
-                                                    onAdd = { addMenu = true },
-                                                    addMenu = addMenu,
-                                                    onAddDismiss = { addMenu = false },
-                                                    onAddContact = {
-                                                        addMenu = false
-                                                        sheet = Sheet.AddContact
-                                                    },
-                                                    onNewGroup = {
-                                                        addMenu = false
-                                                        sheet = Sheet.NewGroup
-                                                    },
-                                                    onJoinGroup = {
-                                                        addMenu = false
-                                                        sheet = Sheet.JoinGroup
-                                                    },
-                                                    showConnectBanner = !registered,
-                                                    onConnect = { showSettings = true },
-                                                )
-                                            } else {
-                                                ActiveChatThread(
-                                                    c = c,
-                                                    callStore = callStore,
-                                                    target = animated,
-                                                    messages = messages,
-                                                    outgoing = outgoing,
-                                                    outgoingStatus = outgoingStatus,
-                                                    draft = draft,
-                                                    onDraft = { draft = it },
-                                                    showBack = true,
-                                                    onBack = { selected = null },
-                                                    onSettings = { showSettings = true },
-                                                    chatMenu = chatMenu,
-                                                    onChatMenu = { chatMenu = it },
-                                                    scope = scope,
-                                                    snackbar = snackbar,
-                                                    runIo = runIoFn,
-                                                    onMarkOutgoing = markOutgoingFn,
-                                                    saveFile = saveFile,
-                                                    lastRead = lastRead,
-                                                    vaultDir = vaultDir,
-                                                    readReceiptsEnabled = readReceipts,
-                                                    isForeground = isForeground,
-                                                    acceptedInvites = acceptedInvites,
-                                                    admittedJoins = admittedJoins,
-                                                    onAcceptFallback = ::acceptFallback,
-                                                    contacts = contacts,
-                                                    groupViews = groupViews,
-                                                )
-                                            }
+                                            onInvite = { invite = it },
+                                            onLetIn = { request ->
+                                                runIo {
+                                                    withContext(Dispatchers.IO) { c?.admitJoin(request) }
+                                                    membersChanged++
+                                                    side = Side.List
+                                                    notice("Added to the group")
+                                                }
+                                            },
+                                            onJoin = { from ->
+                                                runIo {
+                                                    val nemo = c ?: return@runIo
+                                                    val request = withContext(Dispatchers.IO) { nemo.joinRequestFor(invite) }
+                                                    invite = request
+                                                    if (from == null) {
+                                                        copyToClipboard(request)
+                                                        notice("Join request copied. Send it to the person who invited you.")
+                                                    } else {
+                                                        val row = withContext(Dispatchers.IO) { nemo.sendText(from, request) }
+                                                        messages.add(row)
+                                                        markOutgoing(row)
+                                                        selected = ChatTarget(from, contacts.nameOf(from), false)
+                                                    }
+                                                    side = Side.List
+                                                }
+                                            },
+                                        ),
+                                        beside = split,
+                                        modifier = pane,
+                                    )
+                                }
+                                val newGroupPane: @Composable (Modifier) -> Unit = { pane ->
+                                    NewGroupPanel(contacts, busy, onBack = { side = Side.List }, modifier = pane) { name, people ->
+                                        runIo {
+                                            val nemo = c ?: return@runIo
+                                            val id = withContext(Dispatchers.IO) { nemo.createGroup(name) }
+                                            groups[id] = name
+                                            selected = ChatTarget(id, name, true)
+                                            side = Side.List
+                                            // The group stays when an invite fails: its settings can send another.
+                                            showInvites(withContext(Dispatchers.IO) { nemo.inviteToGroup(id, people) })
                                         }
                                     }
                                 }
-                            }
-                            if (sheet != Sheet.None) {
-                                ModalBottomSheet(
-                                    onDismissRequest = { sheet = Sheet.None },
-                                    sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-                                ) {
-                                    when (sheet) {
-                                        Sheet.AddContact -> {
-                                            AddContactSheet(
-                                                client = c,
-                                                busy = busy,
-                                                onAdd = { rawCard, name ->
-                                                    runIo {
-                                                        val peer = withContext(Dispatchers.IO) {
-                                                            c?.addContact(
-                                                                rawCard.trim(),
-                                                                name.ifBlank { "Contact" },
-                                                            ).orEmpty()
-                                                        }
-                                                        contacts[peer] = name.ifBlank { shortId(peer) }
-                                                        selected = ChatTarget(peer, contacts[peer] ?: shortId(peer), false)
-                                                        sheet = Sheet.None
-                                                    }
-                                                },
-                                            )
-                                        }
-                                        Sheet.NewGroup -> SheetForm(
-                                            title = "New group",
-                                            action = "Create",
-                                            enabled = !busy && groupName.isNotBlank(),
-                                            onAction = {
+                                val threadPane: @Composable (ChatTarget, Modifier) -> Unit = { target, rise ->
+                                    ActiveChatThread(
+                                        callId = call?.id,
+                                        faces = faces,
+                                        rise = rise,
+                                        c = c,
+                                        callStore = callStore,
+                                        target = target,
+                                        messages = messages,
+                                        outgoing = outgoing,
+                                        outgoingStatus = outgoingStatus,
+                                        draft = draft,
+                                        onDraft = { draft = it },
+                                        showBack = !split,
+                                        onBack = { selected = null },
+                                        timer = timer,
+                                        onDetails = { detailsFor = if (detailsOpen) null else target.id },
+                                        scope = scope,
+                                        snackbar = snackbar,
+                                        runIo = runIoFn,
+                                        onMarkOutgoing = markOutgoingFn,
+                                        saveFile = saveFile,
+                                        lastRead = lastRead,
+                                        vaultDir = vaultDir,
+                                        readReceiptsEnabled = readReceipts,
+                                        isForeground = isForeground,
+                                        acceptedInvites = acceptedInvites,
+                                        admittedJoins = admittedJoins,
+                                        myGroups = groups.keys,
+                                        onAcceptFallback = ::acceptFallback,
+                                        contacts = contacts,
+                                        groupViews = groupViews,
+                                    )
+                                }
+                                val detailsPane: @Composable (ChatTarget, Modifier) -> Unit = { target, pane ->
+                                    val id = target.id
+                                    ChatDetails(
+                                        state = ChatDetailsState(
+                                            id = id,
+                                            title = target.title,
+                                            isGroup = target.isGroup,
+                                            nickname = contacts[id].orEmpty(),
+                                            timer = timer,
+                                            members = members,
+                                            contacts = contacts,
+                                            busy = busy,
+                                        ),
+                                        actions = ChatDetailsActions(
+                                            onClose = { detailsFor = null },
+                                            onNickname = { name ->
                                                 runIo {
-                                                    val id = withContext(Dispatchers.IO) {
-                                                        c?.createGroup(groupName).orEmpty()
-                                                    }
-                                                    groups[id] = groupName
-                                                    selected = ChatTarget(id, groupName, true)
-                                                    groupName = ""
-                                                    sheet = Sheet.None
+                                                    withContext(Dispatchers.IO) { c?.setNickname(id, name) }
+                                                    if (name.isEmpty()) contacts.remove(id) else contacts[id] = name
+                                                    if (selected?.id == id) selected = target.copy(title = name.ifBlank { shortId(id) })
+                                                    notice("Contact name saved")
                                                 }
                                             },
-                                        ) {
-                                            OutlinedTextField(
-                                                value = groupName,
-                                                onValueChange = { groupName = it },
-                                                label = { Text("Group name") },
-                                                modifier = Modifier.fillMaxWidth(),
-                                                singleLine = true,
-                                            )
-                                        }
-                                        Sheet.JoinGroup -> SheetForm(
-                                            title = "Join group",
-                                            action = "Accept invite",
-                                            enabled = !busy && invitePaste.isNotBlank(),
-                                            onAction = {
+                                            onTimer = { seconds ->
                                                 runIo {
-                                                    joinUri = withContext(Dispatchers.IO) {
-                                                        c?.acceptGroupInvite(invitePaste.trim()).orEmpty()
-                                                    }
-                                                    copyToClipboard(joinUri)
-                                                    invitePaste = ""
-                                                    snackbar.showSnackbar("Join request ready — send via 1:1 or copy it manually")
+                                                    val row = withContext(Dispatchers.IO) { c?.setDisappear(id, seconds) } ?: return@runIo
+                                                    messages.add(row)
+                                                    markOutgoing(row)
                                                 }
                                             },
-                                        ) {
-                                            OutlinedTextField(
-                                                value = invitePaste,
-                                                onValueChange = { invitePaste = it },
-                                                label = { Text("Group invite") },
-                                                placeholder = { Text("nemo-g:1:…") },
-                                                supportingText = { Text("Paste the invite a group member shared.") },
-                                                modifier = Modifier.fillMaxWidth(),
-                                                singleLine = true,
-                                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                                            )
-                                            if (joinUri.isNotEmpty()) {
-                                                RelaySendPicker(
-                                                    header = "Join request ready (also copied). Send it directly:",
-                                                    roster = contacts,
-                                                    selectedId = joinSendTo,
-                                                    onSelect = { joinSendTo = it },
-                                                    contactPlaceholder = "Pick a group member",
-                                                    sendLabel = "Send join request via 1:1",
-                                                    sendEnabled = !busy && joinSendTo.isNotBlank(),
-                                                    onSend = {
-                                                        runIo {
-                                                            val target = joinSendTo
-                                                            val row = withContext(Dispatchers.IO) {
-                                                                c?.sendText(target, joinUri)
-                                                            } ?: return@runIo
-                                                            messages.add(row)
-                                                            markOutgoing(row)
-                                                            joinUri = ""
-                                                            joinSendTo = ""
-                                                            sheet = Sheet.None
-                                                            snackbar.showSnackbar("Join request sent")
-                                                        }
-                                                    },
-                                                )
+                                            onInvite = { people ->
+                                                runIo {
+                                                    val nemo = c ?: return@runIo
+                                                    showInvites(withContext(Dispatchers.IO) { nemo.inviteToGroup(id, people) })
+                                                }
+                                            },
+                                            onCopyInvite = {
+                                                runIo {
+                                                    copyToClipboard(withContext(Dispatchers.IO) { c?.mintGroupInvite(id).orEmpty() })
+                                                    notice("Invite link copied")
+                                                }
+                                            },
+                                            onRemove = { member ->
+                                                runIo {
+                                                    try {
+                                                        withContext(Dispatchers.IO) { c?.removeGroupMember(id, member.credentialId) }
+                                                    } finally {
+                                                        membersChanged++
+                                                    }
+                                                    notice("${memberName(member)} was removed")
+                                                }
+                                            },
+                                        ),
+                                        beside = split,
+                                        modifier = pane,
+                                    )
+                                }
+                                if (split) {
+                                    Row(Modifier.fillMaxSize()) {
+                                        // Panels take the place of the list, so the chat stays in view.
+                                        Crossfade(
+                                            targetState = side,
+                                            animationSpec = tween(THREAD_FADE_MS),
+                                            label = "side",
+                                            modifier = Modifier.width(SIDE_PANE).fillMaxHeight(),
+                                        ) { shown ->
+                                            when (shown) {
+                                                Side.List -> listPane(Modifier.fillMaxSize())
+                                                Side.Settings -> settingsPane(Modifier.fillMaxSize())
+                                                Side.NewChat -> newChatPane(Modifier.fillMaxSize())
+                                                Side.NewGroup -> newGroupPane(Modifier.fillMaxSize())
                                             }
                                         }
-                                        Sheet.None -> {}
+                                        VerticalDivider()
+                                        // Split pane: crossfade only, the list never moves.
+                                        AnimatedContent(
+                                            targetState = PhoneScreen(Side.List, chat = chat, details = detailsOpen && !roomy),
+                                            transitionSpec = { fadeIn(tween(THREAD_FADE_MS)) togetherWith fadeOut(tween(THREAD_FADE_MS)) },
+                                            contentKey = { it.key },
+                                            label = "thread",
+                                            modifier = Modifier.weight(1f).fillMaxHeight(),
+                                        ) { shown ->
+                                            when {
+                                                shown.chat == null -> NoChat()
+                                                shown.details -> detailsPane(shown.chat, Modifier.fillMaxSize())
+                                                else -> threadPane(shown.chat, Modifier)
+                                            }
+                                        }
+                                        if (chat != null && detailsOpen && roomy) {
+                                            VerticalDivider()
+                                            detailsPane(chat, Modifier.width(SIDE_PANE).fillMaxHeight())
+                                        }
                                     }
+                                } else {
+                                    val screen = PhoneScreen(side, chat, detailsOpen)
+                                    val move = rememberChatMove(screen)
+                                    // Phone: a chat opens over the list. Every other screen slides in from the right.
+                                    AnimatedContent(
+                                        targetState = screen,
+                                        modifier = Modifier.fillMaxSize(),
+                                        transitionSpec = {
+                                            move?.let { return@AnimatedContent it.screens() }
+                                            val forward = targetState.depth > initialState.depth
+                                            val next = if (forward) push(from = 4, to = -8) else push(from = -8, to = 4)
+                                            next.using(SizeTransform(clip = false))
+                                        },
+                                        contentKey = { it.key },
+                                        label = "phone",
+                                    ) { shown ->
+                                        when {
+                                            shown.side == Side.Settings -> settingsPane(Modifier.fillMaxSize())
+                                            shown.side == Side.NewChat -> newChatPane(Modifier.fillMaxSize())
+                                            shown.side == Side.NewGroup -> newGroupPane(Modifier.fillMaxSize())
+                                            shown.chat == null -> listPane(Modifier.fillMaxSize())
+                                            shown.details -> detailsPane(shown.chat, Modifier.fillMaxSize())
+                                            else -> threadPane(shown.chat, risingMessages(move))
+                                        }
+                                    }
+                                    FaceFlight(move, faces)
                                 }
                             }
                         }
                     }
                 }
             }
-            SnackbarHost(
-                hostState = snackbar,
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .statusBarsPadding()
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-            )
+            val detailsOpen = detailsFor != null && detailsFor == selected?.id
+            CallLayer(call, callStage, detailsOpen)
+            MessageBar(snackbar, atHome = phase == Phase.Home, detailsOpen)
         }
     }
 }
@@ -1336,7 +1239,7 @@ private fun sendChat(
     if (text.isEmpty()) return
     if (isOverTextLimit(text)) {
         scope.launch {
-            snackbar.showSnackbar("Message is too long — keep it under 8192 bytes.")
+            snackbar.showNow("Message is too long — keep it under 8192 bytes.")
         }
         return
     }
@@ -1377,7 +1280,7 @@ private fun sendChat(
             outgoingStatus[localId] = OutgoingStatus.Sent
         } catch (e: Throwable) {
             outgoingStatus[localId] = OutgoingStatus.Failed
-            snackbar.showSnackbar(e.message ?: e.toString())
+            snackbar.showNow(e.message ?: e.toString())
         }
     }
 }
@@ -1394,13 +1297,13 @@ private fun attachFilePath(
 ) {
     val f = File(path)
     if (!f.isFile) {
-        scope.launch { snackbar.showSnackbar("File not found") }
+        scope.launch { snackbar.showNow("File not found") }
         return
     }
     val bytes = try {
         f.readBytes()
     } catch (e: Throwable) {
-        scope.launch { snackbar.showSnackbar(e.message ?: e.toString()) }
+        scope.launch { snackbar.showNow(e.message ?: e.toString()) }
         return
     }
     val localId = newLocalId()
@@ -1427,16 +1330,16 @@ private fun attachFilePath(
             for (i in dupes) messages.removeAt(i)
             // Single ✓ (Sent); ✓✓ comes only via peer protocol_ack.
             outgoingStatus[localId] = OutgoingStatus.Sent
-            snackbar.showSnackbar("Sent ${f.name}")
+            snackbar.showNow("Sent ${f.name}")
         } catch (e: Throwable) {
             outgoingStatus[localId] = OutgoingStatus.Failed
-            snackbar.showSnackbar(e.message ?: e.toString())
+            snackbar.showNow(e.message ?: e.toString())
         }
     }
 }
 
 @Composable
-private fun OnboardScaffold(
+internal fun OnboardScaffold(
     headline: String,
     footnote: String? = null,
     footer: (@Composable () -> Unit)? = null,
@@ -1513,6 +1416,15 @@ private fun OnboardScaffold(
     }
 }
 
+@Composable
+private fun AddMenuItem(text: String, icon: ImageVector, onClick: () -> Unit) {
+    DropdownMenuItem(
+        text = { Text(text) },
+        leadingIcon = { Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+        onClick = onClick,
+    )
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ChatListPane(
@@ -1523,12 +1435,11 @@ private fun ChatListPane(
     modifier: Modifier,
     onSelect: (ChatTarget) -> Unit,
     onSettings: () -> Unit,
-    onAdd: () -> Unit,
-    addMenu: Boolean,
-    onAddDismiss: () -> Unit,
-    onAddContact: () -> Unit,
+    onNewChat: () -> Unit,
     onNewGroup: () -> Unit,
-    onJoinGroup: () -> Unit,
+    listState: LazyListState,
+    faces: Faces,
+    callId: String?,
     showConnectBanner: Boolean = false,
     onConnect: () -> Unit = {},
     lastRead: Map<String, ULong> = emptyMap(),
@@ -1571,51 +1482,25 @@ private fun ChatListPane(
             )
         },
         floatingActionButton = {
+            // Nothing can be added without a server.
+            var menu by remember { mutableStateOf(false) }
             Box {
                 FloatingActionButton(
-                    onClick = onAdd,
+                    onClick = { if (showConnectBanner) onConnect() else menu = true },
                     containerColor = MaterialTheme.colorScheme.primary,
                     contentColor = MaterialTheme.colorScheme.onPrimary,
                 ) {
-                    Icon(Icons.Filled.Add, contentDescription = "New chat")
+                    Icon(Icons.Filled.Add, contentDescription = "Add")
                 }
                 DropdownMenu(
-                    expanded = addMenu,
-                    onDismissRequest = onAddDismiss,
+                    expanded = menu,
+                    onDismissRequest = { menu = false },
                     containerColor = MaterialTheme.colorScheme.surface,
                     tonalElevation = 0.dp,
                     shadowElevation = 8.dp,
                 ) {
-                    DropdownMenuItem(
-                        text = { Text("New chat") },
-                        leadingIcon = {
-                            Icon(Icons.Filled.PersonAdd, null, tint = MaterialTheme.colorScheme.primary)
-                        },
-                        onClick = onAddContact,
-                        colors = MenuDefaults.itemColors(
-                            leadingIconColor = MaterialTheme.colorScheme.primary,
-                        ),
-                    )
-                    DropdownMenuItem(
-                        text = { Text("New group") },
-                        leadingIcon = {
-                            Icon(Icons.Filled.Group, null, tint = MaterialTheme.colorScheme.primary)
-                        },
-                        onClick = onNewGroup,
-                        colors = MenuDefaults.itemColors(
-                            leadingIconColor = MaterialTheme.colorScheme.primary,
-                        ),
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Join group") },
-                        leadingIcon = {
-                            Icon(Icons.AutoMirrored.Filled.Chat, null, tint = MaterialTheme.colorScheme.primary)
-                        },
-                        onClick = onJoinGroup,
-                        colors = MenuDefaults.itemColors(
-                            leadingIconColor = MaterialTheme.colorScheme.primary,
-                        ),
-                    )
+                    AddMenuItem("New chat", Icons.Filled.PersonAdd, onNewChat)
+                    AddMenuItem("New group", Icons.Filled.Group, onNewGroup)
                 }
             }
         },
@@ -1644,30 +1529,34 @@ private fun ChatListPane(
                         fontWeight = FontWeight.SemiBold,
                         textAlign = TextAlign.Center,
                     )
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        "Add someone with a contact card to start.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        textAlign = TextAlign.Center,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
                     Spacer(Modifier.height(24.dp))
                     Button(
-                        onClick = onAdd,
+                        onClick = if (showConnectBanner) onConnect else onNewChat,
                         modifier = Modifier.height(48.dp),
                         shape = RoundedCornerShape(14.dp),
                     ) { Text("New chat") }
                 }
             } else {
-                LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
-                    items(chats, key = { it.id }) { chat ->
-                        val last = lastBubble(messages, chat.id)
+                val rows = foldCalls(messages, callId)
+                // A chat that moves to the top would end up above the edge of a list that is at its top.
+                LaunchedEffect(chats.first().id) {
+                    if (listState.firstVisibleItemIndex <= 1 && !listState.isScrollInProgress) listState.requestScrollToItem(0)
+                }
+                LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = listState) {
+                    itemsIndexed(chats, key = { _, chat -> chat.id }) { i, chat ->
+                        val last = lastBubble(rows, chat.id)
                         ChatRow(
+                            // The one that moves up passes over the others.
+                            modifier = Modifier
+                                .zIndex(if (i == 0) 1f else 0f)
+                                .animateItem(tween(180), tween(LIST_MOVE_MS, easing = TravelEasing), tween(180))
+                                .background(listBg),
+                            face = faces.listFace(chat.id),
                             chat = chat,
                             preview = last?.let { previewLine(it) } ?: "No messages yet",
                             time = last?.let { formatTime(it.sentAt) }.orEmpty(),
                             selected = chat.id == selectedId,
-                            unread = unreadCount(chat.id, messages, lastRead),
+                            unread = unreadCount(chat.id, rows, lastRead),
                             onClick = { onSelect(chat) },
                         )
                     }
@@ -1694,32 +1583,35 @@ private fun NotConnectedBanner(onConnect: () -> Unit, modifier: Modifier = Modif
                 tint = MaterialTheme.colorScheme.onPrimaryContainer,
             )
             Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f)) {
-                Text(
-                    "Not connected",
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                )
-                Text(
-                    "Connect to a home server to chat.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                )
-            }
+            Text(
+                "Not connected",
+                Modifier.weight(1f),
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onPrimaryContainer,
+            )
             TextButton(onClick = onConnect) { Text("Connect") }
         }
     }
 }
 
 @Composable
-private fun ChatRow(chat: ChatTarget, preview: String, time: String, selected: Boolean, onClick: () -> Unit, unread: Int = 0) {
+private fun ChatRow(
+    chat: ChatTarget,
+    preview: String,
+    time: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    unread: Int = 0,
+    modifier: Modifier = Modifier,
+    face: Modifier = Modifier,
+) {
     val bg = when {
         selected -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
         else -> Color.Transparent
     }
     val hairline = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
     val hasUnread = unread > 0
-    Column(Modifier.fillMaxWidth().background(bg)) {
+    Column(modifier.fillMaxWidth().background(bg)) {
         Row(
             Modifier
                 .fillMaxWidth()
@@ -1727,7 +1619,7 @@ private fun ChatRow(chat: ChatTarget, preview: String, time: String, selected: B
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Avatar(chat.title, chat.isGroup)
+            Box(face) { Avatar(chat.title, chat.isGroup, size = LIST_FACE) }
             Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1754,21 +1646,27 @@ private fun ChatRow(chat: ChatTarget, preview: String, time: String, selected: B
                 }
                 Spacer(Modifier.height(2.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        preview,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = if (hasUnread) {
-                            MaterialTheme.colorScheme.onSurface
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                    if (hasUnread) {
-                        Spacer(Modifier.width(8.dp))
-                        UnreadBadge(count = unread, convId = chat.id)
+                    Crossfade(preview, Modifier.weight(1f), tween(220), label = "preview") { text ->
+                        Text(
+                            text,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = if (hasUnread) {
+                                MaterialTheme.colorScheme.onSurface
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    AnimatedVisibility(
+                        visible = hasUnread,
+                        enter = scaleIn(spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessMedium)),
+                        exit = fadeOut(tween(120)),
+                    ) {
+                        val count = remember { intArrayOf(unread) }
+                        if (hasUnread) count[0] = unread
+                        Box(Modifier.padding(start = 8.dp)) { UnreadBadge(count = count[0], convId = chat.id) }
                     }
                 }
             }
@@ -1886,13 +1784,11 @@ private fun ChatThread(
     onDraft: (String) -> Unit,
     showBack: Boolean,
     onBack: () -> Unit,
-    onSettings: () -> Unit,
-    chatMenu: Boolean,
-    onChatMenu: (Boolean) -> Unit,
+    timer: ULong,
+    onDetails: () -> Unit,
     onSend: () -> Unit,
     onAttach: () -> Unit,
     onCall: (() -> Unit)?,
-    onReact: (DisplayRow) -> Unit,
     onDelete: (DisplayRow) -> Unit,
     onSave: (DisplayRow) -> Unit,
     entryMarks: Map<String, ULong> = emptyMap(),
@@ -1900,8 +1796,7 @@ private fun ChatThread(
     onVisibleRead: (Map<String, ULong>) -> Unit = {},
     onAdmitJoin: ((DisplayRow) -> Unit)? = null,
     onAcceptInvite: ((DisplayRow) -> Unit)? = null,
-    acceptedInvites: Set<String> = emptySet(),
-    admittedJoins: Set<String> = emptySet(),
+    cardState: (DisplayRow) -> CardState = { CardState() },
     showSenderNames: Boolean = false,
     foreground: Boolean = true,
     replyTo: DisplayRow? = null,
@@ -1911,9 +1806,15 @@ private fun ChatThread(
     onPillLongClick: (DisplayRow) -> Unit = { _ -> },
     contacts: Map<String, String> = emptyMap(),
     onCopy: (DisplayRow) -> Unit = {},
-    onQuickReact: (DisplayRow, String) -> Unit = { _, _ -> },
+    onQuickReact: (DisplayRow, EmojiJump) -> Unit = { _, _ -> },
     readReceiptsEnabled: Boolean = true,
     onSeenBy: (DisplayRow) -> Unit = {},
+    callId: String?,
+    faces: Faces,
+    rise: Modifier,
+    jump: EmojiJump?,
+    onJumpEnd: () -> Unit,
+    leaving: Set<String>,
 ) {
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
@@ -1932,9 +1833,10 @@ private fun ChatThread(
     val knownKeys = remember(chat.id) { mutableSetOf<String>() }
     var seedDone by remember(chat.id) { mutableStateOf(false) }
     // Bubbles only: reaction pills render under their target, transient
-    // markers never render. Every index below (unread marker, floating
+    // markers never render, and a call is one row. Every index below (unread marker, floating
     // date, viewport math) runs in this space so positions stay aligned.
-    val bubbles = remember(messages) { messages.filter(::isBubbleRow) }
+    val bubbles = remember(messages, callId) { foldCalls(messages.filter(::isBubbleRow), callId) }
+    val gapCloses = rememberGapCloses(bubbles)
     // Jump target: oldest unread at open, frozen for the visit.
     val entryUnreadSeq = remember(chat.id) { firstUnreadSeq(bubbles, chat.id, entryMarks) }
     // Newest seq present at open: rows arriving later never raise the marker,
@@ -1996,7 +1898,7 @@ private fun ChatThread(
             seedDone = true
         }
     }
-    LaunchedEffect(listState, dividerAt, bubbles.size, markEnabled, foreground) {
+    LaunchedEffect(listState, dividerAt, bubbles.size, messages.size, markEnabled, foreground) {
         // markEnabled is a key (not just a guard): the opening jump enables
         // marking after the first layout, and distinctUntilChanged would
         // otherwise swallow the initial viewport forever — a chat that fits
@@ -2007,11 +1909,17 @@ private fun ChatThread(
             if (visible.isEmpty()) return@snapshotFlow Triple(true, emptyMap<String, ULong>(), false)
             // reverseLayout: index 0 is the newest message at the bottom (above composer).
             val nearBottom = (visible.minOfOrNull { it.index } ?: 0) <= 1
-            val rows = visible.mapNotNull { v ->
-                val d = v.index
-                if (dividerAt != null && d == dividerAt) return@mapNotNull null
-                val newestIndex = if (dividerAt != null && d > dividerAt) d - 1 else d
-                bubbles.getOrNull(bubbles.lastIndex - newestIndex)
+            // With the newest one in sight nothing is left to see, also not what has no
+            // bubble of its own, such as the end of a call.
+            val rows = if (visible.any { it.index == 0 }) {
+                messages
+            } else {
+                visible.mapNotNull { v ->
+                    val d = v.index
+                    if (dividerAt != null && d == dividerAt) return@mapNotNull null
+                    val newestIndex = if (dividerAt != null && d > dividerAt) d - 1 else d
+                    bubbles.getOrNull(bubbles.lastIndex - newestIndex)
+                }
             }
             Triple(nearBottom, marksOf(rows), listState.isScrollInProgress)
         }.distinctUntilChanged().collect { (nearBottom, marks, scrolling) ->
@@ -2049,11 +1957,15 @@ private fun ChatThread(
     )
     LaunchedEffect(lastKey, chat.id) {
         if (bubbles.isEmpty() || !stickToBottom) return@LaunchedEffect
-        // Already pinned: reverseLayout inserts at index 0 without scrolling.
-        // Calling scrollToItem again after insert is what makes the list "shake" once.
+        // Already pinned: the list would hold on to the message that was the newest until
+        // now and leave the new one behind the composer. This puts the new one in place in
+        // the same layout pass, while scrollToItem after it makes the list "shake" once.
         val alreadyPinned =
             listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0
-        if (alreadyPinned && chatReady) return@LaunchedEffect
+        if (alreadyPinned && chatReady) {
+            listState.requestScrollToItem(0)
+            return@LaunchedEffect
+        }
         pinToBottomAnimated()
     }
     // Promote pending composer capture → active flight once the optimistic row exists.
@@ -2070,7 +1982,7 @@ private fun ChatThread(
         if (messageListKey(last) != key || last.text != pending.text) return@LaunchedEffect
         pendingFly = null
         if (activeFlies.none { it.listKey == key }) {
-            activeFlies.add(messageSendAnimationFor(last, key, pending.source, messages, outgoing))
+            activeFlies.add(messageSendAnimationFor(last, key, pending.source, bubbles, outgoing))
         }
     }
 
@@ -2105,7 +2017,7 @@ private fun ChatThread(
                 if (key != null && key.startsWith("local:") && last.text == text) {
                     pendingFly = null
                     if (activeFlies.none { it.listKey == key }) {
-                        activeFlies.add(messageSendAnimationFor(last, key, from, messages, outgoing))
+                        activeFlies.add(messageSendAnimationFor(last, key, from, bubbles, outgoing))
                     }
                 } else {
                     pendingFly = PendingMessageSend(text = text, source = from)
@@ -2153,7 +2065,8 @@ private fun ChatThread(
                     }
                     Surface(
                         modifier = Modifier.weight(1f).clip(pillShape).combinedClickable(
-                            onClick = onSettings,
+                            onClickLabel = "Chat settings",
+                            onClick = onDetails,
                             onLongClick = { showMenagerie = true },
                         ),
                         shape = pillShape,
@@ -2165,7 +2078,7 @@ private fun ChatThread(
                             Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Avatar(chat.title, chat.isGroup, size = 34.dp)
+                            Box(faces.chatFace(chat.id)) { Avatar(chat.title, chat.isGroup, size = 34.dp) }
                             Spacer(Modifier.width(10.dp))
                             Column(Modifier.weight(1f)) {
                                 Text(
@@ -2174,47 +2087,14 @@ private fun ChatThread(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
-                                Text(
-                                    if (chat.isGroup) "Group" else "End-to-end encrypted",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
+                                if (timer != 0UL) TimerMark(timer)
                             }
                         }
                     }
-                    Surface(
-                        shape = pillShape,
-                        color = pillColor,
-                        shadowElevation = 2.dp,
-                        tonalElevation = 0.dp,
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            if (!chat.isGroup && onCall != null) {
-                                IconButton(onClick = onCall, modifier = Modifier.size(44.dp)) {
-                                    Icon(Icons.Filled.Call, contentDescription = "Call")
-                                }
-                            }
-                            Box {
-                                IconButton(onClick = { onChatMenu(true) }, modifier = Modifier.size(44.dp)) {
-                                    Icon(Icons.Filled.MoreVert, contentDescription = "More")
-                                }
-                                DropdownMenu(
-                                    expanded = chatMenu,
-                                    onDismissRequest = { onChatMenu(false) },
-                                    containerColor = MaterialTheme.colorScheme.surface,
-                                    tonalElevation = 0.dp,
-                                    shadowElevation = 8.dp,
-                                ) {
-                                    DropdownMenuItem(
-                                        text = { Text("Chat settings") },
-                                        onClick = {
-                                            onChatMenu(false)
-                                            onSettings()
-                                        },
-                                    )
-                                }
+                    if (!chat.isGroup && onCall != null) {
+                        Surface(shape = CircleShape, color = pillColor, shadowElevation = 2.dp, tonalElevation = 0.dp) {
+                            IconButton(onClick = onCall, modifier = Modifier.size(44.dp)) {
+                                Icon(Icons.Filled.Call, contentDescription = "Call")
                             }
                         }
                     }
@@ -2425,7 +2305,7 @@ private fun ChatThread(
                 LazyColumn(
                     state = listState,
                     reverseLayout = true,
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier.fillMaxSize().then(rise),
                     contentPadding = PaddingValues(
                         start = 10.dp,
                         end = 10.dp,
@@ -2452,8 +2332,18 @@ private fun ChatThread(
                             // Chronological neighbors for clustering (list is newest-first).
                             val chronoIndex = bubbles.lastIndex - newestIndex
                             DatedMessageItem(
+                                // Only a message that goes away moves the others smoothly. A new one shifts
+                                // every index of this reversed list, and animating that makes it shake.
+                                modifier = Modifier.animateItem(
+                                    fadeInSpec = null,
+                                    placementSpec = if (gapCloses) tween(LIST_MOVE_MS, easing = TravelEasing) else null,
+                                    fadeOutSpec = tween(THREAD_FADE_MS),
+                                ),
+                                jump = jump,
+                                leaving = messageListKey(row) in leaving,
                                 row = row,
                                 chronoIndex = chronoIndex,
+                                firstUnread = dividerAt?.let { bubbles.size - it },
                                 messages = bubbles,
                                 allMessages = messages,
                                 outgoing = outgoing,
@@ -2465,7 +2355,6 @@ private fun ChatThread(
                                 flyingKeys = flyingKeys,
                                 overlayRoot = overlayRoot,
                                 flyTargets = flyTargets,
-                                onReact = onReact,
                                 onDelete = onDelete,
                                 onReply = onReply,
                                 onPillClick = onPillClick,
@@ -2476,8 +2365,7 @@ private fun ChatThread(
                                 onSave = onSave,
                                 onAdmitJoin = onAdmitJoin,
                                 onAcceptInvite = onAcceptInvite,
-                                acceptedInvites = acceptedInvites,
-                                admittedJoins = admittedJoins,
+                                cardState = cardState,
                                 showSenderNames = showSenderNames,
                                 readReceiptsEnabled = readReceiptsEnabled,
                                 onSeenBy = onSeenBy,
@@ -2527,7 +2415,6 @@ private fun ChatThread(
                         liveTarget = flyTargets[fly.listKey],
                         overlayWindowOrigin = overlayWindowOrigin,
                         rootHeightPx = rootHeightPx,
-                        dark = dark,
                         onFinished = {
                             activeFlies.removeAll { it.listKey == fly.listKey }
                             flyTargets.remove(fly.listKey)
@@ -2536,6 +2423,7 @@ private fun ChatThread(
                 }
             }
         }
+        jump?.let { key(it) { EmojiJumpOverlay(it, origin = { overlayWindowOrigin }, onDone = onJumpEnd) } }
         if (showMenagerie) {
             MenagerieEasterEggDialog(onDismiss = { showMenagerie = false })
         }
@@ -2551,6 +2439,9 @@ private fun ChatThread(
  */
 @Composable
 private fun ActiveChatThread(
+    callId: String?,
+    faces: Faces,
+    rise: Modifier,
     c: NemoClient?,
     callStore: NemoVaultStore?,
     target: ChatTarget,
@@ -2561,9 +2452,8 @@ private fun ActiveChatThread(
     onDraft: (String) -> Unit,
     showBack: Boolean,
     onBack: () -> Unit,
-    onSettings: () -> Unit,
-    chatMenu: Boolean,
-    onChatMenu: (Boolean) -> Unit,
+    timer: ULong,
+    onDetails: () -> Unit,
     scope: CoroutineScope,
     snackbar: SnackbarHostState,
     runIo: (suspend () -> Unit) -> Unit,
@@ -2576,9 +2466,21 @@ private fun ActiveChatThread(
     onAcceptFallback: ((String) -> Unit)? = null,
     acceptedInvites: MutableSet<String> = mutableSetOf(),
     admittedJoins: MutableSet<String> = mutableSetOf(),
+    myGroups: Set<String> = emptySet(),
     contacts: Map<String, String> = emptyMap(),
     groupViews: Map<String, GroupView> = emptyMap(),
 ) {
+    // The group card whose Accept or Admit is on its way to the server.
+    var answering by remember { mutableStateOf<String?>(null) }
+
+    fun answerCard(row: DisplayRow, block: suspend () -> Unit) = runIo {
+        answering = messageListKey(row)
+        try {
+            block()
+        } finally {
+            answering = null
+        }
+    }
     val pickFile = rememberPickFile { path ->
         attachFilePath(
             c,
@@ -2592,15 +2494,23 @@ private fun ActiveChatThread(
         )
     }
     val requestMic = rememberEnsureMic {
-        if (callStore != null && c != null && !target.isGroup) {
-            runIo { callStore.changeCall(c) { c.startCall(target.id) } }
+        if (callStore != null && !target.isGroup) {
+            scope.launch {
+                try {
+                    callStore.startCall(target.id)
+                } catch (e: FfiException) {
+                    snackbar.showNow(friendlyErrorMessage(e))
+                }
+            }
         }
     }
     var replyTo by remember(target.id) { mutableStateOf<DisplayRow?>(null) }
     var deleteTarget by remember(target.id) { mutableStateOf<DisplayRow?>(null) }
-    var reactTarget by remember(target.id) { mutableStateOf<DisplayRow?>(null) }
     var authorsTarget by remember(target.id) { mutableStateOf<DisplayRow?>(null) }
     var seenTarget by remember(target.id) { mutableStateOf<DisplayRow?>(null) }
+    var jump by remember(target.id) { mutableStateOf<EmojiJump?>(null) }
+    // Deleted here, and fading while the server is told.
+    val leaving = remember(target.id) { mutableStateSetOf<String>() }
     // Peer read receipts: highest viewed seq this visit. Flushed (not streamed)
     // on leave, on background, and as soon as the newest message is visible —
     // never from background fetch. 1:1 and groups, gated by the setting.
@@ -2622,6 +2532,12 @@ private fun ActiveChatThread(
         if (!isForeground) flushReadMark()
     }
     ChatThread(
+        callId = callId,
+        faces = faces,
+        rise = rise,
+        jump = jump,
+        onJumpEnd = { jump = null },
+        leaving = leaving,
         chat = target,
         messages = messages.filter { it.convId == target.id },
         entryMarks = remember(target.id) { lastRead.toMap() },
@@ -2645,9 +2561,8 @@ private fun ActiveChatThread(
         onDraft = onDraft,
         showBack = showBack,
         onBack = onBack,
-        onSettings = onSettings,
-        chatMenu = chatMenu,
-        onChatMenu = onChatMenu,
+        timer = timer,
+        onDetails = onDetails,
         onSend = {
             val rt = replyTo?.convSeq ?: 0UL
             sendChat(
@@ -2668,9 +2583,6 @@ private fun ActiveChatThread(
         },
         onAttach = { pickFile() },
         onCall = if (callStore != null) requestMic else null,
-        onReact = { row ->
-            reactTarget = row
-        },
         onReply = { row ->
             replyTo = row
         },
@@ -2689,16 +2601,23 @@ private fun ActiveChatThread(
         onCopy = { row ->
             copyToClipboard(row.text.ifBlank { row.fileName })
             scope.launch {
-                snackbar.showSnackbar("Copied")
+                snackbar.showNow("Copied")
             }
         },
-        onQuickReact = { row, emoji ->
+        onQuickReact = { row, picked ->
             runIo {
-                val r = withContext(Dispatchers.IO) {
-                    c?.react(target.id, row.convSeq, emoji)
-                } ?: return@runIo
-                applyIncoming(messages, listOf(r), outgoing, outgoingStatus)
-                if (r.outgoing) onMarkOutgoing(r)
+                val taken = reactionsFor(messages, target.id, row.convSeq).any { it.mine && it.emoji == picked.emoji }
+                if (!taken) jump = picked
+                try {
+                    val r = withContext(Dispatchers.IO) {
+                        c?.react(target.id, row.convSeq, picked.emoji)
+                    } ?: return@runIo
+                    applyIncoming(messages, listOf(r), outgoing, outgoingStatus)
+                    if (r.outgoing) onMarkOutgoing(r)
+                } catch (e: FfiException) {
+                    jump = null
+                    throw e
+                }
             }
         },
         onDelete = { row ->
@@ -2709,7 +2628,7 @@ private fun ActiveChatThread(
                 saveFile(row.fileName, row.fileBytes)
             } else {
                 scope.launch {
-                    snackbar.showSnackbar("File unavailable")
+                    snackbar.showNow("File unavailable")
                 }
             }
         },
@@ -2717,16 +2636,15 @@ private fun ActiveChatThread(
         onClearReply = { replyTo = null },
         contacts = contacts,
         onAdmitJoin = { row ->
-            runIo {
+            answerCard(row) {
                 withContext(Dispatchers.IO) {
                     c?.admitJoin(row.text.trim())
                 }
                 admittedJoins.add(messageListKey(row))
-                snackbar.showSnackbar("Admitted member")
             }
         },
         onAcceptInvite = { row ->
-            runIo {
+            answerCard(row) {
                 val uri = row.text.trim()
                 val sender = row.convId
                 val j = withContext(Dispatchers.IO) {
@@ -2742,7 +2660,6 @@ private fun ActiveChatThread(
                 if (sent != null) {
                     messages.add(sent)
                     onMarkOutgoing(sent)
-                    snackbar.showSnackbar("Join request sent — they tap Admit")
                 } else {
                     // Invite came from outside a 1:1 (group thread,
                     // clipboard): fall back to manual send.
@@ -2750,134 +2667,53 @@ private fun ActiveChatThread(
                 }
             }
         },
-        acceptedInvites = acceptedInvites,
-        admittedJoins = admittedJoins,
+        cardState = { row ->
+            CardState(cardStatus(row, myGroups, acceptedInvites, admittedJoins), busy = answering == messageListKey(row))
+        },
         showSenderNames = target.isGroup,
         readReceiptsEnabled = readReceiptsEnabled,
         onSeenBy = { seenTarget = it },
     )
-    if (deleteTarget != null) {
-        val row = deleteTarget!!
-        AlertDialog(
-            onDismissRequest = { deleteTarget = null },
-            title = { Text("Delete message?") },
-            text = { Text("Delete for everyone or only for you? Everyone removes it on all devices; only-you keeps it for others.") },
-            confirmButton = {
-                TextButton(onClick = {
-                    val t = row
-                    deleteTarget = null
-                    replyTo?.let { if (it.convSeq == t.convSeq && it.convId == t.convId) replyTo = null }
-                    runIo {
-                        val r = withContext(Dispatchers.IO) {
-                            c?.deleteMessage(target.id, t.convSeq)
-                        } ?: return@runIo
-                        applyIncoming(messages, listOf(r), outgoing, outgoingStatus)
-                    }
-                }) { Text("Everyone") }
-            },
-            dismissButton = {
-                Row {
-                    TextButton(onClick = { deleteTarget = null }) { Text("Cancel") }
-                    TextButton(onClick = {
-                        val t = row
-                        deleteTarget = null
-                        replyTo?.let { if (it.convSeq == t.convSeq && it.convId == t.convId) replyTo = null }
-                        runIo {
-                            val r = withContext(Dispatchers.IO) {
-                                c?.deleteMessageForMe(target.id, t.convSeq)
-                            } ?: return@runIo
-                            applyIncoming(messages, listOf(r), outgoing, outgoingStatus)
-                        }
-                    }) { Text("Only me") }
+    deleteTarget?.let { row ->
+        val delete: ((NemoClient) -> DisplayRow) -> Unit = { action ->
+            deleteTarget = null
+            replyTo?.let { if (it.convSeq == row.convSeq && it.convId == row.convId) replyTo = null }
+            runIo {
+                val key = messageListKey(row)
+                leaving.add(key)
+                try {
+                    val faded = scope.launch { delay(LEAVE_MS.toLong()) }
+                    val r = withContext(Dispatchers.IO) { c?.let(action) } ?: return@runIo
+                    faded.join()
+                    applyIncoming(messages, listOf(r), outgoing, outgoingStatus)
+                } catch (e: FfiException) {
+                    leaving.remove(key)
+                    throw e
                 }
-            },
+            }
+        }
+        DeleteSheet(
+            onEveryone = { delete { it.deleteMessage(target.id, row.convSeq) } },
+            onMe = { delete { it.deleteMessageForMe(target.id, row.convSeq) } },
+            onClose = { deleteTarget = null },
         )
     }
-    if (reactTarget != null) {
-        val row = reactTarget!!
-        AlertDialog(
-            onDismissRequest = { reactTarget = null },
-            title = { Text("React") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Tap to toggle. You can add multiple different emojis.")
-                    @OptIn(ExperimentalLayoutApi::class)
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        for (emoji in QUICK_REACTIONS) {
-                            val mine = reactionsFor(messages, row.convId, row.convSeq, contacts)
-                                .any { it.emoji == emoji && it.mine }
-                            FilterChip(
-                                selected = mine,
-                                onClick = {
-                                    reactTarget = null
-                                    runIo {
-                                        val r = withContext(Dispatchers.IO) {
-                                            c?.react(target.id, row.convSeq, emoji)
-                                        } ?: return@runIo
-                                        applyIncoming(messages, listOf(r), outgoing, outgoingStatus)
-                                        if (r.outgoing) onMarkOutgoing(r)
-                                    }
-                                },
-                                label = { Text(emoji) },
-                            )
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { reactTarget = null }) { Text("Close") }
-            },
-        )
+    authorsTarget?.let { row ->
+        PeopleSheet("Reactions", reactionPeople(reactionsFor(messages, row.convId, row.convSeq, contacts))) { authorsTarget = null }
     }
-    if (authorsTarget != null) {
-        val row = authorsTarget!!
-        val pills = reactionsFor(messages, row.convId, row.convSeq, contacts)
-        AlertDialog(
-            onDismissRequest = { authorsTarget = null },
-            title = { Text("Reactions") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (pills.isEmpty()) {
-                        Text("No reactions yet.")
-                    } else {
-                        for (pill in pills) {
-                            Text("${pill.emoji} × ${pill.count}", fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)
-                            for (a in pill.authors) {
-                                Text("· ${a.displayName}")
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { authorsTarget = null }) { Text("Close") }
-            },
-        )
-    }
-    if (seenTarget != null) {
-        val row = seenTarget!!
+    seenTarget?.let { row ->
         val names = seenNames(seenMarks(groupViews[row.convId]), row.convSeq, contacts)
-        AlertDialog(
-            onDismissRequest = { seenTarget = null },
-            title = { Text("Seen by") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    if (names.isEmpty()) {
-                        Text("No one yet.")
-                    } else {
-                        for (name in names) {
-                            Text(name)
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { seenTarget = null }) { Text("Close") }
-            },
-        )
+        PeopleSheet("Seen by", names.map { SheetPerson(it) }) { seenTarget = null }
+    }
+}
+
+/** How long messages stay in this chat, under its name. */
+@Composable
+private fun TimerMark(seconds: ULong) {
+    val ink = MaterialTheme.colorScheme.onSurfaceVariant
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+        Icon(Icons.Outlined.Timer, contentDescription = "Messages disappear after", tint = ink, modifier = Modifier.size(12.dp))
+        Text(timerLabel(seconds), style = MaterialTheme.typography.labelSmall, color = ink, maxLines = 1)
     }
 }
 
@@ -2885,24 +2721,16 @@ private fun messageSendAnimationFor(
     row: DisplayRow,
     listKey: String,
     source: Rect,
-    messages: List<DisplayRow>,
+    bubbles: List<DisplayRow>,
     outgoing: Map<String, Boolean>,
 ): MessageSendAnimation {
-    val idx = messages.indexOfFirst { messageListKey(it) == listKey }.coerceAtLeast(0)
-    val mine = true
-    val prevMine = messages.getOrNull(idx - 1)?.let { prev ->
-        prev.outgoing || outgoing[outgoingMapKey(prev)] == true
-    }
-    val nextMine = messages.getOrNull(idx + 1)?.let { next ->
-        next.outgoing || outgoing[outgoingMapKey(next)] == true
-    }
+    val idx = bubbles.indexOfFirst { messageListKey(it) == listKey }.coerceAtLeast(0)
     return MessageSendAnimation(
         listKey = listKey,
         text = row.text,
-        timeLabel = formatTime(row.sentAt),
         source = source,
-        clusteredAbove = prevMine == mine,
-        clusteredBelow = nextMine == mine,
+        clusteredAbove = bubbles.getOrNull(idx - 1)?.let { sameRun(it, row, outgoing) } == true,
+        clusteredBelow = bubbles.getOrNull(idx + 1)?.let { sameRun(row, it, outgoing) } == true,
     )
 }
 
@@ -2927,842 +2755,20 @@ internal fun ChatWallpaper(modifier: Modifier = Modifier) {
     }
 }
 
+/** Beside the list while no chat is open. */
 @Composable
-internal fun MessageBubble(
-    row: DisplayRow,
-    mine: Boolean,
-    status: OutgoingStatus?,
-    clusteredAbove: Boolean,
-    clusteredBelow: Boolean,
-    animateEnter: Boolean,
-    onReact: () -> Unit,
-    onDelete: () -> Unit,
-    onSave: () -> Unit,
-    modifier: Modifier = Modifier,
-    conceal: Boolean = false,
-    onBubbleCoords: ((LayoutCoordinates) -> Unit)? = null,
-    onAdmitJoin: ((DisplayRow) -> Unit)? = null,
-    onAcceptInvite: ((DisplayRow) -> Unit)? = null,
-    inviteAccepted: Boolean = false,
-    joinAdmitted: Boolean = false,
-    showSenderNames: Boolean = false,
-    onReply: () -> Unit = {},
-    pills: List<ReactionPill> = emptyList(),
-    quote: DisplayRow? = null,
-    onPillClick: (String) -> Unit = {},
-    onPillLongClick: () -> Unit = {},
-    onCopy: () -> Unit = {},
-    onQuickReact: (String) -> Unit = {},
-    contacts: Map<String, String> = emptyMap(),
-    onSeenBy: (() -> Unit)? = null,
-) {
-    var menu by remember { mutableStateOf(false) }
-    val dark = nemoDarkTheme()
-    // Appear animation: desktop has no composer morph — new bubbles fade/scale/rise
-    // in place (250 ms cubic-bezier(.4,0,.2,1)). Mobile keeps its morph overlay for
-    // outgoing sends; incoming bubbles on both platforms use this subtle appear.
-    val mobileFeel = messageSendFlyMobileFeel()
-    val appearEasing = if (mobileFeel) EaseOutCubic else CubicBezierEasing(0.4f, 0f, 0.2f, 1f)
-    val appearMs = if (mobileFeel) 180 else 250
-    val enter = remember { Animatable(if (animateEnter) 0f else 1f) }
-    LaunchedEffect(Unit) {
-        if (animateEnter) {
-            enter.animateTo(
-                targetValue = 1f,
-                animationSpec = tween(durationMillis = appearMs, easing = appearEasing),
-            )
-        }
-    }
-    // Window-Y of this bubble + root height → sample one continuous screen gradient.
-    var windowY by remember { mutableFloatStateOf(0f) }
-    var rootHeight by remember { mutableFloatStateOf(1f) }
-    // Bubble geometry for the anchored context menu (flip above/below on edges).
-    var bubbleHeightPx by remember { mutableFloatStateOf(0f) }
-    val palette = LocalNemoPalette.current
-    val outgoingBrush = if (mine) {
-        outgoingScreenBrush(palette.outgoingGradient, windowY, rootHeight)
-    } else {
-        null
-    }
-    val incomingBg = palette.incoming
-    val corner = 14.dp
-    val tight = 5.dp
-    val tail = 4.dp
-    val shape = if (mine) {
-        RoundedCornerShape(
-            topStart = corner,
-            topEnd = if (clusteredAbove) tight else corner,
-            bottomStart = corner,
-            bottomEnd = if (clusteredBelow) tight else tail,
-        )
-    } else {
-        RoundedCornerShape(
-            topStart = if (clusteredAbove) tight else corner,
-            topEnd = corner,
-            bottomStart = if (clusteredBelow) tight else tail,
-            bottomEnd = corner,
-        )
-    }
-    val shadow = palette.bubbleShadow
-    // Mono bubbles are inverse (black in Mono Light, white in Mono Dark),
-    // so own text must contrast the bubble there. Blue branches unchanged.
-    val metaColor = when {
-        mine && palette.mono && dark -> Color(0xFF000000).copy(alpha = 0.65f)
-        mine && palette.mono -> Color(0xFFFFFFFF).copy(alpha = 0.75f)
-        mine && dark -> Color(0xFFB8D4E8).copy(alpha = 0.9f)
-        else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f)
-    }
-    val bodyColor = when {
-        mine && palette.mono && dark -> Color(0xFF000000)
-        mine && palette.mono -> Color(0xFFFFFFFF)
-        mine && dark -> Color(0xFFE8F4FF)
-        else -> MaterialTheme.colorScheme.onSurface
-    }
-    val t = enter.value
-    val density = LocalDensity.current
-    val risePx = with(density) { (if (mobileFeel) 4.dp else 8.dp).toPx() } * (1f - t)
-    val appearScale = if (mobileFeel) {
-        1f
-    } else {
-        androidx.compose.ui.util.lerp(0.9f, 1f, appearEasing.transform(t))
-    }
-    Row(
-        modifier
-            .fillMaxWidth()
-            .graphicsLayer {
-                alpha = if (conceal) 0f else t
-                scaleX = appearScale
-                scaleY = appearScale
-                translationY = risePx
-                transformOrigin = androidx.compose.ui.graphics.TransformOrigin(
-                    if (mine) 1f else 0f,
-                    1f,
-                )
-            },
-        horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start,
-    ) {
-        Box {
-            // Emoji check runs once per row: it walks the full text.
-            val bigEmoji = remember(row) { isBigEmojiMessage(row) }
-            // Corner-time reserve for the pills row, measured once per row
-            // so the overlay never overlaps the pills.
-            val measurer = rememberTextMeasurer()
-            val labelSmallStyle = MaterialTheme.typography.labelSmall
-            val timeReserve = remember(row, status, labelSmallStyle) {
-                val timeW = measurer.measure(
-                    text = formatTime(row.sentAt),
-                    style = labelSmallStyle,
-                ).size.width
-                val statusW = if (mine && status != null) {
-                    with(density) { (14.dp + 3.dp).roundToPx() }
-                } else {
-                    0
-                }
-                with(density) { (timeW + statusW + 8.dp.roundToPx()).toDp() }
-            }
-            Column(
-                Modifier
-                    .widthIn(max = 320.dp)
-                    .onGloballyPositioned { coords ->
-                        onBubbleCoords?.invoke(coords)
-                        windowY = coords.positionInWindow().y
-                        bubbleHeightPx = coords.size.height.toFloat()
-                        rootHeight = coords.findRootCoordinates().size.height.toFloat()
-                    },
-                horizontalAlignment = if (mine) Alignment.End else Alignment.Start,
-            ) {
-                if (bigEmoji) {
-                    BigEmojiMessage(
-                        row = row,
-                        mine = mine,
-                        status = if (mine) status else null,
-                        onClick = { menu = true },
-                        onLongClick = { menu = true },
-                    )
-                    if (pills.isNotEmpty()) {
-                        Spacer(Modifier.height(4.dp))
-                        ReactionPills(
-                            pills = pills,
-                            onPillClick = onPillClick,
-                            onPillLongClick = onPillLongClick,
-                            chipColor = bodyColor.copy(alpha = 0.12f),
-                            contentColor = bodyColor,
-                        )
-                    }
-                } else {
-                    Column(
-                        Modifier
-                            .shadow(2.dp, shape, ambientColor = shadow, spotColor = shadow)
-                            .clip(shape)
-                            .then(
-                                if (outgoingBrush != null) {
-                                    Modifier.background(outgoingBrush)
-                                } else {
-                                    Modifier.background(incomingBg)
-                                },
-                            )
-                            .combinedClickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = LocalIndication.current,
-                                enabled = !conceal,
-                                onClick = { menu = true },
-                                onLongClick = { menu = true },
-                            )
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
-                    ) {
-                        val senderLabel = if (showSenderNames && !mine) {
-                            row.senderName.ifBlank {
-                                shortId(row.senderId).ifBlank { "" }
-                            }
-                        } else {
-                            ""
-                        }
-                        if (senderLabel.isNotEmpty()) {
-                            Text(
-                                text = senderLabel,
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = peerAccentColor(row.senderId.ifBlank { row.convId }),
-                                maxLines = 1,
-                            )
-                        }
-                        if (isGroupInviteUri(row.text) && onAcceptInvite != null) {
-                            GroupInviteCard(
-                                mine = mine,
-                                timeLabel = formatTime(row.sentAt),
-                                bodyColor = bodyColor,
-                                metaColor = metaColor,
-                                hasStatus = mine && status != null,
-                                status = {
-                                    if (mine && status != null) {
-                                        DeliveryTicks(status = status, tint = metaColor)
-                                    }
-                                },
-                                onAccept = if (!mine && !inviteAccepted) {
-                                    { onAcceptInvite(row) }
-                                } else {
-                                    null
-                                },
-                                accepted = inviteAccepted,
-                            )
-                        } else if (isJoinRequestUri(row.text) && onAdmitJoin != null) {
-                            JoinRequestCard(
-                                mine = mine,
-                                timeLabel = formatTime(row.sentAt),
-                                bodyColor = bodyColor,
-                                metaColor = metaColor,
-                                hasStatus = mine && status != null,
-                                status = {
-                                    if (mine && status != null) {
-                                        DeliveryTicks(status = status, tint = metaColor)
-                                    }
-                                },
-                                onAdmit = if (!mine && !joinAdmitted) {
-                                    { onAdmitJoin(row) }
-                                } else {
-                                    null
-                                },
-                                admitted = joinAdmitted,
-                            )
-                        } else {
-                            // Reply header: accent bar + colored name + preview.
-                            // Hidden entirely when the original was hard-deleted.
-                            if (quote != null) {
-                                ReplyQuoteHeader(
-                                    quote = quote,
-                                    bodyColor = bodyColor,
-                                    contacts = contacts,
-                                )
-                                Spacer(Modifier.height(4.dp))
-                            }
-                            if (pills.isNotEmpty()) {
-                                // Pills live inside the bubble; the time pins
-                                // to the bottom-right corner as an overlay so
-                                // the bubble keeps hugging its content instead
-                                // of stretching full width.
-                                Text(
-                                    text = bubbleText(row),
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    color = bodyColor,
-                                )
-                                Spacer(Modifier.height(4.dp))
-                                Box {
-                                    ReactionPills(
-                                        pills = pills,
-                                        onPillClick = onPillClick,
-                                        onPillLongClick = onPillLongClick,
-                                        modifier = Modifier.padding(end = timeReserve),
-                                        chipColor = bodyColor.copy(alpha = 0.12f),
-                                        contentColor = bodyColor,
-                                    )
-                                    Row(
-                                        modifier = Modifier.align(Alignment.BottomEnd),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(3.dp),
-                                    ) {
-                                        Text(
-                                            text = formatTime(row.sentAt),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = metaColor,
-                                        )
-                                        if (mine && status != null) {
-                                            DeliveryTicks(status = status, tint = metaColor)
-                                        }
-                                    }
-                                }
-                            } else {
-                                BubbleContent(
-                                    text = bubbleText(row),
-                                    timeLabel = formatTime(row.sentAt),
-                                    bodyColor = bodyColor,
-                                    metaColor = metaColor,
-                                    hasStatus = mine && status != null,
-                                    // Replies set the bubble width via the quote: pin the
-                                    // time to the corner instead of trailing short text.
-                                    forceCorner = quote != null,
-                                    quoteText = quote?.let {
-                                        shortQuoteText(
-                                            if (it.fileName.isNotEmpty()) "📎 ${it.fileName}" else it.text,
-                                        )
-                                    } ?: "",
-                                    quoteAuthorText = quote?.let {
-                                        quoteAuthorName(it, mine = false, contacts = contacts)
-                                    } ?: "",
-                                    senderText = senderLabel,
-                                    status = {
-                                        if (mine && status != null) {
-                                            DeliveryTicks(status = status, tint = metaColor)
-                                        }
-                                    },
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-            if (menu) {
-                // Anchored near the bubble: flip above/below + align to the
-                // bubble edge so it never centers on screen.
-                val canCopy = row.text.isNotBlank() || row.fileName.isNotBlank()
-                val canSave = canSaveAttachment(row)
-                val actionCount = 2 +
-                    (if (onSeenBy != null) 1 else 0) +
-                    (if (canCopy) 1 else 0) +
-                    (if (canSave) 1 else 0)
-                val menuHeightPx = with(density) { (72.dp + 8.dp).toPx() } +
-                    actionCount * with(density) { 50.dp.toPx() } +
-                    with(density) { 12.dp.toPx() }
-                val gapPx = with(density) { 8.dp.toPx() }
-                val spaceAbove = windowY
-                val spaceBelow = (rootHeight - windowY - bubbleHeightPx).coerceAtLeast(0f)
-                val showAbove = spaceAbove >= menuHeightPx || spaceAbove > spaceBelow
-                val yOffset = if (showAbove) {
-                    -(menuHeightPx + gapPx).toInt()
-                } else {
-                    (bubbleHeightPx + gapPx).toInt()
-                }
-                Popup(
-                    alignment = if (mine) Alignment.TopEnd else Alignment.TopStart,
-                    offset = IntOffset(0, yOffset),
-                    onDismissRequest = { menu = false },
-                    properties = PopupProperties(
-                        focusable = true,
-                        dismissOnBackPress = true,
-                        dismissOnClickOutside = true,
-                    ),
-                ) {
-                    var shown by remember { mutableStateOf(false) }
-                    LaunchedEffect(Unit) { shown = true }
-                    val pop by animateFloatAsState(
-                        targetValue = if (shown) 1f else 0.85f,
-                        animationSpec = spring(
-                            dampingRatio = Spring.DampingRatioMediumBouncy,
-                            stiffness = Spring.StiffnessMediumLow,
-                        ),
-                        label = "menuPop",
-                    )
-                    Box(
-                        Modifier.graphicsLayer {
-                            scaleX = pop
-                            scaleY = pop
-                            transformOrigin = androidx.compose.ui.graphics.TransformOrigin(
-                                if (mine) 1f else 0f,
-                                if (showAbove) 1f else 0f,
-                            )
-                        },
-                    ) {
-                        FluidMessageMenuContent(
-                            pills = pills,
-                            canSave = canSave,
-                            canCopy = canCopy,
-                            onQuickReact = { emoji ->
-                                menu = false
-                                onQuickReact(emoji)
-                            },
-                            onExpandReactions = {
-                                menu = false
-                                onReact()
-                            },
-                            onReply = {
-                                menu = false
-                                onReply()
-                            },
-                            onCopy = {
-                                menu = false
-                                onCopy()
-                            },
-                            onSave = {
-                                menu = false
-                                onSave()
-                            },
-                            onDelete = {
-                                menu = false
-                                onDelete()
-                            },
-                            onSeenBy = onSeenBy?.let { open ->
-                                {
-                                    menu = false
-                                    open()
-                                }
-                            },
-                        )
-                    }
-                }
-            }
-        }
+private fun NoChat() {
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        ChatWallpaper(Modifier.fillMaxSize())
+        NemoBrandMark(Modifier.size(156.dp).graphicsLayer { alpha = 0.16f })
     }
 }
 
 @Composable
-private fun BigEmojiMessage(row: DisplayRow, mine: Boolean, status: OutgoingStatus?, onClick: () -> Unit, onLongClick: () -> Unit) {
-    Column(
-        horizontalAlignment = if (mine) Alignment.End else Alignment.Start,
-        modifier = Modifier.combinedClickable(
-            interactionSource = remember { MutableInteractionSource() },
-            indication = LocalIndication.current,
-            onClick = onClick,
-            onLongClick = onLongClick,
-        ),
-    ) {
-        Text(
-            text = row.text,
-            fontSize = 76.sp,
-            lineHeight = 84.sp,
-        )
-        Spacer(Modifier.height(4.dp))
-        Surface(
-            shape = RoundedCornerShape(10.dp),
-            color = Color.Black.copy(alpha = 0.38f),
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(3.dp),
-            ) {
-                Text(
-                    text = formatTime(row.sentAt),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Color.White.copy(alpha = 0.9f),
-                )
-                if (mine && status != null) {
-                    DeliveryTicks(status = status, tint = Color.White.copy(alpha = 0.85f))
-                }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun ReactionPills(
-    pills: List<ReactionPill>,
-    onPillClick: (String) -> Unit,
-    onPillLongClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    chipColor: Color = MaterialTheme.colorScheme.surfaceVariant,
-    contentColor: Color = MaterialTheme.colorScheme.onSurfaceVariant,
-) {
-    FlowRow(
-        modifier = modifier,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        for (pill in pills) {
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = chipColor,
-                tonalElevation = 0.dp,
-                shadowElevation = 0.dp,
-                modifier = Modifier.combinedClickable(
-                    onClick = { onPillClick(pill.emoji) },
-                    onLongClick = onPillLongClick,
-                ),
-            ) {
-                Text(
-                    text = if (pill.count > 1) "${pill.emoji} ${pill.count}" else pill.emoji,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = contentColor,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun DeliveryTicks(status: OutgoingStatus, tint: Color) {
-    val (icon, description) = when (status) {
-        OutgoingStatus.Pending -> Icons.Filled.AccessTime to "Sending"
-        OutgoingStatus.Sent -> Icons.Filled.Done to "Sent"
-        OutgoingStatus.Delivered -> Icons.Filled.DoneAll to "Delivered"
-        OutgoingStatus.Read -> Icons.Filled.DoneAll to "Read"
-        OutgoingStatus.Failed -> Icons.Filled.ErrorOutline to "Failed"
-    }
-    val color = when (status) {
-        OutgoingStatus.Failed -> MaterialTheme.colorScheme.error
-        // Mono bubbles are inverse, so the brand accent is invisible on them —
-        // ticks follow the message text instead. Blue keeps blue.
-        // Read is full emphasis; delivered is the same hue at reduced alpha
-        // so the pair adapts to every theme without hardcoded colors.
-        OutgoingStatus.Read ->
-            if (LocalNemoPalette.current.mono) {
-                LocalNemoPalette.current.mineBody
-            } else {
-                MaterialTheme.colorScheme.primary
-            }
-        OutgoingStatus.Delivered ->
-            if (LocalNemoPalette.current.mono) {
-                LocalNemoPalette.current.mineBody.copy(alpha = 0.6f)
-            } else {
-                MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
-            }
-        else -> tint
-    }
-    Icon(
-        icon,
-        contentDescription = description,
-        modifier = Modifier.size(14.dp),
-        tint = color,
-    )
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun SettingsScreen(
-    fingerprint: String,
-    identityHex: String,
-    homeUrl: String,
-    onHomeUrl: (String) -> Unit,
-    shareUri: String,
-    joinUri: String,
-    joinPaste: String,
-    onJoinPaste: (String) -> Unit,
-    inviteUri: String,
-    inviteSendTo: String,
-    onInviteSendTo: (String) -> Unit,
-    roster: Map<String, String>,
-    onSendInvite: () -> Unit,
-    memberCred: String,
-    disappearSecs: String,
-    onDisappearSecs: (String) -> Unit,
-    contactNickname: String,
-    onContactNickname: (String) -> Unit,
-    selected: ChatTarget?,
-    busy: Boolean,
-    onBack: () -> Unit,
-    onRegister: () -> Unit,
-    onShare: () -> Unit,
-    onAdmit: () -> Unit,
-    onInviteGroup: () -> Unit,
-    onSaveNickname: () -> Unit,
-    onDisappear: () -> Unit,
-    privacyMode: String,
-    onPrivacyMode: (String) -> Unit,
-    readReceiptsEnabled: Boolean,
-    onReadReceipts: (Boolean) -> Unit,
-    notifyMode: NemoNotifyMode,
-    onNotifyMode: (NemoNotifyMode) -> Unit,
-    notificationsAllowed: Boolean,
-    onOpenSystemSettings: () -> Unit,
-) {
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text("Settings") },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                    }
-                },
-            )
-        },
-    ) { padding ->
-        LazyColumn(
-            Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-            contentPadding = PaddingValues(bottom = 32.dp, top = 8.dp),
-        ) {
-            if (selected != null && !selected.isGroup) {
-                item {
-                    Text("Contact name", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
-                    Text(
-                        "Local nickname only. Not shared with the other person.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    OutlinedTextField(
-                        value = contactNickname,
-                        onValueChange = onContactNickname,
-                        label = { Text("Name") },
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true,
-                    )
-                    Button(
-                        enabled = !busy,
-                        onClick = onSaveNickname,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text("Save name")
-                    }
-                }
-            }
-            item {
-                Text("Appearance", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
-                Text(
-                    "Light and Dark use Nemo's blue chat theme. Mono Light and Mono Dark are black and white. System follows the OS.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                val themeMode = LocalThemeMode.current
-                val onThemeMode = LocalOnThemeModeChange.current
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(top = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    NemoThemeMode.entries.forEach { mode ->
-                        FilterChip(
-                            selected = themeMode == mode,
-                            onClick = { onThemeMode(mode) },
-                            label = { Text(mode.label) },
-                        )
-                    }
-                }
-            }
-            item {
-                Text("Identity", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
-                Text("Fingerprint", style = MaterialTheme.typography.labelSmall)
-                SelectionContainer {
-                    Text(fingerprint, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
-                }
-                Text("identity_id", style = MaterialTheme.typography.labelSmall)
-                SelectionContainer {
-                    Text(identityHex, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
-                }
-            }
-            item {
-                Text("Home server", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
-                OutlinedTextField(
-                    value = homeUrl,
-                    onValueChange = onHomeUrl,
-                    label = { Text("Home URL") },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                )
-                Button(enabled = !busy, onClick = onRegister, modifier = Modifier.fillMaxWidth()) {
-                    Text("Connect")
-                }
-            }
-            item {
-                Text("Privacy", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
-                Text(
-                    "Envelope bytes never change. High sends dummy envelopes to a contact. " +
-                        "Maximum keeps a ~2s slot and turns calls off. " +
-                        "Tor is used for client→home when the home is not on loopback.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                listOf(
-                    "normal" to "Normal — padding only",
-                    "private" to "Private — batch and jitter",
-                    "high" to "High — cover traffic",
-                    "maximum" to "Maximum — constant-rate cover, no calls",
-                ).forEach { (id, label) ->
-                    Row(
-                        Modifier.fillMaxWidth().padding(top = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text(label, modifier = Modifier.weight(1f).padding(end = 12.dp), style = MaterialTheme.typography.bodyMedium)
-                        Switch(checked = privacyMode == id, onCheckedChange = { if (it) onPrivacyMode(id) })
-                    }
-                }
-                Row(
-                    Modifier.fillMaxWidth().padding(top = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Column(Modifier.weight(1f).padding(end = 12.dp)) {
-                        Text("Read receipts", style = MaterialTheme.typography.bodyMedium)
-                        Text(
-                            "Send ✓✓ when you view a chat, and see others'. Off hides both ways. 1:1 chats only.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Switch(checked = readReceiptsEnabled, onCheckedChange = onReadReceipts)
-                }
-            }
-            item {
-                Text("Notifications", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
-                Text(
-                    "How messages reach you when the app is closed. Notification text never shows message content. " +
-                        "After a reboot, unlock once to resume background sync.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                NemoNotifyMode.entries.forEach { mode ->
-                    Row(
-                        Modifier.fillMaxWidth().padding(top = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Column(Modifier.weight(1f).padding(end = 12.dp)) {
-                            Text(mode.label, style = MaterialTheme.typography.bodyMedium)
-                            Text(
-                                mode.description,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        Switch(
-                            checked = notifyMode == mode,
-                            onCheckedChange = { if (it) onNotifyMode(mode) },
-                        )
-                    }
-                }
-                if (!notificationsAllowed) {
-                    Text(
-                        "System notifications are off — alerts stay silent until you allow them.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.padding(top = 4.dp),
-                    )
-                    Button(onClick = onOpenSystemSettings, modifier = Modifier.fillMaxWidth()) {
-                        Text("Open system settings")
-                    }
-                }
-            }
-            item {
-                Text("Share contact", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
-                Button(enabled = !busy, onClick = onShare, modifier = Modifier.fillMaxWidth()) {
-                    Icon(Icons.Filled.ContentCopy, null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text("Copy my contact card")
-                }
-                if (shareUri.isNotEmpty()) {
-                    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-                        ContactQr(shareUri, Modifier.padding(top = 12.dp).size(260.dp))
-                    }
-                    SelectionContainer {
-                        Text(shareUri, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
-                    }
-                }
-            }
-            item {
-                Text("Group membership", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
-                if (selected?.isGroup == true) {
-                    Button(enabled = !busy, onClick = onInviteGroup, modifier = Modifier.fillMaxWidth()) {
-                        Text("Copy invite for ${selected.title}")
-                    }
-                }
-                if (inviteUri.isNotEmpty() && selected?.isGroup == true) {
-                    RelaySendPicker(
-                        header = "Invite ready (also copied). Send it directly:",
-                        roster = roster,
-                        selectedId = inviteSendTo,
-                        onSelect = onInviteSendTo,
-                        contactPlaceholder = "Pick who to invite",
-                        sendLabel = "Send invite via 1:1",
-                        sendEnabled = !busy && inviteSendTo.isNotBlank(),
-                        onSend = onSendInvite,
-                    )
-                }
-                OutlinedTextField(
-                    value = joinPaste,
-                    onValueChange = onJoinPaste,
-                    label = { Text("Join request (nemo-j:1:…)") },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Button(enabled = !busy && joinPaste.isNotBlank(), onClick = onAdmit, modifier = Modifier.fillMaxWidth()) {
-                    Text("Admit to group")
-                }
-                if (joinUri.isNotEmpty()) {
-                    SelectionContainer {
-                        Text(joinUri, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
-                    }
-                }
-                if (memberCred.isNotEmpty()) {
-                    Text("Last admitted $memberCred", style = MaterialTheme.typography.bodySmall)
-                }
-            }
-            item {
-                Text("Disappearing messages", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
-                OutlinedTextField(
-                    value = disappearSecs,
-                    onValueChange = onDisappearSecs,
-                    label = { Text("Seconds (0 = off)") },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                    enabled = selected != null,
-                )
-                Button(enabled = !busy && selected != null, onClick = onDisappear, modifier = Modifier.fillMaxWidth()) {
-                    Text("Apply to this chat")
-                }
-            }
-        }
-    }
-}
-
-@Composable
-internal fun SheetForm(title: String, action: String, enabled: Boolean, onAction: () -> Unit, content: @Composable () -> Unit) {
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp)
-            .navigationBarsPadding()
-            .imePadding()
-            .padding(bottom = 28.dp),
-    ) {
-        Text(title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-        Spacer(Modifier.height(12.dp))
-        content()
-        Spacer(Modifier.height(16.dp))
-        Button(enabled = enabled, onClick = onAction, modifier = Modifier.fillMaxWidth()) { Text(action) }
-    }
-}
-
-@Composable
-private fun EmptyChatHint() {
-    Column(
-        Modifier.fillMaxSize(),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
-    ) {
-        Icon(Icons.AutoMirrored.Filled.Chat, null, modifier = Modifier.size(56.dp), tint = MaterialTheme.colorScheme.outline)
-        Spacer(Modifier.height(8.dp))
-        Text("Select a chat", color = MaterialTheme.colorScheme.onSurfaceVariant)
-    }
-}
-
-@Composable
-private fun Avatar(title: String, isGroup: Boolean, size: androidx.compose.ui.unit.Dp = 48.dp) {
+internal fun Avatar(title: String, isGroup: Boolean, size: androidx.compose.ui.unit.Dp = 48.dp) {
     val palette = LocalNemoPalette.current
     // Mono recolors avatars to grayscale; blue keeps the original colorful set.
-    val color = avatarColor(title, palette.mono)
+    val color = avatarColor(title, palette.avatars)
     Box(
         Modifier.size(size).clip(CircleShape).background(color),
         contentAlignment = Alignment.Center,
@@ -3819,6 +2825,23 @@ private fun PassField(label: String, value: String, onChange: (String) -> Unit, 
  * layout until at most context rows sit above the marker. Row heights vary,
  * so index estimates alone could strand the marker off screen.
  */
+/** True for a moment after a message went away and none came: then the others close the gap. */
+@Composable
+private fun rememberGapCloses(bubbles: List<DisplayRow>): Boolean {
+    val last = remember { arrayOf(emptySet<String>()) }
+    var closes by remember(bubbles) {
+        val keys = bubbles.mapTo(mutableSetOf(), ::messageListKey)
+        val before = last[0]
+        last[0] = keys
+        mutableStateOf(keys.size < before.size && before.containsAll(keys))
+    }
+    LaunchedEffect(bubbles) {
+        delay(LIST_MOVE_MS + 100L)
+        closes = false
+    }
+    return closes
+}
+
 @Composable
 private fun JumpToUnreadEffect(
     chatId: String,
@@ -4066,28 +3089,6 @@ internal fun applyIncoming(
             }
             if (m.convSeq <= seen || groupFullySeen(m.convId, m.convSeq)) {
                 outgoingStatus[key] = OutgoingStatus.Read
-            }
-        }
-    }
-}
-
-@Composable
-private fun ContactQr(uri: String, modifier: Modifier = Modifier) {
-    val matrix = remember(uri) { encodeContactQr(uri) }
-    Canvas(modifier) {
-        val n = matrix.width
-        if (n == 0) return@Canvas
-        val cell = size.minDimension / n
-        drawRect(Color.White)
-        for (y in 0 until n) {
-            for (x in 0 until n) {
-                if (matrix.get(x, y)) {
-                    drawRect(
-                        color = Color.Black,
-                        topLeft = Offset(x * cell, y * cell),
-                        size = Size(cell, cell),
-                    )
-                }
             }
         }
     }
