@@ -93,6 +93,11 @@ versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Posting to a recipient whose home server is not a pinned peer now returns an
   error instead of silently accepting the message and queuing it where it could
   never be delivered (server B3).
+- The time and check marks are inside every message again.
+
+### Fixed
+
+- The chat no longer shakes when a message is sent or received.
 
 ## [0.6.0] - 2026-12-31
 

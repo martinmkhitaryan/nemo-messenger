@@ -465,9 +465,9 @@ async fn flow_group_retention(pool: &sqlx::PgPool) {
         )
         .unwrap();
     let (rows, files) = (count(pool, STREAM).await, count(pool, FILES).await);
-    let reserve = |token: u8| {
+    let reserve = || {
         AttachmentReserve {
-            fetch_token: [token; KEY_LEN],
+            fetch_token: rand::random(),
             size_bucket: AttachmentSizeBucket::A1,
             ttl_bucket: TtlBucket::DAY,
         }
@@ -478,7 +478,7 @@ async fn flow_group_retention(pool: &sqlx::PgPool) {
         .append(gid, &created.cred, MessageType::MlsApp, vec![1])
         .unwrap();
     groups
-        .append(gid, &created.cred, MessageType::AttachmentReserve, reserve(0xa1))
+        .append(gid, &created.cred, MessageType::AttachmentReserve, reserve())
         .unwrap();
     pg::persist(pool, &mut home, &mut groups).await.expect("persist");
     assert_eq!(count(pool, STREAM).await, rows + 2);
@@ -487,7 +487,7 @@ async fn flow_group_retention(pool: &sqlx::PgPool) {
     // A month later both rows and the expired file leave with the next append.
     groups.now += nemo_server::group::STREAM_MAX_AGE_SECS + 1;
     groups
-        .append(gid, &created.cred, MessageType::AttachmentReserve, reserve(0xa2))
+        .append(gid, &created.cred, MessageType::AttachmentReserve, reserve())
         .unwrap();
     let (_, mut loaded) = reload(pool, &mut home, &mut groups).await;
     assert_eq!(count(pool, STREAM).await, rows + 1);
