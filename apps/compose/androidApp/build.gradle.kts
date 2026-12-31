@@ -17,8 +17,8 @@ android {
         applicationId = "org.nemo"
         minSdk = 35
         targetSdk = 36
-        versionCode = 21
-        versionName = "0.6.0"
+        versionCode = 22
+        versionName = "0.10.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     compileOptions {

@@ -8,96 +8,99 @@ versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 > All code in this project was written by AI, using
 > Fable 5.1, Sol 5.6, Muse Spark 1.3, Grok 4.6 / 4.7 and Composer 2.5.
 
-## [Unreleased]
+## [0.10.0] - 2026-12-31
 
-> **Pre-1.0, breaking.** Development is pre-release, so these ship as clean
-> breaks with no migration path: the admit flow and the group/leaf wire format
-> changed (#4 proof requirement, crypto H-1 leaf binding `0xF003`, #6
-> `founder_cred`), and the server migrations were consolidated into a single
-> baseline. Re-create any group, vault, client **and server database** from an
-> earlier build — nothing is published, so no production data is affected.
+**Not compatible with 0.6.0 and earlier.**
 
-### Security
-
-- 1:1 and group message state is now persisted before the ciphertext is sent,
-  so a crash between sending and saving can never re-use a ratchet step
-  (message-key / nonce reuse). See `docs/security-hardening-2026-12.md` (#5).
-- Group admit now always requires and verifies the invitee's proof; there is no
-  longer a path that admits without it; an upgraded admitter rejects a join
-  request with no proof (#4).
-- The group host now only lets the group's founder, or a member removing itself,
-  mark another member's delivery inactive, instead of any member. Adds a
-  `founder_cred` column to the server schema (#6).
-- CBOR decoding rejects input nested past a fixed depth instead of risking a
-  stack overflow (#1).
-- Clients no longer evict a non-contact group member, or freeze group sends, on
-  a revocation the untrusted home reports but that cannot be verified (#3).
-- Group members now cryptographically prove they hold the identity key their MLS
-  leaf claims, so a malicious member can no longer seat or relabel a leaf under
-  another member's identity; a leaf without the new binding is rejected (crypto
-  H-1; leaf extension `0xF003`).
-- The home server trims the oldest group-stream history once it reaches the size
-  or age budget, instead of permanently bricking a group when the stream fills
-  (server H-1).
-- CBOR decoding caps total allocation, so a declared array or map length in an
-  unauthenticated body can no longer be amplified into a huge allocation (wire
-  M-2).
-- Fetched messages are written to the vault before the read cursor advances, so a
-  crash mid-fetch can no longer drop a received batch (ffi H-1).
-- A malicious group member can no longer stall a victim's whole mailbox (1:1
-  delivery included) by making one bad MLS row retry repeatedly: deterministic
-  MLS policy violations are now dropped at once instead of retried (core/ffi M-1).
-- Switching to High or Maximum privacy ends any call in progress, and answering a
-  call re-checks the mode after network setup, so neither can leak the real IP
-  over the call relay (ffi M-2 / L-1).
-- A revocation the untrusted home reports that is not signed by the pinned
-  revocation key no longer blocks 1:1 refresh — and so sending — to that contact;
-  it is ignored rather than fatal (core L-3).
-- Group Welcome joins reject a ratchet tree with duplicate member credential ids
-  (core L-2). Group stream appends are idempotent on a server retry, expired group
-  stream and file rows are evicted, registration is rate-limited, and the server
-  identity secret is written to a `0600` file with no world-readable window
-  (server L-1/L-2/L-3/L-4).
-- The whole client vault snapshot — read cursor, Double Ratchet and decrypted
-  rows — is persisted in one transaction, so a crash mid-save can no longer
-  advance the cursor or ratchet while losing the message batch that belongs with
-  them (ffi B1; completes ffi H-1).
-- A malicious group member can no longer seat two MLS leaves sharing one host
-  credential id in a single commit — which every honest member would accept and
-  then reject every future joiner over, permanently locking the group (core A1).
-- Admitting a non-contact to a group no longer acts on a revocation the untrusted
-  home reports for that stranger, which it can forge with no pinned key to check
-  against; 1:1 handling already treats such a revocation this way (core A3).
-- The group host caps outstanding invites, pending joins and members per group,
-  and reclaims the credential reserved by a join that expires before admission, so
-  an authenticated member can no longer exhaust server memory with either
-  (server B2).
-- The home server only queues federated delivery to a pinned peer and bounds the
-  outbound queue, so undeliverable messages to unknown destinations can no longer
-  grow it without limit (server B3).
-- Per-mailbox capability tokens are capped, bounding the token set scanned on
-  every delivery (server B5).
-- Large persistence batches are written in chunks within the database's
-  bind-parameter limit, so a very large group or a long delivery backlog can no
-  longer wedge the whole persistence cycle (server B8).
-- Ed25519 signatures are verified strictly, rejecting malleable or non-canonically
-  encoded signatures (wire B7, defense in depth).
-- IPv6 loopback homes (`[::1]`) are classified as loopback instead of being
-  needlessly forced onto Tor (core A5).
+- The server needs an empty database. It does not start on an older one.
+- On a server that was emptied, accounts have to be created again.
+- An older account still opens and shows its messages. It can connect to a server
+  at another address, where its contacts have to be added again.
+- Groups have to be made again, and everyone in a group needs 0.10.0.
 
 ### Changed
 
-- Calls are disabled in High privacy mode as well as Maximum: call media runs
-  off-Tor, so a call would expose the real IP to the home's relay. Normal and
-  Private are unaffected.
-- Posting to a recipient whose home server is not a pinned peer now returns an
-  error instead of silently accepting the message and queuing it where it could
-  never be delivered (server B3).
-- The time and check marks are inside every message again.
+- The time and the check marks are inside every message again.
+- No calls in **High** privacy any more, as in Maximum. The sound of a call does
+  not go through Tor, so the server's relay would see the IP address.
+- In High and Maximum privacy the app asks for new messages every 2 seconds, or
+  every 15 in the background. The connection on which the server announces them
+  did not go through Tor.
+- A message to someone on a server that yours does not know fails at once. Before,
+  it waited on the server for good.
+- Old group messages and expired group files also leave the server when nobody
+  writes in the group, once a day.
+- Limits on the server: 1024 members, 256 open invites and 256 waiting requests
+  for a group, 256 open links for an account, 256 new accounts a minute, and
+  100,000 waiting messages to other servers.
+- The containers in `deploy/compose.yml` start again after a crash or a reboot.
+- The server's database migrations are one file.
 
 ### Fixed
 
-- The chat no longer shakes when a message is sent or received.
+- The chat shook with every message that was sent or received: it moved up, fell
+  back and moved up again.
+- In a chat that was scrolled up a little, a new message made everything jump. The
+  "Unread messages" line jumped as well.
+- The server could not save any more when more than about 10,000 messages were
+  waiting for other servers.
+- A server at `[::1]` was treated as a remote one, and needed Tor in High and
+  Maximum privacy.
+
+### Security
+
+The details are in `docs/security-hardening-2026-12.md`.
+
+Privacy:
+
+- After unlocking in High or Maximum privacy, and when moving to another server,
+  requests went out without Tor until the mode was chosen again.
+- Changing to High or Maximum privacy during a call ends the call. Answering checks
+  the mode once more before any sound is sent.
+
+Messages and groups:
+
+- The app saves its keys before a message goes out. After a crash in between, the
+  same key could have been used for two messages.
+- Every member of a group proves that their identity is their own. A member could
+  put someone into the group under another person's identity.
+- Joining a group always needs that proof. A request without it was let in.
+- One change to a group cannot add two people with the same number. Nobody could
+  have joined the group after that.
+- A broken group message from a member is skipped at once. It could hold up all
+  other messages for a while.
+- The app believes that a contact was revoked only if the contact's own key says
+  so. A server could cut off a contact, or have someone removed from a group.
+- Only the founder of a group, or the member itself, can end the delivery to a
+  member. Any member could do that.
+
+Server and libraries:
+
+- Requests that are nested too deeply or claim to be huge are refused. They could
+  stop the server without an account.
+- The limits above keep one account from filling the server's memory.
+- The file with the server's keys is private from the first moment. For an instant
+  other users of the machine could read it.
+- Signatures have to be in their one exact form.
+- The app reliably wipes the key of the vault from memory after use.
+- `curve25519-dalek` 4.1.4 carries the fix for RUSTSEC-2026-0620. The released
+  apps were not affected: the fault needs a nightly Rust compiler.
+
+### Known limits
+
+- If someone other than the founder removes a member, the server keeps sending
+  that person the group's messages until the founder removes them too. They cannot
+  read them.
+- Someone who revoked their identity leaves a group only when a member has them as
+  a contact.
+- Android: installs over 0.6.0, but not over 0.5.3 and earlier.
+- macOS: the app is not notarized. On the first start, choose **Open Anyway** in
+  **System Settings → Privacy & Security**.
+- Someone who was removed from a group cannot come back to it. Adding them again
+  shows them as a member, but they get no messages.
+- Everyone in a new group must use the same server.
+- Replies, reactions and deletes address a bare sequence number, so they stay
+  ambiguous when two people used the same one. A fix needs a wire change.
 
 ## [0.6.0] - 2026-12-31
 
