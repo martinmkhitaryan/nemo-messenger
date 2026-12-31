@@ -290,6 +290,22 @@ green (228 tests, no warnings).
   that post without an interleaved persist are test-only. Promoting the tripwire to
   a release `Err` stays the open item under #5 guard promotion.
 
+## Test/CI coverage gap closed
+
+The `postgres_incremental_persist` driver (the only test gated on
+`NEMO_TEST_DATABASE_URL`) exercises the real Postgres schema, `sqlx::migrate!`,
+the persist/reload round-trip and the B8 chunked-insert path. CI ran
+`cargo test --workspace` with no Postgres service, so the driver self-skipped —
+long enough to carry a stale assertion: `flow_token_gc` expected the final
+`sweep_dead_tokens()` to reclaim ≥4 tokens, but the correct count is 3. Two bare
+share tokens (1-day fuse) are reclaimed earlier by the opportunistic prune when
+the newest contact capability is minted at base+48h; only `s_res` (7-day reserved
+fuse) and the two idle contacts remain for the final sweep. The sweep is correct;
+the expectation was wrong. Fixed to `assert_eq!(swept, 3)` and added a Postgres
+service to the `test` job so the gated driver (B8 included) runs on every push.
+Verified green against Postgres 16 — the same run that validated the migration
+consolidation into a single `0001` baseline.
+
 ## Deferred / tracked (follow-up PRs)
 
 - **#5 MLS-commit robustness.** Commits (`RemoveBundle`, `flush_mls_update`, the

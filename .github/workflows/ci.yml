@@ -7,6 +7,23 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
+    services:
+      # Backs the gated persist tests (NEMO_TEST_DATABASE_URL). Without this the
+      # whole persist driver self-skips, so schema/migration regressions and the
+      # B8 chunked-insert path go unexercised.
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: nemo
+          POSTGRES_PASSWORD: nemo
+          POSTGRES_DB: nemo_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U nemo -d nemo_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -18,6 +35,10 @@ jobs:
           echo "BINDGEN_EXTRA_CLANG_ARGS=-I/usr/lib/gcc/$(gcc -dumpmachine)/$(gcc -dumpversion)/include" >> "$GITHUB_ENV"
       - name: Test workspace
         run: cargo test --workspace
+      - name: Persist tests (Postgres)
+        run: cargo test -p nemo-server --test persist
+        env:
+          NEMO_TEST_DATABASE_URL: postgres://nemo:nemo@localhost:5432/nemo_test
       - name: MIT crates must not link libsignal
         run: cargo test -p nemo-wire -p nemo-server --test no_libsignal
       - uses: EmbarkStudios/cargo-deny-action@v2

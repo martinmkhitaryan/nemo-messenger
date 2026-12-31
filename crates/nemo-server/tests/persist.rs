@@ -394,7 +394,12 @@ async fn flow_token_gc(pool: &sqlx::PgPool) {
     // Refresh newest use so it is not idle.
     home.ingest(&seal_for(&home, c_new, vec![4])).unwrap();
     let swept = home.sweep_dead_tokens();
-    assert!(swept >= 4, "expected share+contact sweep, got {swept}");
+    // s_res (7d reserved fuse) plus the two idle contacts. The two bare shares
+    // (s_expire, s_burn; 1d fuse) were already reclaimed by the opportunistic
+    // prune when c_new was minted at base+48h, so they are not re-counted here;
+    // c_new is the surviving newest contact. The end-state checks below confirm
+    // every dead token stays gone after reload, regardless of which sweep took it.
+    assert_eq!(swept, 3, "expected s_res + two idle contacts swept, got {swept}");
 
     let keys = home.identity_keys();
     pg::persist(pool, &mut home, &mut groups)
