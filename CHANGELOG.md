@@ -152,6 +152,11 @@ App:
 - `./scripts/desktop-run.sh`: a rebuild no longer crashes the open window.
 - Rotating the phone locked the app and ended the call.
 
+### Security
+
+- `zbus` 5.19.2 and `zvariant` 5.15.2 carry the fixes for the current RustSec
+  advisories. Only the Linux app uses them, for the system keyring.
+
 ### Known limits
 
 - Android: every release up to 0.5.3 was signed with a key of its own, so 0.6.0
