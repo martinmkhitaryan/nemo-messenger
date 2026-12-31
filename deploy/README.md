@@ -61,7 +61,7 @@ Unable to generate bindings
 
 ## Two clients on this home
 
-The Compose Multiplatform shell is AGPL (it links libsignal through `nemo-ffi`). JVM run is the supported desktop path; `jpackage` is optional.
+The Compose Multiplatform shell is AGPL (it links libsignal through `nemo-ffi`). Run it from Gradle while developing, or build an installer (below).
 
 ```text
 source scripts/dev-env.sh
@@ -84,12 +84,34 @@ gradlew.bat run
 
 The shell looks for `target/debug/nemo_ffi.dll` on `jna.library.path`. A `.msi` installer is optional; JVM run is the v1 path (ADR-0026 / I11). See [`docs/testing.md`](../docs/testing.md) for MSVC / Meson notes.
 
-Optional native installer (needs a JDK with `jpackage`, and still needs `libnemo_ffi.so` on `jna.library.path`):
+### macOS
+
+Apple silicon, macOS 12 or later. Install the build tools once ([Homebrew](https://brew.sh)); a full Xcode is not needed:
+
+```text
+xcode-select --install
+brew install rustup cmake meson ninja pkgconf protobuf
+rustup default stable        # from "$(brew --prefix rustup)/bin" if the shell does not find it
+brew install --cask temurin@21
+```
+
+Then run it as on Linux (`source scripts/dev-env.sh`, `./scripts/desktop-run.sh`), or build the app:
+
+```text
+cd apps/compose
+./gradlew packageDmg         # composeApp/build/compose/binaries/main/dmg/
+```
+
+A `.dmg` from GitHub is not notarized. On the first start macOS blocks it: open **System Settings → Privacy & Security** and choose **Open Anyway**. An app you built yourself starts right away.
+
+### Linux installer
 
 ```text
 cd apps/compose
 ./gradlew packageDeb
 ```
+
+Installers contain the engine library. An installed app shows one account; the two-pane window is only for `./gradlew run`.
 
 ## Licence split
 
@@ -132,6 +154,7 @@ These are capability- and peer-scoped. Excess is a generic failure, never "rate 
 | Limit | Default |
 | --- | --- |
 | Contact-capability mailbox appends | 30 / minute / capability |
+| Group messages from another server | 600 / minute / capability |
 | Federation inners accepted | 100 / second / peer |
 | Mailbox owner `ts` | rejected if older than 120 s or more than 120 s in the future |
 | Mailbox retention | 14 days / 500 MiB |

@@ -9,84 +9,63 @@ import javax.sound.sampled.AudioSystem
 import javax.sound.sampled.DataLine
 import javax.sound.sampled.SourceDataLine
 import javax.sound.sampled.TargetDataLine
+import kotlin.concurrent.thread
 
+/** The microphone and speaker of a call. The two-pane window has both sides of one, so each account has its own. */
 internal object DesktopCallAudio {
     private const val SAMPLE_RATE = 48_000
-    private val running = AtomicBoolean(false)
-    private var captureThread: Thread? = null
-    private var playThread: Thread? = null
+    private val open = mutableMapOf<NemoClient, AtomicBoolean>()
 
-    fun start(client: NemoClient) {
-        if (!running.compareAndSet(false, true)) return
+    @Synchronized
+    fun start(client: NemoClient, sound: CallSound) {
+        if (client in open) return
         val format = AudioFormat(SAMPLE_RATE.toFloat(), 16, 1, true, false)
         val rec = tryOpen<TargetDataLine>(format)
         val play = tryOpen<SourceDataLine>(format)
-        if (rec == null && play == null) {
-            running.set(false)
-            return
-        }
-        rec?.start()
-        play?.start()
-        captureThread = rec?.let { line ->
-            Thread {
-                val buf = ByteArray(960 * 2)
-                while (running.get()) {
-                    val n = line.read(buf, 0, buf.size)
-                    if (n <= 0) continue
-                    val shorts = bytesToShorts(buf.copyOf(n))
-                    try {
-                        client.pushCapturePcm(shorts.toList(), SAMPLE_RATE.toUInt(), 1u)
-                    } catch (_: Throwable) {
-                        break
-                    }
-                }
-                runCatching {
-                    line.stop()
-                    line.close()
-                }
-            }.also {
-                it.name = "nemo-capture"
-                it.isDaemon = true
-                it.start()
-            }
-        }
-        playThread = play?.let { line ->
-            Thread {
-                while (running.get()) {
-                    val pcm = try {
-                        client.pullPlaybackPcm(960u)
-                    } catch (_: Throwable) {
-                        break
-                    }
-                    if (pcm.isEmpty()) {
-                        try {
-                            Thread.sleep(5)
-                        } catch (_: InterruptedException) {
-                            break
-                        }
-                        continue
-                    }
-                    val bytes = shortsToBytes(ShortArray(pcm.size) { i -> pcm[i] })
-                    line.write(bytes, 0, bytes.size)
-                }
-                runCatching {
-                    line.stop()
-                    line.close()
-                }
-            }.also {
-                it.name = "nemo-playback"
-                it.isDaemon = true
-                it.start()
-            }
-        }
+        if (rec == null && play == null) return
+        val running = AtomicBoolean(true)
+        open[client] = running
+        if (rec != null) thread(name = "nemo-capture", isDaemon = true) { capture(rec, client, sound, running) }
+        if (play != null) thread(name = "nemo-playback", isDaemon = true) { play(play, client, sound, running) }
     }
 
-    fun stop() {
-        if (!running.compareAndSet(true, false)) return
-        captureThread?.interrupt()
-        playThread?.interrupt()
-        captureThread = null
-        playThread = null
+    @Synchronized
+    fun stop(client: NemoClient) {
+        open.remove(client)?.set(false)
+    }
+
+    private fun capture(line: TargetDataLine, client: NemoClient, sound: CallSound, running: AtomicBoolean) {
+        line.start()
+        val buf = ByteArray(960 * 2)
+        while (running.get()) {
+            val n = line.read(buf, 0, buf.size)
+            if (n <= 0) continue
+            val shorts = micSamples(buf.copyOf(n), sound.muted.value)
+            if (runCatching { client.pushCapturePcm(shorts.toList(), SAMPLE_RATE.toUInt(), 1u) }.isFailure) break
+        }
+        close(line)
+    }
+
+    private fun play(line: SourceDataLine, client: NemoClient, sound: CallSound, running: AtomicBoolean) {
+        line.start()
+        while (running.get()) {
+            val pcm = runCatching { client.pullPlaybackPcm(960u) }.getOrNull() ?: break
+            sound.heard(pcm)
+            if (pcm.isEmpty()) {
+                Thread.sleep(5)
+                continue
+            }
+            val bytes = shortsToBytes(pcm.toShortArray())
+            line.write(bytes, 0, bytes.size)
+        }
+        close(line)
+    }
+
+    private fun close(line: DataLine) {
+        runCatching {
+            line.stop()
+            line.close()
+        }
     }
 
     private inline fun <reified T : DataLine> tryOpen(format: AudioFormat): T? {
@@ -104,12 +83,6 @@ internal object DesktopCallAudio {
         } catch (_: Throwable) {
             null
         }
-    }
-
-    private fun bytesToShorts(data: ByteArray): ShortArray {
-        val shorts = ShortArray(data.size / 2)
-        ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(shorts)
-        return shorts
     }
 
     private fun shortsToBytes(samples: ShortArray): ByteArray {

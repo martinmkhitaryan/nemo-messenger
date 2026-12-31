@@ -14,4 +14,4 @@ internal actual fun saveReadReceiptsEnabled(enabled: Boolean) {
     file.writeText(if (enabled) "on" else "off")
 }
 
-private fun readReceiptsFile(): File = File(System.getProperty("user.home"), ".local/share/nemo/read_receipts")
+private fun readReceiptsFile(): File = File(dataDir, "read_receipts")

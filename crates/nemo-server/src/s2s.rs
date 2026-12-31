@@ -1,5 +1,6 @@
 //! mTLS listener and outbound hop (phase 5, ADR-0032). In-process `pump` remains for tests.
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::time::Duration;
 
@@ -7,17 +8,28 @@ use nemo_wire::ids::ServerId;
 use nemo_wire::{hello_payload, parse_payload, S2sFrame, S2sPayload, ServerBundle};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::task::JoinHandle;
+use tokio::time::timeout;
 use tokio_rustls::TlsAcceptor;
 
 use crate::error::{Result, ServerError};
 use crate::federation::{
-    accept_frame, pin, reset_link, take_frame, PumpStats, BACKOFF_CAP_SECS, OUTBOUND_MAX_AGE_SECS,
+    accept_frame, drop_refused, due, pin, reset_link, take_frame, PumpStats, OUTBOUND_MAX_AGE_SECS,
 };
 use crate::home::HomeServer;
 use crate::http::AppState;
 use crate::tls;
 
 const MAX_FRAME: usize = 18_000_000;
+/// Connect, TLS and hello. A peer that accepts and then says nothing must not
+/// hold up delivery to the others.
+const DIAL_TIMEOUT: Duration = Duration::from_secs(10);
+/// The longest wait for the next frame, for progress within one, or for the
+/// reply to one.
+const FRAME_TIMEOUT: Duration = Duration::from_secs(120);
+/// The slowest uplink a large attachment still gets through on. Clients allow
+/// the same (`MIN_UPLOAD_BYTES_SEC` in `nemo-core`).
+const MIN_SEND_BYTES_SEC: u64 = 16 * 1024;
 
 pub async fn listen(addr: &str, state: AppState) -> std::io::Result<()> {
     let listener = TcpListener::bind(addr).await?;
@@ -47,7 +59,7 @@ async fn handle_inbound(
     acceptor: TlsAcceptor,
     tcp: TcpStream,
 ) -> std::result::Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let tls = acceptor.accept(tcp).await?;
+    let tls = timeout(DIAL_TIMEOUT, acceptor.accept(tcp)).await??;
     let (_, conn) = tls.get_ref();
     let cert = conn
         .peer_certificates()
@@ -60,7 +72,7 @@ async fn handle_inbound(
             .ok_or(ServerError::NotPinned)?
     };
     let mut stream = tls;
-    let hello = read_frame(&mut stream).await?;
+    let hello = timeout(DIAL_TIMEOUT, read_frame(&mut stream)).await??;
     let our_hello = {
         let mut home = state.home.lock().await;
         inbound_hello(&mut home, peer, &hello)
@@ -173,7 +185,10 @@ async fn exchange_hello<S: AsyncRead + AsyncWrite + Unpin>(
 /// Dial a pinned peer and forward due outbound rows.
 pub async fn dial_and_pump(state: &AppState, dest: ServerId) -> Result<PumpStats> {
     let mut stats = PumpStats::default();
-    let mut tls = match dial(state, dest).await {
+    let dialed = timeout(DIAL_TIMEOUT, dial(state, dest))
+        .await
+        .unwrap_or(Err(ServerError::S2sUnconfirmed));
+    let mut tls = match dialed {
         Ok(tls) => tls,
         Err(ServerError::S2sUnconfirmed) => {
             defer_dial(state, dest, false).await;
@@ -181,31 +196,49 @@ pub async fn dial_and_pump(state: &AppState, dest: ServerId) -> Result<PumpStats
         }
         Err(e) => return Err(e),
     };
-    if let Err(e) = exchange_hello(state, dest, &mut tls).await {
+    let hello = timeout(DIAL_TIMEOUT, exchange_hello(state, dest, &mut tls))
+        .await
+        .unwrap_or(Err(ServerError::S2sUnconfirmed));
+    if let Err(e) = hello {
         defer_dial(state, dest, true).await;
         return Err(e);
     }
     {
         let mut home = state.home.lock().await;
         stats.expired = purge_expired(&mut home, dest);
+        release_waiting(&mut home, dest);
     }
     state.persist().await;
     loop {
         let row = {
-            let mut home = state.home.lock().await;
-            next_due(&mut home, dest)
+            let home = state.home.lock().await;
+            next_due(&home, dest)
         };
         let Some(row) = row else {
             break;
         };
-        let result = forward_row(state, dest, &mut tls, &row).await;
+        let size = row.outer.hpke_ciphertext.len() as u64;
+        let limit = FRAME_TIMEOUT + Duration::from_secs(size / MIN_SEND_BYTES_SEC);
+        let result = timeout(limit, forward_row(state, dest, &mut tls, &row))
+            .await
+            .unwrap_or(Err(ServerError::S2sUnconfirmed));
         let mut home = state.home.lock().await;
         match result {
             Ok(()) => {
                 remove_matching_outbound(&mut home, &row);
                 stats.delivered += 1;
             }
-            Err(ServerError::Denied) | Err(ServerError::PeerRefused) => {
+            Err(ServerError::Denied) => {
+                let now = home.now;
+                let keep = matching_outbound(&mut home, &row).is_some_and(|r| r.refused(now));
+                if keep {
+                    home.mark_outbound_dirty();
+                } else {
+                    drop_refused(&mut home, &row);
+                }
+                stats.failed += 1;
+            }
+            Err(ServerError::PeerRefused) => {
                 remove_matching_outbound(&mut home, &row);
                 stats.failed += 1;
             }
@@ -213,7 +246,7 @@ pub async fn dial_and_pump(state: &AppState, dest: ServerId) -> Result<PumpStats
                 // Either direction may have advanced a counter without the
                 // other side seeing it. Retry the same ciphertext on a new link.
                 reset_link(&mut home, dest);
-                backoff_row(&mut home, &row);
+                defer_due(&mut home, dest);
                 stats.failed += 1;
                 drop(home);
                 state.persist().await;
@@ -226,15 +259,26 @@ pub async fn dial_and_pump(state: &AppState, dest: ServerId) -> Result<PumpStats
     Ok(stats)
 }
 
-pub async fn pump_due(state: &AppState) {
+/// One delivery task per peer, so a slow one only delays its own queue.
+#[derive(Default)]
+pub struct Pumps(HashMap<ServerId, JoinHandle<()>>);
+
+/// Start delivery to every peer with due rows, unless it is still running.
+pub async fn pump_due(state: &AppState, pumps: &mut Pumps) {
+    pumps.0.retain(|_, task| !task.is_finished());
     let dests = {
         let home = state.home.lock().await;
         due_destinations(&home)
     };
     for dest in dests {
-        if let Err(e) = dial_and_pump(state, dest).await {
-            crate::log_ops("s2s pump", e);
-        }
+        let state = state.clone();
+        pumps.0.entry(dest).or_insert_with(|| {
+            tokio::spawn(async move {
+                if let Err(e) = dial_and_pump(&state, dest).await {
+                    crate::log_ops("s2s pump", e);
+                }
+            })
+        });
     }
 }
 
@@ -254,28 +298,34 @@ pub fn load_peers_dir(home: &mut HomeServer, dir: &Path) -> Result<usize> {
 }
 
 fn due_destinations(home: &HomeServer) -> Vec<ServerId> {
-    let now = home.now;
     let mut out = Vec::new();
-    for row in &home.outbound {
-        if row.next_attempt <= now && !out.contains(&row.dest) {
-            if home.peers.contains_key(&row.dest) && !home.peer_refused(row.dest) {
-                out.push(row.dest);
-            }
+    for row in due(&home.outbound, home.now) {
+        if !out.contains(&row.dest)
+            && home.peers.contains_key(&row.dest)
+            && !home.peer_refused(row.dest)
+        {
+            out.push(row.dest);
         }
     }
     out
 }
 
-fn next_due(home: &mut HomeServer, dest: ServerId) -> Option<crate::federation::OutboundRow> {
+fn next_due(home: &HomeServer, dest: ServerId) -> Option<crate::federation::OutboundRow> {
     let now = home.now;
-    home.outbound
-        .iter()
-        .find(|r| {
-            r.dest == dest
-                && r.next_attempt <= now
-                && now.saturating_sub(r.enqueued_at) <= OUTBOUND_MAX_AGE_SECS
-        })
+    due(&home.outbound, now)
+        .find(|r| r.dest == dest && now.saturating_sub(r.enqueued_at) <= OUTBOUND_MAX_AGE_SECS)
         .cloned()
+}
+
+/// The peer answers again. Rows that waited for the link go out now, in queue
+/// order. Refused rows keep their own wait.
+fn release_waiting(home: &mut HomeServer, dest: ServerId) {
+    let now = home.now;
+    for row in &mut home.outbound {
+        if row.dest == dest && row.refused_since.is_none() {
+            row.next_attempt = row.next_attempt.min(now);
+        }
+    }
 }
 
 fn remove_matching_outbound(home: &mut HomeServer, row: &crate::federation::OutboundRow) {
@@ -307,32 +357,28 @@ async fn defer_dial(state: &AppState, dest: ServerId, reset: bool) {
         reset_link(&mut home, dest);
     }
     purge_expired(&mut home, dest);
-    let now = home.now;
-    for row in &mut home.outbound {
-        if row.dest == dest && row.next_attempt <= now {
-            backoff(row, now);
-        }
-    }
-    home.mark_outbound_dirty();
+    defer_due(&mut home, dest);
     drop(home);
     state.persist().await;
 }
 
-fn backoff(row: &mut crate::federation::OutboundRow, now: u64) {
-    row.backoff_secs = (row.backoff_secs.saturating_mul(2)).min(BACKOFF_CAP_SECS);
-    row.next_attempt = now.saturating_add(row.backoff_secs);
+fn defer_due(home: &mut HomeServer, dest: ServerId) {
+    let now = home.now;
+    for row in &mut home.outbound {
+        if row.dest == dest && row.next_attempt <= now {
+            row.back_off(now);
+        }
+    }
+    home.mark_outbound_dirty();
 }
 
-fn backoff_row(home: &mut HomeServer, row: &crate::federation::OutboundRow) {
-    let now = home.now;
-    if let Some(r) = home
-        .outbound
+fn matching_outbound<'a>(
+    home: &'a mut HomeServer,
+    row: &crate::federation::OutboundRow,
+) -> Option<&'a mut crate::federation::OutboundRow> {
+    home.outbound
         .iter_mut()
         .find(|r| r.dest == row.dest && r.outer.hpke_ciphertext == row.outer.hpke_ciphertext)
-    {
-        backoff(r, now);
-        home.mark_outbound_dirty();
-    }
 }
 
 async fn forward_row<S: AsyncRead + AsyncWrite + Unpin>(
@@ -372,9 +418,9 @@ async fn write_frame<W: AsyncWrite + Unpin>(w: &mut W, frame: &S2sFrame) -> std:
     w.flush().await
 }
 
-async fn read_frame<R: AsyncRead + Unpin>(r: &mut R) -> std::io::Result<S2sFrame> {
+pub async fn read_frame<R: AsyncRead + Unpin>(r: &mut R) -> std::io::Result<S2sFrame> {
     let mut hdr = [0u8; 12];
-    r.read_exact(&mut hdr).await?;
+    timeout(FRAME_TIMEOUT, r.read_exact(&mut hdr)).await??;
     let n = u32::from_be_bytes(hdr[8..12].try_into().unwrap()) as usize;
     if n > MAX_FRAME {
         return Err(std::io::Error::new(
@@ -382,8 +428,11 @@ async fn read_frame<R: AsyncRead + Unpin>(r: &mut R) -> std::io::Result<S2sFrame
             "s2s frame too large",
         ));
     }
+    // A slow sender is fine as long as it gets on.
     let mut payload = vec![0u8; n];
-    r.read_exact(&mut payload).await?;
+    for chunk in payload.chunks_mut(16 * 1024) {
+        timeout(FRAME_TIMEOUT, r.read_exact(chunk)).await??;
+    }
     Ok(S2sFrame {
         counter: u64::from_be_bytes(hdr[0..8].try_into().unwrap()),
         payload,
@@ -391,6 +440,7 @@ async fn read_frame<R: AsyncRead + Unpin>(r: &mut R) -> std::io::Result<S2sFrame
 }
 
 pub async fn pump_loop(state: AppState) {
+    let mut pumps = Pumps::default();
     loop {
         tokio::time::sleep(Duration::from_secs(1)).await;
         {
@@ -414,6 +464,6 @@ pub async fn pump_loop(state: AppState) {
         if swept > 0 {
             state.persist().await;
         }
-        pump_due(&state).await;
+        pump_due(&state, &mut pumps).await;
     }
 }

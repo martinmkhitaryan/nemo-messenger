@@ -51,7 +51,7 @@ The choices below are binding for the current design. Each one has a full record
 | Backup | No identity recovery, never any cryptographic-state recovery, no history backup, no history export. | [ADR-0023](docs/decisions/0023-no-backup-no-recovery.md) |
 | Voice calls | Signaling inside the E2EE conversation; WebRTC media through self-hosted TURN (`iceTransportPolicy=relay`); 1:1 via DTLS-SRTP; groups (deferred) via SFrame keyed from MLS through a blind SFU. | [ADR-0024](docs/decisions/0024-voice-call-architecture.md) |
 | Open and self-hosted | Fully self-hostable, open source, standard audited cryptography only, no custom primitives. | [ADR-0025](docs/decisions/0025-self-hostable-open-source-no-custom-crypto.md) |
-| Platforms | Android, Linux, and Windows. No iOS, macOS, or web. Single Rust core. | [ADR-0026](docs/decisions/0026-target-platforms.md) |
+| Platforms | Android, Linux, Windows, and macOS. No iOS or web. Single Rust core. | [ADR-0026](docs/decisions/0026-target-platforms.md), [ADR-0037](docs/decisions/0037-macos-desktop.md) |
 | Development order | Security model, then protocols, then envelope, delivery, federation, privacy, application; APIs and schemas last. | [ADR-0027](docs/decisions/0027-protocol-first-development-order.md) |
 | Implementation stack | Rust core and Rust server; libsignal primitives + OpenMLS; Compose Multiplatform + UniFFI; Axum + sqlx + PostgreSQL + Caddy; spec/server MIT, client AGPL. | [ADR-0028](docs/decisions/0028-implementation-languages-and-libraries.md) |
 | Crypto encodings | SHA-256 ids; CBOR contact card ≤400 bytes (`nemo:1:` URI); MLS suite 0x0003; Update every 7 days / 72 h before send (24 h should on online); share-token TTL set {5, 30, 60} min, default 30 min; prekey stock 100, restock below 25. | [ADR-0029](docs/decisions/0029-cryptographic-identifiers-and-encodings.md) |
@@ -67,7 +67,7 @@ The choices below are binding for the current design. Each one has a full record
 The following are deliberately **not** this product. They are listed so that nobody "fixes" them later without a new decision record.
 
 * Multi-device: one person using two installations appears as two identities. A new device is a new identity ([ADR-0003](docs/decisions/0003-single-key-identity.md)).
-* iOS, macOS, and web clients ([ADR-0026](docs/decisions/0026-target-platforms.md)).
+* iOS and web clients ([ADR-0026](docs/decisions/0026-target-platforms.md)).
 * Identity recovery after device loss.
 * Recovery or synchronisation of ratchet / MLS state, under any circumstances.
 * Message history backup or export (local file, server blob, or any other dump of readable history). Prohibited ([ADR-0023](docs/decisions/0023-no-backup-no-recovery.md)).
@@ -1424,7 +1424,7 @@ Encrypted Message
 
 The device wakes up and fetches encrypted envelopes itself.
 
-Per ADR-0026 the product targets Android, Linux and Windows. There is no platform push service and no FCM: Android uses a foreground service plus poll, Linux/Windows and Android in general use a persistent WebSocket or periodic poll while the application runs (ADR-0028). The protocol MUST NOT require Google. Every wake on a platform uses the same priority (ADR-0020).
+Per ADR-0026 and ADR-0037 the product targets Android, Linux, Windows and macOS. There is no platform push service and no FCM: Android uses a foreground service plus poll, Linux/Windows/macOS and Android in general use a persistent WebSocket or periodic poll while the application runs (ADR-0028). The protocol MUST NOT require Google. Every wake on a platform uses the same priority (ADR-0020).
 
 ---
 
@@ -2224,9 +2224,9 @@ The initial product should focus on:
 * privacy transport abstraction;
 * optional Tor.
 
-## Platforms (ADR-0026, ADR-0028)
+## Platforms (ADR-0026, ADR-0028, ADR-0037)
 
-* Android, Linux, Windows (not iOS, macOS, or web);
+* Android, Linux, Windows, macOS 12+ on Apple silicon (not iOS or web);
 * Android 15+ (minSdk 35, target 36); JDK 21, Android SDK 37 / NDK 27.2.12479018 for builds (see `deploy/README.md`);
 * opaque wakes on Android via foreground service + poll; no FCM by design; long-lived connection otherwise;
 * encrypted message retrieval after wake-up;
@@ -2242,7 +2242,7 @@ Not required for the first release. Split so later work is not one undifferentia
 
 **v1.2** ([`docs/v1.2.md`](docs/v1.2.md)): video; key transparency; group migration; group re-form after a long host outage; anonymous group membership; global or privacy-preserving contact discovery; mixnets / stronger global-observer anonymity; cross-server TURN issuance; desktop delivery while the app is not running; multi-use or long-lived group invite links (v1 invites stay one-time, short-TTL; ADR-0018).
 
-**Not a later version** (rejected or out of scope; see [`docs/v1.2.md`](docs/v1.2.md)): mandatory constant-rate for every user; mandatory Tor; server-generated cover as the main privacy strategy; iOS / macOS / web; linking two installations as one person.
+**Not a later version** (rejected or out of scope; see [`docs/v1.2.md`](docs/v1.2.md)): mandatory constant-rate for every user; mandatory Tor; server-generated cover as the main privacy strategy; iOS / web; linking two installations as one person.
 
 The protocol should stay extensible enough that a new ADR can add a v1.2 item without a wire-format rewrite.
 

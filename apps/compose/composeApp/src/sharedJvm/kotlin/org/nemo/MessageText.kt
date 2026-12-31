@@ -12,12 +12,8 @@ internal fun previewLine(row: DisplayRow): String = when {
     row.hidden && row.kind == "expired" -> "Message expired"
     // Legacy vaults / old peers may still carry soft-delete tombstones.
     row.hidden || row.kind == "deleted" -> "Message deleted"
-    row.kind == "call_invite" -> if (row.outgoing) "Outgoing call" else "Incoming call"
-    row.kind == "call_ringing" -> "Ringing"
-    row.kind == "call_answer" -> "Call answered"
-    row.kind == "call_reject" -> "Declined"
-    row.kind == "call_cancel" -> "Cancelled"
-    row.kind == "call_end" -> "Call ended"
+    row.kind == "disappear" -> timerChange(row)
+    isCallKind(row.kind) -> callText(row)
     row.kind == "lost" -> "Messages lost"
     row.kind == "revoked" -> "Identity revoked"
     row.kind == "binding_conflict" -> "Home-server binding conflict"
@@ -33,19 +29,44 @@ internal fun bubbleText(row: DisplayRow): String = when {
     row.hidden && row.kind == "expired" -> "Expired"
     // Legacy tombstones from old vaults/peers.
     row.hidden || row.kind == "deleted" -> "Deleted"
-    row.kind == "disappear" -> "Disappearing messages: ${row.text}s"
-    row.kind == "call_invite" -> if (row.outgoing) "Outgoing call" else "Incoming call"
-    row.kind == "call_ringing" -> "Ringing"
-    row.kind == "call_answer" -> "Answered"
-    row.kind == "call_reject" -> "Declined"
-    row.kind == "call_cancel" -> "Cancelled"
-    row.kind == "call_end" -> "Call ended"
+    row.kind == "disappear" -> timerChange(row)
+    isCallKind(row.kind) -> callText(row)
     row.kind == "lost" -> "Messages lost"
     row.kind == "revoked" -> "Identity revoked"
     row.kind == "binding_conflict" -> "Home-server binding conflict"
     row.fileName.isNotEmpty() -> "📎 ${row.fileName}"
     else -> row.text
 }
+
+private val TIMER_UNITS = listOf(86_400UL to "day", 3_600UL to "hour", 60UL to "minute", 1UL to "second")
+
+/** A disappearing-messages setting in words: "off", "1 day", "90 minutes". */
+internal fun timerLabel(seconds: ULong): String {
+    if (seconds == 0UL) return "off"
+    val (size, unit) = TIMER_UNITS.first { seconds % it.first == 0UL }
+    val count = seconds / size
+    return if (count == 1UL) "1 $unit" else "$count ${unit}s"
+}
+
+private fun timerChange(row: DisplayRow): String {
+    val seconds = row.text.toULongOrNull() ?: 0UL
+    return if (seconds == 0UL) "Messages no longer disappear" else "Messages disappear after ${timerLabel(seconds)}"
+}
+
+/** Something that happened in the chat, not something a person wrote. */
+internal fun isNotice(row: DisplayRow): Boolean = (row.kind == "disappear" || isCallKind(row.kind)) && !row.hidden
+
+internal fun isFileMessage(row: DisplayRow): Boolean = row.fileName.isNotEmpty() && !row.hidden && row.kind in setOf("", "file")
+
+/** A size as people say it: "300 B", "47 KB", "1.2 MB". */
+internal fun fileSize(bytes: Int): String = when {
+    bytes < 1_000 -> "$bytes B"
+    bytes < 999_500 -> "${(bytes + 500) / 1_000} KB"
+    else -> String.format(Locale.getDefault(), "%.1f MB", bytes / 1_000_000.0)
+}
+
+/** Eight groups of eight hex digits, as in the engine's own fingerprint. */
+internal fun fingerprintGroups(hex: String): List<String> = hex.filterNot { it.isWhitespace() }.chunked(8)
 
 /** True for short emoji-only texts, rendered large with no bubble. */
 internal fun isBigEmojiMessage(row: DisplayRow): Boolean {

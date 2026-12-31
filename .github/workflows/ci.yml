@@ -7,16 +7,31 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - name: Native audio build deps
         run: |
           sudo apt-get update
-          sudo apt-get install -y meson ninja-build cmake pkg-config clang libclang-dev protobuf-compiler
+          sudo apt-get install -y meson ninja-build cmake pkg-config clang libclang-dev protobuf-compiler libegl1
           echo "LIBCLANG_PATH=$(dirname "$(find /usr/lib -name 'libclang.so*' | head -n1)")" >> "$GITHUB_ENV"
           echo "BINDGEN_EXTRA_CLANG_ARGS=-I/usr/lib/gcc/$(gcc -dumpmachine)/$(gcc -dumpversion)/include" >> "$GITHUB_ENV"
       - name: Test workspace
+        env:
+          # Without this the persistence tests skip themselves.
+          NEMO_TEST_DATABASE_URL: postgres://postgres:test@localhost:5432/postgres
         run: cargo test --workspace
       - name: MIT crates must not link libsignal
         run: cargo test -p nemo-wire -p nemo-server --test no_libsignal
@@ -33,6 +48,31 @@ jobs:
       - name: Compose two-vault exchange
         working-directory: apps/compose
         run: ./gradlew --no-daemon desktopTest
+
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Native build deps
+        run: brew install cmake meson ninja pkgconf protobuf
+      - name: Test workspace
+        run: cargo test --workspace
+      - name: Compose two-vault exchange
+        working-directory: apps/compose
+        run: ./gradlew --no-daemon desktopTest
+      - name: Desktop .dmg
+        working-directory: apps/compose
+        run: ./gradlew --no-daemon packageDmg
+      - uses: actions/upload-artifact@v7
+        with:
+          name: nemo-macos-apple-silicon
+          path: apps/compose/composeApp/build/compose/binaries/main/dmg/*.dmg
 
   windows-ffi:
     runs-on: windows-latest

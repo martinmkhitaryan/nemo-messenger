@@ -1,6 +1,6 @@
 [package]
 name = "nemo-server"
-version = "0.5.3"
+version = "0.6.0"
 edition.workspace = true
 license = "MIT"
 description = "Blind delivery: mailboxes, capabilities, group streams. MUST NOT depend on libsignal or nemo-core."
@@ -28,6 +28,6 @@ http-body-util = "0.1"
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }
 rand = "0.10"
 reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "io-util", "time"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "io-util", "time", "test-util"] }
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect"] }
 tower = { version = "0.5", features = ["util"] }

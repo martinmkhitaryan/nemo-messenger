@@ -153,7 +153,8 @@ impl ContactCard {
     }
 }
 
-fn validate_host(host: &str) -> Result<()> {
+/// A bare host name: no scheme, port or path.
+pub fn validate_host(host: &str) -> Result<()> {
     if host.is_empty() || host.len() > HOST_MAX_BYTES {
         return Err(WireError::BadHost);
     }

@@ -14,6 +14,7 @@ use subtle::ConstantTimeEq;
 use crate::error::{Result, ServerError};
 use crate::home::random_token;
 
+/// Past this, or past [`STREAM_MAX_AGE_SECS`], the oldest rows go (ADR-0031).
 pub const STREAM_MAX_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 /// Live group file blobs (reserved or uploaded, unexpired). Distinct from the stream cap.
 pub const FILE_BUDGET_BYTES: u64 = 4 * 1024 * 1024 * 1024;
@@ -60,7 +61,8 @@ pub struct PendingLookup {
 #[derive(Clone, Debug)]
 pub struct StreamAppend {
     pub seq: u64,
-    pub outers: Vec<OuterEnvelope>,
+    /// One copy per member, with the credential it is for.
+    pub outers: Vec<([u8; KEY_LEN], OuterEnvelope)>,
 }
 
 pub(crate) struct CredRecord {
@@ -113,6 +115,7 @@ pub struct GroupHost {
     pub(crate) groups: HashMap<GroupId, GroupState>,
     pub(crate) files: HashMap<[u8; KEY_LEN], FileSlot>,
     pub file_budget: u64,
+    pub stream_budget: u64,
     /// Incremental-persistence journal, drained by `pg::persist`. See `HomeDirty`.
     pub(crate) dirty: GroupDirty,
 }
@@ -130,8 +133,12 @@ pub(crate) struct GroupDirty {
     pub pending: HashSet<GroupId>,
     /// `INSERT` these stream rows `(group_id, seq)`.
     pub stream_new: Vec<(GroupId, u64)>,
+    /// `DELETE` stream rows with `seq <= upto` (retention).
+    pub stream_dropped: HashMap<GroupId, u64>,
     /// Upsert these file slots by fetch token.
     pub files: HashSet<[u8; KEY_LEN]>,
+    /// `DELETE` these file slots (expired).
+    pub files_dropped: HashSet<[u8; KEY_LEN]>,
 }
 
 impl GroupDirty {
@@ -141,7 +148,9 @@ impl GroupDirty {
             && self.invites.is_empty()
             && self.pending.is_empty()
             && self.stream_new.is_empty()
+            && self.stream_dropped.is_empty()
             && self.files.is_empty()
+            && self.files_dropped.is_empty()
     }
 
     /// Merge a previously drained journal back after a failed persist.
@@ -151,7 +160,18 @@ impl GroupDirty {
         self.invites.extend(other.invites);
         self.pending.extend(other.pending);
         self.stream_new.extend(other.stream_new);
+        for (gid, upto) in other.stream_dropped {
+            self.drop_stream(gid, upto);
+        }
         self.files.extend(other.files);
+        self.files_dropped.extend(other.files_dropped);
+    }
+
+    fn drop_stream(&mut self, gid: GroupId, upto: u64) {
+        self.stream_dropped
+            .entry(gid)
+            .and_modify(|u| *u = (*u).max(upto))
+            .or_insert(upto);
     }
 }
 
@@ -162,6 +182,7 @@ impl GroupHost {
             groups: HashMap::new(),
             files: HashMap::new(),
             file_budget: FILE_BUDGET_BYTES,
+            stream_budget: STREAM_MAX_BYTES,
             dirty: GroupDirty::default(),
         }
     }
@@ -485,6 +506,7 @@ impl GroupHost {
         body: Vec<u8>,
     ) -> Result<StreamAppend> {
         let reserve = AttachmentReserve::decode(&body)?;
+        self.gc_files();
         if self.files.contains_key(&reserve.fetch_token) {
             return Err(ServerError::Denied);
         }
@@ -509,6 +531,20 @@ impl GroupHost {
         );
         self.dirty.files.insert(reserve.fetch_token);
         Ok(out)
+    }
+
+    /// Free the blobs of expired files. `fetch_file` already refuses them.
+    fn gc_files(&mut self) {
+        let now = self.now;
+        let dirty = &mut self.dirty;
+        self.files.retain(|token, slot| {
+            let live = now < slot.expires_at;
+            if !live {
+                dirty.files.remove(token);
+                dirty.files_dropped.insert(*token);
+            }
+            live
+        });
     }
 
     fn live_file_bytes(&self, group_id: GroupId) -> u64 {
@@ -557,8 +593,22 @@ impl GroupHost {
         let now = self.now;
         let g = self.groups.get_mut(&group_id).ok_or(ServerError::Denied)?;
         let add = body.len() as u64;
-        if g.bytes.saturating_add(add) > STREAM_MAX_BYTES {
+        if add > self.stream_budget {
             return Err(ServerError::Denied);
+        }
+        // Drop the oldest rows instead of refusing the append: a full stream
+        // would otherwise stop the group for good.
+        let mut keep_from = 0;
+        for row in &g.stream {
+            let aged = now.saturating_sub(row.received_at) > STREAM_MAX_AGE_SECS;
+            if !aged && g.bytes.saturating_add(add) <= self.stream_budget {
+                break;
+            }
+            g.bytes = g.bytes.saturating_sub(row.body.len() as u64);
+            keep_from += 1;
+        }
+        if let Some(last) = g.stream.drain(..keep_from).next_back() {
+            self.dirty.drop_stream(group_id, last.seq);
         }
         let seq = g.next_seq;
         g.next_seq += 1;
@@ -571,26 +621,26 @@ impl GroupHost {
         });
         self.dirty.groups.insert(group_id);
         self.dirty.stream_new.push((group_id, seq));
-        let targets: Vec<FanoutTarget> = g
+        let targets: Vec<([u8; KEY_LEN], FanoutTarget)> = g
             .creds
-            .values()
-            .filter(|rec| rec.live && rec.fanout.is_some())
-            .filter_map(|rec| rec.fanout.clone())
+            .iter()
+            .filter(|(_, rec)| rec.live)
+            .filter_map(|(id, rec)| Some((*id, rec.fanout.clone()?)))
             .collect();
         let mut outers = Vec::new();
-        for t in targets {
+        for (member, t) in targets {
             let inner = nemo_wire::InnerEnvelope {
                 delivery_capability: t.delivery_capability,
                 ttl_bucket: TtlBucket::DEFAULT,
                 idempotency_token: random_token(),
                 padded_message: nemo_wire::PaddedMessage::pad(type_, body.clone())?,
             };
-            outers.push(seal_to_server(&t.home_hpke_public, &inner)?);
+            outers.push((member, seal_to_server(&t.home_hpke_public, &inner)?));
         }
         Ok(StreamAppend { seq, outers })
     }
 
-    fn authorize_live(&self, group_id: GroupId, cred: &MemberCred) -> Result<()> {
+    pub(crate) fn authorize_live(&self, group_id: GroupId, cred: &MemberCred) -> Result<()> {
         let Some(g) = self.groups.get(&group_id) else {
             dummy_scan();
             return Err(ServerError::Denied);

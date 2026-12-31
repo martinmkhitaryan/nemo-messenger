@@ -34,6 +34,9 @@ pub struct CapabilityIntro {
     /// Recipient `identity_id`; prevents re-targeting a captured intro.
     pub recipient: IdentityId,
     pub signature: [u8; 64],
+    /// The sender's home host, so a recipient on another server can look the
+    /// sender up. Unsigned lookup hint; older clients do not send it.
+    pub home_host: Option<String>,
 }
 
 impl CapabilityIntro {
@@ -312,6 +315,9 @@ fn extra_fields(body: &AppBody, pairs: &mut Vec<(u64, Value)>) {
                 pairs.push((11, Value::Bytes(intro.session_key.clone())));
                 pairs.push((12, Value::Bytes(intro.recipient.to_vec())));
                 pairs.push((13, Value::Bytes(intro.signature.to_vec())));
+                if let Some(host) = &intro.home_host {
+                    pairs.push((14, Value::Text(host.clone())));
+                }
             }
         }
         AppBody::BindingGossip {
@@ -411,6 +417,10 @@ fn parse_body(msg_type: &str, m: &[(u64, Value)]) -> Result<AppBody> {
                     signature: fixed(cbor::expect_bytes(
                         cbor::map_get(m, 13).map_err(|_| CoreError::BadIntro)?,
                     )?)?,
+                    home_host: match cbor::map_get_opt(m, 14) {
+                        Some(v) => Some(cbor::expect_text(v)?.to_owned()),
+                        None => None,
+                    },
                 }),
                 None => None,
             };
@@ -720,6 +730,7 @@ mod tests {
             session_key: vec![5u8; 33],
             recipient: [8u8; KEY_LEN],
             signature: [9u8; 64],
+            home_host: Some("nemo.example".into()),
         };
         assert_eq!(
             roundtrip(AppBody::Capability {

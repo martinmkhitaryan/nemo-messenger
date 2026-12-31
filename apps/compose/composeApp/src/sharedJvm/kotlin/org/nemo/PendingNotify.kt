@@ -29,15 +29,49 @@ internal fun notifiable(kind: String): Boolean = kind.isEmpty() || kind == "file
 
 /**
  * Kinds that increment the chat-list badge (option 2: user content + missed
- * calls). All other system rows (reactions, deletions, call end states,
+ * calls, see [foldCalls]). All other system rows (reactions, deletions, call end states,
  * disappear notices, lost/revoked/binding_conflict, …) update the preview
  * only and never badge.
  */
-internal fun countableForBadge(kind: String): Boolean = notifiable(kind) || kind == "call_invite"
+internal fun countableForBadge(kind: String): Boolean = notifiable(kind) || kind == "call_missed"
+
+/**
+ * Where the high-water mark for [row] is kept. Group members number their
+ * messages independently, so each of them has a mark. Our own rows have none:
+ * a message that crossed one of ours would look old.
+ */
+private fun markKey(row: DisplayRow): String =
+    if (row.senderId.isEmpty() || row.senderId == row.convId) row.convId else "${row.convId}/${row.senderId}"
+
+/** The conversation's mark covers members who have none yet. */
+internal fun isPastMark(row: DisplayRow, marks: Map<String, ULong>): Boolean =
+    row.convSeq > (marks[markKey(row)] ?: marks[row.convId] ?: 0UL)
+
+/** Highest incoming sequence per mark in [rows] (systems included). */
+internal fun marksOf(rows: List<DisplayRow>): Map<String, ULong> {
+    val marks = mutableMapOf<String, ULong>()
+    for (row in rows) {
+        if (row.outgoing || row.convSeq == 0UL) continue
+        val key = markKey(row)
+        marks[key] = maxOf(marks[key] ?: 0UL, row.convSeq)
+    }
+    return marks
+}
+
+/** Raise [lastRead] to [marks]. False when nothing changed. */
+internal fun advanceMarks(lastRead: MutableMap<String, ULong>, marks: Map<String, ULong>): Boolean {
+    var changed = false
+    for ((key, seq) in marks) {
+        if ((lastRead[key] ?: 0UL) >= seq) continue
+        lastRead[key] = seq
+        changed = true
+    }
+    return changed
+}
 
 /**
  * Pure badge core: incoming countable rows for [convId] newer than the
- * per-conversation high-water mark in [lastRead].
+ * high-water marks in [lastRead].
  *
  * Skipped without counting: optimistic locals, own rows, hidden rows, and
  * already-read sequences. Non-countable system rows never increment but the
@@ -45,30 +79,21 @@ internal fun countableForBadge(kind: String): Boolean = notifiable(kind) || kind
  * [markConversationRead]) so they never re-badge.
  */
 internal fun unreadCount(convId: String, messages: List<DisplayRow>, lastRead: Map<String, ULong>): Int {
-    val mark = lastRead[convId] ?: 0UL
     var n = 0
     for (row in messages) {
         if (row.convId != convId) continue
         if (row.fetchToken.startsWith("local:")) continue
         if (row.outgoing || row.hidden) continue
-        if (row.convSeq <= mark) continue
+        if (!isPastMark(row, lastRead)) continue
         if (!countableForBadge(row.kind)) continue
         n++
     }
     return n
 }
 
-/** Highest sequence seen for [convId] (any kind, including systems). */
-internal fun maxSeqForConv(messages: List<DisplayRow>, convId: String): ULong? =
-    messages.filter { it.convId == convId }.maxOfOrNull { it.convSeq }
-
 /** Advance [lastRead] past every row of [convId] (systems included). */
-internal fun markConversationRead(lastRead: MutableMap<String, ULong>, messages: List<DisplayRow>, convId: String): Boolean {
-    val max = maxSeqForConv(messages, convId) ?: return false
-    if ((lastRead[convId] ?: 0UL) >= max) return false
-    lastRead[convId] = max
-    return true
-}
+internal fun markConversationRead(lastRead: MutableMap<String, ULong>, messages: List<DisplayRow>, convId: String): Boolean =
+    advanceMarks(lastRead, marksOf(messages.filter { it.convId == convId }))
 
 /** True if [row] can start/contribute to the unread block (badge rule). */
 internal fun isBadgeRow(row: DisplayRow): Boolean {
@@ -78,11 +103,11 @@ internal fun isBadgeRow(row: DisplayRow): Boolean {
 }
 
 /**
- * Oldest countable sequence for [convId] newer than [mark] (jump target /
+ * Oldest countable sequence for [convId] newer than [marks] (jump target /
  * divider anchor). Null when nothing unread.
  */
-internal fun firstUnreadSeq(messages: List<DisplayRow>, convId: String, mark: ULong): ULong? = messages
-    .filter { it.convId == convId && it.convSeq > mark && isBadgeRow(it) }
+internal fun firstUnreadSeq(messages: List<DisplayRow>, convId: String, marks: Map<String, ULong>): ULong? = messages
+    .filter { it.convId == convId && isPastMark(it, marks) && isBadgeRow(it) }
     .minOfOrNull { it.convSeq }
 
 /**
@@ -90,8 +115,8 @@ internal fun firstUnreadSeq(messages: List<DisplayRow>, convId: String, mark: UL
  * arriving while the thread is open never raise the marker. They are still
  * counted by [unreadCount] until seen.
  */
-internal fun firstUnreadSeqCapped(messages: List<DisplayRow>, convId: String, mark: ULong, maxSeq: ULong): ULong? = messages
-    .filter { it.convId == convId && it.convSeq > mark && it.convSeq <= maxSeq && isBadgeRow(it) }
+internal fun firstUnreadSeqCapped(messages: List<DisplayRow>, convId: String, marks: Map<String, ULong>, maxSeq: ULong): ULong? = messages
+    .filter { it.convId == convId && isPastMark(it, marks) && it.convSeq <= maxSeq && isBadgeRow(it) }
     .minOfOrNull { it.convSeq }
 
 /**
@@ -99,8 +124,8 @@ internal fun firstUnreadSeqCapped(messages: List<DisplayRow>, convId: String, ma
  * bubble) of the unread marker, or null when nothing unread within [maxSeq].
  * [messages] must be chronological (oldest first).
  */
-internal fun unreadDividerAt(messages: List<DisplayRow>, convId: String, mark: ULong, maxSeq: ULong): Int? {
-    val seq = firstUnreadSeqCapped(messages, convId, mark, maxSeq) ?: return null
+internal fun unreadDividerAt(messages: List<DisplayRow>, convId: String, marks: Map<String, ULong>, maxSeq: ULong): Int? {
+    val seq = firstUnreadSeqCapped(messages, convId, marks, maxSeq) ?: return null
     val chrono = messages.indexOfFirst { it.convId == convId && it.convSeq == seq }
     if (chrono < 0) return null
     return (messages.lastIndex - chrono) + 1
@@ -119,13 +144,19 @@ internal fun displayIndexFor(chronoIndex: Int, lastIndex: Int, dividerAt: Int?):
  * Countable unread rows sitting below the viewport ([display][displayIndexFor]
  * below [firstVisible]). Drives the jump-to-latest overlay.
  */
-internal fun belowUnreadCount(messages: List<DisplayRow>, convId: String, mark: ULong, dividerAt: Int?, firstVisible: Int): Int {
+internal fun belowUnreadCount(
+    messages: List<DisplayRow>,
+    convId: String,
+    marks: Map<String, ULong>,
+    dividerAt: Int?,
+    firstVisible: Int,
+): Int {
     if (firstVisible <= 0) return 0
     var n = 0
     for (chrono in messages.indices) {
         val row = messages[chrono]
         if (row.convId != convId) continue
-        if (row.convSeq <= mark || !isBadgeRow(row)) continue
+        if (!isPastMark(row, marks) || !isBadgeRow(row)) continue
         if (displayIndexFor(chrono, messages.lastIndex, dividerAt) < firstVisible) n++
     }
     return n
@@ -140,7 +171,7 @@ internal fun markerTopTarget(dividerAt: Int, visibleSize: Int, contextAbove: Int
     (dividerAt + contextAbove - visibleSize.coerceAtLeast(1) + 1).coerceAtLeast(0)
 
 /**
- * Per-vault badge watermark. Stored as `"<convId> <seq>"` lines in
+ * Per-vault badge watermark. Stored as `"<mark key> <seq>"` lines in
  * `[vaultDir]/unread_seen` (one pane = one vault, so desktop Left/Right stay
  * independent). Returns null when no watermark exists yet — the caller should
  * then mark current history read instead of badging everything on first
@@ -169,8 +200,8 @@ internal fun saveUnreadSeen(vaultDir: File, seen: Map<String, ULong>) {
 }
 
 /**
- * Pure core of background sync: fold fetched [rows] into the per-conversation
- * high-water marks, returning chat notifications for new incoming rows.
+ * Pure core of background sync: fold fetched [rows] into the high-water
+ * marks, returning chat notifications for new incoming rows.
  *
  * Skipped without advancing the mark: optimistic locals, own rows, hidden
  * rows, and already-seen sequences. Non-notifiable kinds (reactions,
@@ -183,8 +214,8 @@ internal fun pendingNotifies(rows: List<DisplayRow>, seen: Map<String, ULong>): 
     for (row in rows) {
         if (row.fetchToken.startsWith("local:")) continue
         if (row.outgoing || row.hidden) continue
-        if (row.convSeq <= (next[row.convId] ?: 0UL)) continue
-        next[row.convId] = maxOf(next[row.convId] ?: 0UL, row.convSeq)
+        if (!isPastMark(row, next)) continue
+        next[markKey(row)] = row.convSeq
         if (notifiable(row.kind)) out += PendingNotify(row.convId, row.kind)
     }
     return out to next

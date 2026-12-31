@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Regenerate Android launcher mipmaps + desktop window icons from nemo_logo.png.
+# Regenerate Android launcher mipmaps + desktop icons from nemo_logo.png.
 #
 # Usage (from repo root):
 #   ./scripts/generate-app-icons.sh
@@ -49,11 +49,11 @@ if not content:
     raise SystemExit("no logo pixels found in nemo_logo.png")
 
 
-def make_opaque_icon(canvas: int) -> tuple[Image.Image, int, float]:
-    """Full-bleed opaque paper + N; tips stay within safe_r * radius."""
+def make_opaque_icon(canvas: int, tips: float = safe_r) -> tuple[Image.Image, int, float]:
+    """Full-bleed opaque paper + N; tips stay within `tips` * radius."""
     cx = cy = canvas / 2.0
     radius = canvas / 2.0
-    limit = (safe_r * radius) ** 2
+    limit = (tips * radius) ** 2
     lo, hi = int(canvas * 0.15), int(canvas * 0.95)
     best = lo
 
@@ -120,6 +120,27 @@ for name, px in [("nemo_logo.png", 256), ("nemo_logo_512.png", 512)]:
     out = Image.merge("RGBA", (r, g, b, Image.new("L", (px, px), 255)))
     out.save(desk / name, optimize=True)
     print(f"desktop {name}: {px}px")
+
+# macOS app icon: Apple's grid puts an 824 px rounded square on a 1024 px canvas.
+def make_mac_icon() -> Image.Image:
+    from PIL import ImageDraw
+
+    canvas, plate, scale = 1024, 824, 4
+    mask = Image.new("L", (plate * scale, plate * scale), 0)
+    ImageDraw.Draw(mask).rounded_rectangle(
+        (0, 0, plate * scale - 1, plate * scale - 1), 185 * scale, fill=255
+    )
+    icon, _, _ = make_opaque_icon(plate, 0.78)
+    icon.putalpha(mask.resize((plate, plate), Image.Resampling.LANCZOS))
+    out = Image.new("RGBA", (canvas, canvas), (0, 0, 0, 0))
+    out.paste(icon, ((canvas - plate) // 2,) * 2)
+    return out
+
+
+packaging = root / "apps/compose/composeApp/packaging"
+packaging.mkdir(parents=True, exist_ok=True)
+make_mac_icon().save(packaging / "nemo.icns")
+print("macOS nemo.icns")
 
 # In-app rounded brand mark (onboarding). Near full-size (~90% of radius) with a
 # thin paper ring; Compose CircleShape also clips. Not launcher SAFE_R.

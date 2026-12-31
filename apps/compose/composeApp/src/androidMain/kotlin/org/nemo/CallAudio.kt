@@ -13,8 +13,6 @@ import android.media.audiofx.NoiseSuppressor
 import android.os.Process
 import org.webrtc.audio.JavaAudioDeviceModule
 import uniffi.nemo.NemoClient
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
 import java.util.concurrent.atomic.AtomicBoolean
 
 internal object CallAudio {
@@ -31,7 +29,7 @@ internal object CallAudio {
 
     @Volatile private var savedMode: Int = AudioManager.MODE_NORMAL
 
-    fun start(context: Context, client: NemoClient) {
+    fun start(context: Context, client: NemoClient, sound: CallSound) {
         if (!running.compareAndSet(false, true)) return
         val app = context.applicationContext
         val audio = app.getSystemService(Context.AUDIO_SERVICE) as AudioManager
@@ -86,7 +84,7 @@ internal object CallAudio {
             while (running.get()) {
                 val n = rec.read(buf, 0, buf.size)
                 if (n <= 0) continue
-                val pcm = bytesToShorts(buf.copyOf(n))
+                val pcm = micSamples(buf.copyOf(n), sound.muted.value)
                 try {
                     client.pushCapturePcm(pcm.toList(), SAMPLE_RATE.toUInt(), 1u)
                 } catch (_: Throwable) {
@@ -128,6 +126,7 @@ internal object CallAudio {
                 } catch (_: Throwable) {
                     break
                 }
+                sound.heard(pcm)
                 if (pcm.isEmpty()) {
                     try {
                         Thread.sleep(5)
@@ -167,10 +166,4 @@ internal object CallAudio {
             audio.mode = savedMode
         }
     }
-}
-
-internal fun bytesToShorts(data: ByteArray): ShortArray {
-    val shorts = ShortArray(data.size / 2)
-    ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(shorts)
-    return shorts
 }

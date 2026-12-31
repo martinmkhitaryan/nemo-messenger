@@ -1,9 +1,11 @@
 name: release
 
 # Builds release artifacts and publishes them on the tag's GitHub Release.
-# Tags look like `v0.4.5`. Android release APKs stay debug-signed for
-# sideload (see androidApp/build.gradle.kts); swap in a real keystore
-# before Play / wide distribution.
+# Tags look like `v0.4.5`. Android APKs are signed with the key from the
+# ANDROID_KEYSTORE_* secrets (docs/testing.md). Without them the release stops:
+# phones refuse an update that is signed with another key.
+# Started by hand on a branch, it publishes nothing: the signed APKs and the
+# .deb are kept with the run, to try them before the tag.
 
 on:
   push:
@@ -43,21 +45,75 @@ jobs:
           echo "BINDGEN_EXTRA_CLANG_ARGS=-I/usr/lib/gcc/$(gcc -dumpmachine)/$(gcc -dumpversion)/include" >> "$GITHUB_ENV"
       - name: Install cargo-ndk
         run: cargo install cargo-ndk --locked
-      - name: Android release APKs (debug-signed sideload)
+      - name: Android signing key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "::error::ANDROID_KEYSTORE_BASE64 is not set. These APKs could not update an installed app."
+            exit 1
+          fi
+          umask 077
+          printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+          echo "NEMO_ANDROID_KEYSTORE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+      - name: Android release APKs
         working-directory: apps/compose
         env:
+          NEMO_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          NEMO_ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          NEMO_ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
           ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
           ANDROID_NDK_ROOT: ${{ steps.ndk.outputs.ndk-path }}
-        run: ./gradlew --no-daemon assembleRelease
+        run: |
+          ./gradlew --no-daemon assembleRelease
+          for apk in androidApp/build/outputs/apk/release/*.apk; do
+            certs=$("$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$apk")
+            echo "$certs"
+            case "$certs" in *"CN=Android Debug"*) echo "::error::$apk has a debug key"; exit 1 ;; esac
+          done
       - name: Desktop .deb
         working-directory: apps/compose
         run: ./gradlew --no-daemon packageDeb
       - name: Server release binary
         run: cargo build --release -p nemo-server
+      - name: Keep the test build
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: nemo-release-test
+          path: |
+            apps/compose/androidApp/build/outputs/apk/release/*.apk
+            apps/compose/composeApp/build/compose/binaries/main/deb/*.deb
       - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
           files: |
             apps/compose/androidApp/build/outputs/apk/release/*.apk
             apps/compose/composeApp/build/compose/binaries/main/deb/*.deb
             target/release/nemo-server
+
+  # After the job above, so that only one of them creates the release.
+  macos:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: build-and-publish
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Native build deps
+        run: brew install cmake meson ninja pkgconf protobuf
+      - name: Desktop .dmg
+        working-directory: apps/compose
+        run: ./gradlew --no-daemon packageDmg
+      - name: Name the file after the tag
+        run: mv apps/compose/composeApp/build/compose/binaries/main/dmg/*.dmg "nemo-messenger_${GITHUB_REF_NAME#v}_macos-arm64.dmg"
+      - name: Publish on the GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: nemo-messenger_*_macos-arm64.dmg

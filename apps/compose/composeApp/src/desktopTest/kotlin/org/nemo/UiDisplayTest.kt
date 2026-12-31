@@ -3,7 +3,7 @@ package org.nemo
 import uniffi.nemo.DisplayRow
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertNull
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class UiDisplayTest {
@@ -11,7 +11,6 @@ class UiDisplayTest {
     fun createCopyForbidsRecoveryAndExport() {
         assertTrue(CANNOT_RECOVER.contains("cannot be recovered or exported"))
         assertTrue(CREATE_FOOTNOTE.contains("No recovery"))
-        assertTrue(UNLOCK_FOOTNOTE.contains("no recovery"))
     }
 
     @Test
@@ -26,18 +25,23 @@ class UiDisplayTest {
         assertEquals("", previewLine(row(kind = "removed", target = 1UL)))
         assertEquals("", previewLine(row(kind = "reaction_removed", emoji = "👍", target = 1UL)))
         assertEquals("Incoming call", previewLine(row(kind = "call_invite")))
-        assertEquals("Ringing", previewLine(row(kind = "call_ringing")))
-        assertEquals("Call answered", previewLine(row(kind = "call_answer")))
-        assertEquals("Answered", bubbleText(row(kind = "call_answer")))
-        assertEquals("Declined", previewLine(row(kind = "call_reject")))
-        assertEquals("Cancelled", previewLine(row(kind = "call_cancel")))
-        assertEquals("Call ended", previewLine(row(kind = "call_end")))
+        assertEquals("Missed call", previewLine(row(kind = "call_missed")))
+        assertEquals("No answer", previewLine(row(kind = "call_unanswered")))
+        assertEquals("Declined call", bubbleText(row(kind = "call_reject")))
+        assertEquals("Cancelled call", previewLine(row(kind = "call_cancel")))
+        assertEquals("Call", bubbleText(row(kind = "call_answer", text = "0")))
+        assertEquals("Call, 35 sec", previewLine(row(kind = "call_end", text = "35")))
+        assertEquals("Call, 2 min", bubbleText(row(kind = "call_end", text = "154")))
+        assertEquals("Call, 1 h", bubbleText(row(kind = "call_end", text = "3600")))
+        assertEquals("Call, 1 h 5 min", bubbleText(row(kind = "call_end", text = "3900")))
         assertEquals("Messages lost", previewLine(row(kind = "lost")))
         assertEquals("Identity revoked", previewLine(row(kind = "revoked")))
         assertEquals("Home-server binding conflict", previewLine(row(kind = "binding_conflict")))
         assertEquals("📎 note.txt", previewLine(row(fileName = "note.txt")))
         assertEquals("hello", previewLine(row(text = "hello")))
-        assertEquals("Disappearing messages: 30s", bubbleText(row(kind = "disappear", text = "30")))
+        assertEquals("Messages disappear after 30 seconds", bubbleText(row(kind = "disappear", text = "30")))
+        assertEquals("Messages disappear after 1 day", previewLine(row(kind = "disappear", text = "86400")))
+        assertEquals("Messages no longer disappear", previewLine(row(kind = "disappear", text = "0")))
     }
 
     @Test
@@ -230,15 +234,6 @@ class UiDisplayTest {
     }
 
     @Test
-    fun shareCardBytesReadsHexPayload() {
-        val raw = byteArrayOf(0x01, 0xAB.toByte())
-        val hex = raw.joinToString("") { "%02x".format(it.toInt() and 0xFF) }
-        assertTrue(shareCardBytes("nemo:1:$hex#token").contentEquals(raw))
-        assertNull(shareCardBytes("https://example"))
-        assertNull(shareCardBytes("nemo:1:zz"))
-    }
-
-    @Test
     fun quoteAccentStablePerUser() {
         fun q(outgoing: Boolean, senderId: String, convId: String, seq: ULong) = DisplayRow(
             convId = convId,
@@ -273,6 +268,34 @@ class UiDisplayTest {
         val g2 = q(false, "senderA", "group1", 9UL)
         assertEquals(quoteAccentKey(g1), quoteAccentKey(g2))
         assertEquals(peerAccentColor(quoteAccentKey(g1)), peerAccentColor(quoteAccentKey(g2)))
+    }
+
+    @Test
+    fun messagesOfOnePersonShareOneTime() {
+        fun at(secs: Int, from: String = "", mine: Boolean = false, kind: String = "") =
+            row(kind = kind, text = "60").copy(sentAt = 1_760_724_000UL + secs.toULong(), senderId = from, outgoing = mine)
+        assertTrue(sameRun(at(0), at(180)))
+        assertFalse(sameRun(at(0), at(181)), "a longer pause gets a time of its own")
+        assertFalse(sameRun(at(0), at(1, mine = true)))
+        assertTrue(sameRun(at(0, mine = true), at(1, mine = true)))
+        assertTrue(sameRun(at(0, from = "aa"), at(1, from = "aa")))
+        assertFalse(sameRun(at(0, from = "aa"), at(1, from = "bb")), "two people in a group")
+        assertFalse(sameRun(at(0), at(1, kind = "disappear")))
+        assertFalse(sameRun(at(0), at(86_400)))
+        // A message that is still being sent is known as mine only by its key.
+        assertTrue(sameRun(at(0, mine = true), at(1), mapOf(outgoingMapKey(at(1)) to true)))
+    }
+
+    @Test
+    fun filesShowTheirSize() {
+        assertEquals("300 B", fileSize(300))
+        assertEquals("47 KB", fileSize(47_200))
+        assertEquals("1 KB", fileSize(1_000))
+        assertEquals("999 KB", fileSize(999_499))
+        assertEquals("1", fileSize(1_000_000).take(1))
+        assertTrue(isFileMessage(row(kind = "file", fileName = "menu.pdf")))
+        assertFalse(isFileMessage(row(kind = "expired", hidden = true, fileName = "menu.pdf")))
+        assertFalse(isFileMessage(row()))
     }
 
     private fun row(

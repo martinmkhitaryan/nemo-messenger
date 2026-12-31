@@ -31,13 +31,13 @@ pub use discovery::{
 };
 pub use error::{CoreError, Result};
 pub use group::{
-    Group, HandshakeOutcome, PendingJoin, CIPHERSUITE, CREDENTIAL_ID_EXT, GROUP_SIGNING_EXT,
-    UPDATE_BEFORE_SEND, UPDATE_INTERVAL, UPDATE_ON_ONLINE,
+    Group, GroupChange, GroupOp, GroupOutbox, HandshakeOutcome, PendingJoin, CIPHERSUITE,
+    CREDENTIAL_ID_EXT, GROUP_SIGNING_EXT, UPDATE_BEFORE_SEND, UPDATE_INTERVAL, UPDATE_ON_ONLINE,
 };
 pub use home::{
     peer_http_origin, EnqueueResult, HomeSession, HomeState, HomeTransport, HostAccept, HostCred,
     HostGroup, HttpHome, HttpRequest, HttpResponse, MailboxRow, PendingLookup, StoredContact,
-    FETCH_LIMIT,
+    MoveTodo, BINDING_RENEW_BEFORE_SECS, FETCH_LIMIT,
 };
 pub use identity::{
     revocation_from_mnemonic, Installation, RevocationExport, PREKEY_RESTOCK_BELOW,
@@ -49,4 +49,4 @@ pub use privacy::{
     PrivacyMode, PrivacyTransport, WakeCoalesce, PRIVATE_BATCH_MAX_MS, PRIVATE_EXTRA_MAX_MS,
     PRIVATE_EXTRA_MIN_MS, WAKE_COALESCE_MS,
 };
-pub use vault::{InboxRow, Vault};
+pub use vault::{InboxRow, Joining, PendingFile, TimerLog, Vault};

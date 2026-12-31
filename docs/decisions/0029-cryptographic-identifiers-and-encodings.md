@@ -62,3 +62,4 @@ Smaller QR. Rejected: ADR-0016 requires the recipient server public key on the c
 ## History
 
 - 2026-09-19 — Accepted. Phase-2 cryptographic identifiers and encodings.
+- 2026-12-30 — The QR carries the text of the link instead of binary CBOR. Scanners hand over text, and the link also carries the contact capability.
