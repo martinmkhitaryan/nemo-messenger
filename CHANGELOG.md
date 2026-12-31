@@ -25,6 +25,11 @@ Works together with 0.10.0. The server does not have to be updated.
 - **Copy my link** is now **Copy one-time link**. Every press makes a new link, and
   each link adds one person.
 
+### Fixed
+
+- On the phone, the keyboard closed when a message was tapped to react to it.
+  It stays open now.
+
 ### Known limits
 
 - **Scan QR** on Mac, Linux and Windows still opens a picture of the code.

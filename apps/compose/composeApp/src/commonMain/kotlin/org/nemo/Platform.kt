@@ -1,6 +1,7 @@
 package org.nemo
 
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.window.PopupProperties
 
 /** Platform path helpers and side-effecting APIs. Paths are absolute filesystem strings. */
 expect fun pickLocalFile(): String?
@@ -20,3 +21,6 @@ expect fun NemoBackHandler(enabled: Boolean = true, onBack: () -> Unit)
 
 /** True on a phone, where the message field is a little lower. */
 internal expect fun isPhone(): Boolean
+
+/** For a menu in the chat: it takes the back button and taps beside it, and an open keyboard stays open. */
+internal expect fun menuOverKeyboard(): PopupProperties

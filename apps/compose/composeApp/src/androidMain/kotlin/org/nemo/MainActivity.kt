@@ -6,6 +6,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Bundle
+import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -21,6 +22,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.window.PopupProperties
 import androidx.core.content.ContextCompat
 import java.io.File
 
@@ -159,6 +161,11 @@ actual fun NemoBackHandler(enabled: Boolean, onBack: () -> Unit) {
 }
 
 internal actual fun isPhone(): Boolean = true
+
+/** A focusable popup closes the keyboard, unless its window says that it does not need one. */
+internal actual fun menuOverKeyboard() = PopupProperties(
+    flags = WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH or WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM,
+)
 
 @Composable
 actual fun rememberEnsureMic(onReady: () -> Unit): () -> Unit {
