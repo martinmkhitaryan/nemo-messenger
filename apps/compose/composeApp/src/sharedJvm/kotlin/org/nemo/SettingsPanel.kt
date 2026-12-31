@@ -75,6 +75,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -259,7 +260,7 @@ internal fun ShareQr(uri: String, failed: Boolean, beside: Boolean, onRetry: () 
 private fun ShareCard(state: SettingsState, actions: SettingsActions, beside: Boolean, onFingerprint: () -> Unit) {
     ShareQr(state.shareUri, state.shareFailed, beside, actions.onRetryLink)
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        CardButton("Copy my link", enabled = !state.busy, onClick = actions.onCopyLink)
+        CopyLinkButton(!state.busy, actions.onCopyLink)
         OutlinedButton(
             onClick = onFingerprint,
             modifier = Modifier.heightIn(min = 46.dp),
@@ -269,6 +270,9 @@ private fun ShareCard(state: SettingsState, actions: SettingsActions, beside: Bo
         ) { Text("Fingerprint", fontWeight = FontWeight.SemiBold) }
     }
 }
+
+@Composable
+internal fun CopyLinkButton(enabled: Boolean, onClick: () -> Unit) = CardButton("Copy my link", enabled, onClick = onClick)
 
 @Composable
 private fun CardButton(text: String, enabled: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
@@ -572,14 +576,21 @@ private fun ServerPage(state: SettingsState, actions: SettingsActions) {
 @Composable
 internal fun FingerprintCard(fingerprint: String) {
     SettingsCard(padding = 20.dp) {
-        SelectionContainer(Modifier.align(Alignment.CenterHorizontally)) {
-            Text(
-                fingerprintGroups(fingerprint).chunked(2).joinToString("\n") { it.joinToString(" ") },
-                fontFamily = FontFamily.Monospace,
-                fontSize = 19.sp,
-                lineHeight = 34.sp,
-                textAlign = TextAlign.Center,
-            )
-        }
+        FingerprintText(fingerprint, 19.sp, modifier = Modifier.align(Alignment.CenterHorizontally))
+    }
+}
+
+/** The same four lines everywhere, so that two screens can be compared line by line. */
+@Composable
+internal fun FingerprintText(fingerprint: String, size: TextUnit, color: Color = Color.Unspecified, modifier: Modifier = Modifier) {
+    SelectionContainer(modifier) {
+        Text(
+            fingerprintGroups(fingerprint).chunked(2).joinToString("\n") { it.joinToString(" ") },
+            color = color,
+            fontFamily = FontFamily.Monospace,
+            fontSize = size,
+            lineHeight = size * 1.7f,
+            textAlign = TextAlign.Center,
+        )
     }
 }

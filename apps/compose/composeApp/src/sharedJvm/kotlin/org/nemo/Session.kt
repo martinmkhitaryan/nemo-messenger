@@ -68,6 +68,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.Done
 import androidx.compose.material.icons.filled.Group
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.outlined.Timer
@@ -899,6 +900,15 @@ internal fun SessionPane(label: String, vaultDir: File, modifier: Modifier = Mod
                             val members = rememberGroupMembers(c, openGroup, membersChanged, admittedJoins.size, joined)
                             val runIoFn: (suspend () -> Unit) -> Unit = { block -> runIo(block) }
                             val markOutgoingFn: (DisplayRow) -> Unit = { markOutgoing(it) }
+                            val copyLink: () -> Unit = {
+                                // Its own link: the code on screen can add someone else.
+                                runIo {
+                                    val uri = withContext(Dispatchers.IO) { c?.mintShareUri().orEmpty() }
+                                    if (uri.isEmpty()) return@runIo
+                                    copyToClipboard(uri)
+                                    notice("Link copied. It adds one person and works for 30 minutes.")
+                                }
+                            }
                             BoxWithConstraints(belowBar.fillMaxSize()) {
                                 val split = maxWidth >= TWO_PANES
                                 val roomy = maxWidth >= THREE_PANES
@@ -931,15 +941,7 @@ internal fun SessionPane(label: String, vaultDir: File, modifier: Modifier = Mod
                                             onBack = { side = Side.List },
                                             onConnect = { connectTo(it) },
                                             onFirstConnect = { phase = Phase.Connect },
-                                            onCopyLink = {
-                                                // Its own link: the code on screen can add someone else.
-                                                runIo {
-                                                    val uri = withContext(Dispatchers.IO) { c?.mintShareUri().orEmpty() }
-                                                    if (uri.isEmpty()) return@runIo
-                                                    copyToClipboard(uri)
-                                                    notice("Link copied. It adds one person and works for 30 minutes.")
-                                                }
-                                            },
+                                            onCopyLink = copyLink,
                                             onRetryLink = { link.attempt++ },
                                             onPrivacyMode = { mode ->
                                                 runIo {
@@ -990,6 +992,7 @@ internal fun SessionPane(label: String, vaultDir: File, modifier: Modifier = Mod
                                         actions = NewChatActions(
                                             onBack = { side = Side.List },
                                             onRetryLink = { link.attempt++ },
+                                            onCopyLink = copyLink,
                                             onRead = { text -> readLink(text, fingerprint) { c!!.previewContact(it) } },
                                             onUnusable = { notice(it) },
                                             onPerson = { uri, name ->
@@ -2652,16 +2655,20 @@ private fun NoChat() {
 }
 
 @Composable
-internal fun Avatar(title: String, isGroup: Boolean, size: androidx.compose.ui.unit.Dp = 48.dp) {
-    val palette = LocalNemoPalette.current
+internal fun Avatar(
+    title: String,
+    isGroup: Boolean,
+    size: androidx.compose.ui.unit.Dp = 48.dp,
     // Mono recolors avatars to grayscale; blue keeps the original colorful set.
-    val color = avatarColor(title, palette.avatars)
+    color: Color = avatarColor(title, LocalNemoPalette.current.avatars),
+) {
     Box(
         Modifier.size(size).clip(CircleShape).background(color),
         contentAlignment = Alignment.Center,
     ) {
-        if (isGroup) {
-            Icon(Icons.Filled.Group, null, tint = Color.White, modifier = Modifier.size(size * 0.45f))
+        if (isGroup || title.isBlank()) {
+            val icon = if (isGroup) Icons.Filled.Group else Icons.Filled.Person
+            Icon(icon, null, tint = Color.White, modifier = Modifier.size(size * 0.45f))
         } else {
             Text(
                 title.trim().take(1).uppercase(),

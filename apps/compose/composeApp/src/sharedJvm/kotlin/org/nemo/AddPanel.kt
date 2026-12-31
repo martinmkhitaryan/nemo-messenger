@@ -22,16 +22,19 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.ContentPaste
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -43,6 +46,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -50,6 +54,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import uniffi.nemo.ContactPreview
 import uniffi.nemo.DisplayRow
 import uniffi.nemo.NemoClient
@@ -104,6 +109,7 @@ internal data class AddState(
 internal class NewChatActions(
     val onBack: () -> Unit,
     val onRetryLink: () -> Unit,
+    val onCopyLink: () -> Unit,
     val onRead: (String?) -> NemoLink,
     val onUnusable: (why: String) -> Unit,
     val onPerson: (uri: String, name: String) -> Unit,
@@ -117,30 +123,48 @@ internal class NewChatActions(
 /** Adds a person from a link or a QR code. A group invite is recognized and answered here too. */
 @Composable
 internal fun NewChatPanel(state: AddState, actions: NewChatActions, beside: Boolean, modifier: Modifier = Modifier) {
-    var person by remember { mutableStateOf<NemoLink.Person?>(null) }
-    val page: NemoLink? = if (state.invite.isEmpty()) person else NemoLink.Invite(state.invite)
-    val toStart = {
-        person = null
+    // The page with the link field is open. A scanned link comes without it.
+    var byLink by remember { mutableStateOf(false) }
+    var link by remember { mutableStateOf("") }
+    val found = remember(link) { if (link.isEmpty()) null else actions.onRead(link) }
+    // An invite becomes a join request while it is answered: still the same page.
+    val page = when {
+        state.invite.isNotEmpty() -> AddPage.Invite
+        found is NemoLink.Person -> AddPage.Person(found)
+        byLink || found != null -> AddPage.Link
+        else -> AddPage.Start
+    }
+    val onBack = {
+        // From a person back to the empty link field, for another link.
+        if (page !is AddPage.Person) byLink = false
+        link = ""
         actions.onInvite("")
     }
-    val read: (String?) -> Unit = { text ->
-        when (val link = actions.onRead(text)) {
-            is NemoLink.Person -> person = link
-            is NemoLink.Invite -> actions.onInvite(link.uri)
-            is NemoLink.Request -> actions.onLetIn(link.uri)
-            is NemoLink.Unusable -> actions.onUnusable(link.why)
+    val onLink: (String) -> Unit = { text ->
+        val uri = findLink(text)
+        if (isGroupInviteUri(uri)) actions.onInvite(uri) else link = uri
+    }
+    val onFound: (String?) -> Unit = { text ->
+        when (val read = actions.onRead(text)) {
+            is NemoLink.Unusable -> actions.onUnusable(read.why)
+            else -> onLink(text.orEmpty())
         }
     }
-    NemoBackHandler(enabled = page != null) { toStart() }
+    NemoBackHandler(enabled = page != AddPage.Start) { onBack() }
 
     Surface(modifier, color = LocalNemoPalette.current.list, contentColor = MaterialTheme.colorScheme.onSurface) {
-        // An invite becomes a join request while it is answered: still the same page.
-        val shown = if (page is NemoLink.Invite) INVITE_PAGE else page
-        Crossfade(shown, animationSpec = tween(180), label = "new-chat") { now ->
+        Crossfade(page, animationSpec = tween(180), label = "new-chat") { now ->
             when (now) {
-                is NemoLink.Person -> PersonPage(now, state, toStart, actions.onPerson)
-                is NemoLink.Invite -> InvitePage(state, toStart, actions.onJoin)
-                else -> StartPage(state, actions, beside, read)
+                AddPage.Start -> StartPage(state, actions, beside, onByLink = { byLink = true }, onFound)
+
+                AddPage.Link -> SubPage("New chat", onBack) {
+                    LinkField(link, (found as? NemoLink.Unusable)?.why, { onFound(pasteFromClipboard()) }, onLink)
+                    if (found is NemoLink.Request) MainButton("Admit", !state.busy) { actions.onLetIn(found.uri) }
+                }
+
+                is AddPage.Person -> PersonPage(now.link, state, onBack, actions.onPerson)
+
+                AddPage.Invite -> InvitePage(state, onBack, actions.onJoin)
             }
         }
     }
@@ -148,35 +172,76 @@ internal fun NewChatPanel(state: AddState, actions: NewChatActions, beside: Bool
 
 private val ROW = RoundedCornerShape(14.dp)
 
-private val INVITE_PAGE = NemoLink.Invite("")
+private sealed interface AddPage {
+    data object Start : AddPage
+
+    data object Link : AddPage
+
+    data class Person(val link: NemoLink.Person) : AddPage
+
+    data object Invite : AddPage
+}
 
 @Composable
-private fun StartPage(state: AddState, actions: NewChatActions, beside: Boolean, onText: (String?) -> Unit) {
-    val scan = rememberScanQr(onText)
+private fun StartPage(state: AddState, actions: NewChatActions, beside: Boolean, onByLink: () -> Unit, onScanned: (String) -> Unit) {
+    val scan = rememberScanQr(onScanned)
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).navigationBarsPadding()) {
-        TopCard("New chat", actions.onBack) { ShareQr(state.shareUri, state.shareFailed, beside, actions.onRetryLink) }
+        TopCard("New chat", actions.onBack) {
+            ShareQr(state.shareUri, state.shareFailed, beside, actions.onRetryLink)
+            CopyLinkButton(!state.busy, actions.onCopyLink)
+        }
         Row(Modifier.padding(16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Tile(Icons.Outlined.ContentPaste, "Paste a link", "", Modifier.weight(1f)) { onText(pasteFromClipboard()) }
+            Tile(Icons.Outlined.Link, "Add by link", "", Modifier.weight(1f), onByLink)
             Tile(Icons.Outlined.QrCodeScanner, "Scan QR", "", Modifier.weight(1f), scan)
         }
     }
 }
 
+/** The person of a link. The letter in the picture follows the name that is typed. */
 @Composable
-private fun PersonPage(link: NemoLink.Person, state: AddState, onBack: () -> Unit, onAdd: (String, String) -> Unit) {
+private fun PersonPage(link: NemoLink.Person, state: AddState, onBack: () -> Unit, onAdd: (uri: String, name: String) -> Unit) {
     var name by remember(link) { mutableStateOf(state.contacts[link.id].orEmpty()) }
-    var fingerprint by remember(link) { mutableStateOf(false) }
     val ready = !state.busy && name.isNotBlank()
     val add = { if (ready) onAdd(link.uri, name.trim()) }
-    SubPage("New chat", onBack) {
-        NameField(name, add) { name = it }
-        if (fingerprint) {
-            FingerprintCard(link.fingerprint)
-        } else {
-            TextButton(onClick = { fingerprint = true }) { Text("Fingerprint") }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).navigationBarsPadding()) {
+        TopCard("New chat", onBack) {
+            // One color: that of a contact depends on the whole name and would change with every letter.
+            Avatar(name, isGroup = false, size = 84.dp, color = Color.White.copy(alpha = 0.25f))
+            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Fingerprint", color = Color.White.copy(alpha = 0.75f), style = MaterialTheme.typography.bodyMedium)
+                FingerprintText(link.fingerprint, 16.sp, Color.White)
+            }
         }
-        MainButton("Add", ready, add)
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            NameField(name, add) { name = it }
+            MainButton("Add", ready, add)
+        }
     }
+}
+
+@Composable
+private fun LinkField(link: String, error: String?, onPaste: () -> Unit, onLink: (String) -> Unit) {
+    val focus = remember { FocusRequester() }
+    // A phone would open its keyboard over the page, and nobody types a link there.
+    LaunchedEffect(link.isEmpty()) { if (link.isEmpty() && !isPhone()) focus.requestFocus() }
+    OutlinedTextField(
+        value = link,
+        onValueChange = onLink,
+        label = { Text("Link") },
+        trailingIcon = {
+            if (link.isEmpty()) {
+                FilledTonalButton(onPaste, Modifier.padding(end = 8.dp), shape = RoundedCornerShape(10.dp)) { Text("Paste") }
+            } else {
+                IconButton({ onLink("") }) { Icon(Icons.Outlined.Close, contentDescription = "Clear") }
+            }
+        },
+        supportingText = error?.let { { Text(it) } },
+        isError = error != null,
+        singleLine = true,
+        shape = RoundedCornerShape(14.dp),
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+        modifier = Modifier.fillMaxWidth().focusRequester(focus).testTag("add-link"),
+    )
 }
 
 @Composable

@@ -18,12 +18,12 @@ class SettingsPanelTest {
     // As long as a real contact link: a 281-byte card plus the delivery token.
     private val link = "nemo:1:" + "aZ09-_".repeat(62) + "#" + "0f".repeat(32)
 
-    /** The logo covers a part of the code, so it must be readable as drawn. */
     @Test
     fun callsAreOffWhereTheyWouldBypassTor() {
         assertEquals(listOf("normal", "private"), listOf("normal", "private", "high", "maximum").filter(::callsAllowed))
     }
 
+    /** The logo covers a part of the code, so it must be readable as drawn. */
     @Test
     fun codeOnTheCardCanBeScannedInEveryTheme() {
         for (mode in NemoThemeMode.entries) {
@@ -94,7 +94,7 @@ class SettingsPanelTest {
         val scene = ImageComposeScene(width * scale, height * scale, Density(scale.toFloat())) {
             NemoTheme(mode, onModeChange = {}) {
                 if (add) {
-                    val actions = NewChatActions({}, {}, { NemoLink.Unusable("") }, {}, { _, _ -> }, {}, {}, {})
+                    val actions = NewChatActions({}, {}, {}, { NemoLink.Unusable("") }, {}, { _, _ -> }, {}, {}, {})
                     val state = AddState(link, shareFailed = false, contacts = emptyMap(), invite = "", busy = false)
                     NewChatPanel(state, actions, beside, Modifier.fillMaxSize())
                 } else {

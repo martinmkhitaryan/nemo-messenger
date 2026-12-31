@@ -21,6 +21,14 @@ versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Changed
 
 - The time and the check marks are inside every message again.
+- **Paste a link** on the New chat page is now **Add by link**. It opens a page with
+  a field for the link and a **Paste** button. Before, the button took what was in
+  the clipboard without asking.
+- After a link or a QR code, the person's picture and fingerprint show at once,
+  above the name. The fingerprint was behind a button.
+- A join request to one of your groups is let in with **Admit**. Pasting or scanning
+  it was enough before.
+- **Copy my link** is also under the QR code on the New chat page.
 - No calls in **High** privacy any more, as in Maximum. The sound of a call does
   not go through Tor, so the server's relay would see the IP address.
 - In High and Maximum privacy the app asks for new messages every 2 seconds, or
