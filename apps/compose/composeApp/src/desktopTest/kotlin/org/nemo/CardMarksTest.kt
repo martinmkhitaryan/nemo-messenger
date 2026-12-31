@@ -9,6 +9,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import uniffi.nemo.DisplayRow
 import java.nio.file.Files
+import kotlin.concurrent.thread
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
@@ -31,6 +32,17 @@ class CardMarksTest {
         keeping.cancel()
         dir.deleteRecursively()
         Unit
+    }
+
+    @Test
+    fun marksCanBeReadWhileTheyAreSaved() {
+        val dir = Files.createTempDirectory("nemo-marks").toFile()
+        val marks = setOf("invite") to setOf("request")
+        saveCardMarks(dir, marks.first, marks.second)
+        val saving = thread { repeat(2_000) { saveCardMarks(dir, marks.first, marks.second) } }
+        while (saving.isAlive) assertEquals(marks, loadCardMarks(dir))
+        assertEquals(listOf(CARD_MARKS_FILE), dir.list()?.toList())
+        dir.deleteRecursively()
     }
 
     @Test

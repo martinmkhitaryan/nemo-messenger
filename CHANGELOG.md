@@ -40,6 +40,8 @@ Works together with 0.10.0. The server does not have to be updated.
 - Entering the passphrase while a call was ringing or on lost the call.
 - On the phone, the keyboard closed when a message was tapped to react to it.
   It stays open now.
+- **Accept** or **Admit** could come back on a group card that was already answered,
+  when the app was closed just while saving it.
 
 ### Known limits
 

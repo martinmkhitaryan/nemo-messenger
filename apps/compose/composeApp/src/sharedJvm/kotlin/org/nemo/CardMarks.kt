@@ -5,6 +5,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import uniffi.nemo.DisplayRow
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 
 internal const val CARD_MARKS_FILE = "card_marks"
 
@@ -67,6 +69,14 @@ internal fun saveCardMarks(vaultDir: File, accepted: Set<String>, admitted: Set<
             for (k in accepted) append("a ").append(k).append('\n')
             for (k in admitted) append("j ").append(k).append('\n')
         }
-        File(vaultDir, CARD_MARKS_FILE).writeText(text)
+        // Swapped in as a whole: the marks are never half written.
+        val new = File(vaultDir, "$CARD_MARKS_FILE.new")
+        new.writeText(text)
+        Files.move(
+            new.toPath(),
+            File(vaultDir, CARD_MARKS_FILE).toPath(),
+            StandardCopyOption.ATOMIC_MOVE,
+            StandardCopyOption.REPLACE_EXISTING,
+        )
     }
 }
