@@ -51,6 +51,9 @@ versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Chats open and close over the list, a chat with a new message glides to the
   top, reactions jump from the menu onto the message, and a deleted message fades
   while the others close the gap.
+- Sending or receiving a message moves the whole chat up in one smooth movement,
+  and the new message comes out from behind the message bar. It is the same on a
+  phone and on a desktop. The card of a reply opens and closes the same way.
 - Connecting to a server is a page after the revocation phrase instead of a part
   of Settings, and can be skipped.
 - The menu of a message offers all eight reactions, so the separate window for

@@ -31,9 +31,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.snapshots.SnapshotStateMap
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.testTag
@@ -523,12 +521,9 @@ internal fun DatedMessageItem(
     outgoing: Map<String, Boolean>,
     outgoingStatus: Map<String, OutgoingStatus>,
     floatingDate: FloatingDateUiState,
-    seedDone: Boolean,
-    knownKeys: MutableSet<String>,
-    useFlyMorph: Boolean,
-    flyingKeys: Set<String>,
-    overlayRoot: LayoutCoordinates?,
-    flyTargets: MutableMap<String, Rect>,
+    moves: ListMoves,
+    /** Height of the messages that came in together with a new one. */
+    room: () -> Int,
     onDelete: (DisplayRow) -> Unit,
     onSave: (DisplayRow) -> Unit,
     onAdmitJoin: ((DisplayRow) -> Unit)? = null,
@@ -571,13 +566,14 @@ internal fun DatedMessageItem(
         reactionsFor(allMessages, row.convId, row.convSeq, contacts)
     }
     val quote = remember(allMessages, row) { replyOriginal(allMessages, row) }
-    val isFlying = useFlyMorph && listKey in flyingKeys
-    val animateEnter = remember(listKey) {
-        val neu = seedDone && listKey !in knownKeys
-        if (neu) knownKeys.add(listKey)
-        neu
-    }
-    Column(modifier.fillMaxWidth()) {
+    val status = outgoingStatus[key].takeIf { mine }
+    val isNew = remember(listKey) { listKey in moves.arrived }
+    Column(
+        modifier
+            .fillMaxWidth()
+            .steadyWithTime(showsTime(clusteredBelow, status), moves.active)
+            .arriving(listKey, moves, room),
+    ) {
         if (showDateHeader && dayKey != null && dayLabel != null) {
             ChatDateSeparator(
                 label = dayLabel,
@@ -587,26 +583,16 @@ internal fun DatedMessageItem(
             )
         }
         if (isNotice(row)) {
-            NoticeLine(row, outgoingStatus[key].takeIf { mine }, Modifier.padding(top = gap))
+            NoticeLine(row, status, Modifier.padding(top = gap))
             return@Column
         }
         MessageBubble(
             row = row,
             mine = mine,
-            status = if (mine) outgoingStatus[key] else null,
+            status = status,
             clusteredAbove = clusteredAbove,
             clusteredBelow = clusteredBelow,
-            animateEnter = animateEnter && !isFlying,
-            conceal = isFlying,
-            onBubbleCoords = if (isFlying) {
-                { coords ->
-                    overlayRoot?.let { parent ->
-                        flyTargets[listKey] = boundsInParent(parent, coords)
-                    }
-                }
-            } else {
-                null
-            },
+            isNew = isNew,
             onDelete = { onDelete(row) },
             onReply = { onReply(row) },
             pills = pills,

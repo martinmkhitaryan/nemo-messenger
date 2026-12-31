@@ -1,9 +1,8 @@
 package org.nemo
 
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.CubicBezierEasing
-import androidx.compose.animation.core.EaseOutCubic
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -37,6 +36,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -49,6 +49,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.center
 import androidx.compose.ui.graphics.BlurEffect
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
@@ -85,10 +86,26 @@ private val CORNER = 20.dp
 /** The corner between two messages of a run. */
 private val JOINT = 6.dp
 private val MAX_WIDTH = 440.dp
+
+/** Between a bubble and the time below it. */
+internal val TIME_GAP = 3.dp
 private val FACE = 30.dp
 
 /** How long a deleted message takes to fade. */
 internal const val LEAVE_MS = 220
+
+/** A run has one time, below the last message. One that was not sent says so, wherever it is. */
+internal fun showsTime(clusteredBelow: Boolean, status: OutgoingStatus?): Boolean = !clusteredBelow || status == OutgoingStatus.Failed
+
+/** Screen-space outgoing ribbon: one gradient over all own bubbles. */
+internal fun outgoingScreenBrush(stops: List<Color>, windowTopY: Float, rootHeightPx: Float): Brush {
+    val h = rootHeightPx.coerceAtLeast(1f)
+    return Brush.verticalGradient(
+        colors = stops,
+        startY = -windowTopY,
+        endY = -windowTopY + h,
+    )
+}
 
 /** True when [next] belongs to the same run of messages as [row], the one before it. */
 internal fun sameRun(row: DisplayRow, next: DisplayRow, outgoing: Map<String, Boolean> = emptyMap()): Boolean {
@@ -101,17 +118,13 @@ internal fun sameRun(row: DisplayRow, next: DisplayRow, outgoing: Map<String, Bo
         !needsDateHeader(row.sentAt, next.sentAt)
 }
 
-internal fun bubbleShape(mine: Boolean, clusteredAbove: Boolean, clusteredBelow: Boolean): RoundedCornerShape {
-    val top = if (clusteredAbove) JOINT else CORNER
-    val bottom = if (clusteredBelow) JOINT else CORNER
-    return if (mine) {
-        RoundedCornerShape(topStart = CORNER, topEnd = top, bottomEnd = bottom, bottomStart = CORNER)
-    } else {
-        RoundedCornerShape(topStart = top, topEnd = CORNER, bottomEnd = CORNER, bottomStart = bottom)
-    }
+private fun bubbleShape(mine: Boolean, top: Dp, bottom: Dp): RoundedCornerShape = if (mine) {
+    RoundedCornerShape(topStart = CORNER, topEnd = top, bottomEnd = bottom, bottomStart = CORNER)
+} else {
+    RoundedCornerShape(topStart = top, topEnd = CORNER, bottomEnd = CORNER, bottomStart = bottom)
 }
 
-/** Space around the text of a bubble, shared with the send animation. */
+/** Space around the text of a bubble. */
 internal val BUBBLE_PADDING = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
 
 /** One message. A run of them shows its sender on top, and one time and picture at the end. */
@@ -122,12 +135,10 @@ internal fun MessageBubble(
     status: OutgoingStatus?,
     clusteredAbove: Boolean,
     clusteredBelow: Boolean,
-    animateEnter: Boolean,
+    isNew: Boolean,
     onDelete: () -> Unit,
     onSave: () -> Unit,
     modifier: Modifier = Modifier,
-    conceal: Boolean = false,
-    onBubbleCoords: ((LayoutCoordinates) -> Unit)? = null,
     onAdmitJoin: ((DisplayRow) -> Unit)? = null,
     onAcceptInvite: ((DisplayRow) -> Unit)? = null,
     card: CardState = CardState(),
@@ -145,19 +156,8 @@ internal fun MessageBubble(
     onSeenBy: (() -> Unit)? = null,
 ) {
     var menu by remember { mutableStateOf(false) }
-    // Appear animation: desktop has no composer morph — new bubbles fade/scale/rise
-    // in place (250 ms cubic-bezier(.4,0,.2,1)). Mobile keeps its morph overlay for
-    // outgoing sends; incoming bubbles on both platforms use this subtle appear.
-    val mobileFeel = messageSendFlyMobileFeel()
-    val appearEasing = if (mobileFeel) EaseOutCubic else CubicBezierEasing(0.4f, 0f, 0.2f, 1f)
-    val appearMs = if (mobileFeel) 180 else 250
-    val enter = remember { Animatable(if (animateEnter) 0f else 1f) }
-    LaunchedEffect(Unit) {
-        if (animateEnter) enter.animateTo(1f, tween(durationMillis = appearMs, easing = appearEasing))
-    }
-    val t = enter.value
-    val risePx = with(LocalDensity.current) { (if (mobileFeel) 4.dp else 8.dp).toPx() } * (1f - t)
-    val appearScale = if (mobileFeel) 1f else lerp(0.9f, 1f, appearEasing.transform(t))
+    val drawn = remember { booleanArrayOf(false) }
+    SideEffect { drawn[0] = true }
     // Where the bubble is: for the one gradient across the screen, and to place the menu.
     var windowY by remember { mutableFloatStateOf(0f) }
     var rootHeight by remember { mutableFloatStateOf(1f) }
@@ -169,7 +169,8 @@ internal fun MessageBubble(
 
     val palette = LocalNemoPalette.current
     val ink = if (mine) palette.mineBody else MaterialTheme.colorScheme.onSurface
-    val shape = bubbleShape(mine, clusteredAbove, clusteredBelow)
+    val bottom by animateDpAsState(if (clusteredBelow) JOINT else CORNER, tween(240), label = "corner")
+    val shape = bubbleShape(mine, if (clusteredAbove) JOINT else CORNER, bottom)
     val bigEmoji = remember(row) { isBigEmojiMessage(row) }
     val sender = if (showSenderNames && !mine) row.senderName.ifBlank { shortId(row.senderId) } else ""
     val side = if (mine) Alignment.End else Alignment.Start
@@ -177,11 +178,10 @@ internal fun MessageBubble(
         modifier
             .fillMaxWidth()
             .graphicsLayer {
-                alpha = if (conceal) 0f else t * (1f - gone)
-                scaleX = appearScale * lerp(1f, 0.6f, gone)
+                alpha = 1f - gone
+                scaleX = lerp(1f, 0.6f, gone)
                 scaleY = scaleX
                 if (gone > 0f) renderEffect = BlurEffect(gone * 6.dp.toPx(), gone * 6.dp.toPx())
-                translationY = risePx
                 transformOrigin = TransformOrigin(if (mine) 1f else 0f, 1f)
             },
         horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start,
@@ -208,12 +208,10 @@ internal fun MessageBubble(
                     val tap = Modifier.combinedClickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = LocalIndication.current,
-                        enabled = !conceal,
                         onClick = { menu = true },
                         onLongClick = { menu = true },
                     )
                     val measured = Modifier.onGloballyPositioned { coords ->
-                        onBubbleCoords?.invoke(coords)
                         coords.positionInWindow().let {
                             windowX = it.x
                             windowY = it.y
@@ -286,10 +284,12 @@ internal fun MessageBubble(
                     )
                 }
             }
-            // A message that was not sent says so, wherever it is in the run.
-            if (!clusteredBelow || status == OutgoingStatus.Failed) {
+            if (showsTime(clusteredBelow, status)) {
+                // It follows a new bubble, and one that gets it back because the message below went away.
+                val time = remember { Animatable(if (isNew || drawn[0]) 0f else 1f) }
+                LaunchedEffect(Unit) { time.animateTo(1f, tween(160, delayMillis = TIME_LATE_MS)) }
                 Row(
-                    Modifier.padding(start = 6.dp, end = 6.dp, top = 3.dp),
+                    Modifier.graphicsLayer { alpha = time.value }.padding(start = 6.dp, end = 6.dp, top = TIME_GAP),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {

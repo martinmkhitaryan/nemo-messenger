@@ -147,9 +147,7 @@ actual fun NemoBackHandler(enabled: Boolean, onBack: () -> Unit) {
     // Desktop has no system back gesture; Escape / window chrome stay as-is.
 }
 
-internal actual fun messageSendFlyDurationMs(): Int = 420
-
-internal actual fun messageSendFlyMobileFeel(): Boolean = false
+internal actual fun isPhone(): Boolean = false
 
 internal actual fun onCallChanged(client: NemoClient, previous: CallView?, next: CallView?) {
     if (next?.phase == "ringing") Ringtone.start(client, next.remainingMillis()) else Ringtone.stop(client)

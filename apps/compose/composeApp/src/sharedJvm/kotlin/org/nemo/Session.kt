@@ -12,9 +12,11 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
@@ -44,6 +46,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListItemInfo
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -93,7 +96,6 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -109,7 +111,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -124,9 +125,6 @@ import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
-import androidx.compose.ui.layout.LayoutCoordinates
-import androidx.compose.ui.layout.boundsInWindow
-import androidx.compose.ui.layout.findRootCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInWindow
@@ -306,20 +304,6 @@ internal enum class OutgoingStatus {
 
 private val localMsgSeq = AtomicLong(0)
 
-/** Composer → bubble flight: mobile only. See [MessageSendAnimation]. */
-
-/** Map [child] window bounds into [parent]'s local coordinates (parent need not be an ancestor). */
-internal fun boundsInParent(parent: LayoutCoordinates, child: LayoutCoordinates): Rect {
-    val b = child.boundsInWindow()
-    val origin = parent.positionInWindow()
-    return Rect(
-        left = b.left - origin.x,
-        top = b.top - origin.y,
-        right = b.right - origin.x,
-        bottom = b.bottom - origin.y,
-    )
-}
-
 /**
  * Keep the newest message pinned to the composer (list start when [reverseLayout] is true).
  * Short threads then sit above the input with empty space above.
@@ -332,6 +316,9 @@ private suspend fun LazyListState.animateChatToBottom(animated: Boolean) {
         scrollToItem(0)
     }
 }
+
+/** Without the rows behind the message bar. */
+private fun LazyListState.rowsInSight(): List<LazyListItemInfo> = layoutInfo.visibleItemsInfo.filter { it.offset + it.size > 0 }
 
 private fun newLocalId(): String = "local:${System.nanoTime()}-${localMsgSeq.incrementAndGet()}"
 
@@ -1830,13 +1817,14 @@ private fun ChatThread(
         label = "sendScale",
     )
     val lastKey = messages.lastOrNull()?.let { messageListKey(it) }
-    val knownKeys = remember(chat.id) { mutableSetOf<String>() }
-    var seedDone by remember(chat.id) { mutableStateOf(false) }
     // Bubbles only: reaction pills render under their target, transient
     // markers never render, and a call is one row. Every index below (unread marker, floating
     // date, viewport math) runs in this space so positions stay aligned.
     val bubbles = remember(messages, callId) { foldCalls(messages.filter(::isBubbleRow), callId) }
-    val gapCloses = rememberGapCloses(bubbles)
+    val moves = rememberListMoves(chat.id, remember(bubbles) { bubbles.map(::messageListKey) })
+    val room = {
+        listState.layoutInfo.visibleItemsInfo.filter { it.key in moves.arrived }.maxOfOrNull { it.offset + it.size } ?: 0
+    }
     // Jump target: oldest unread at open, frozen for the visit.
     val entryUnreadSeq = remember(chat.id) { firstUnreadSeq(bubbles, chat.id, entryMarks) }
     // Newest seq present at open: rows arriving later never raise the marker,
@@ -1876,36 +1864,16 @@ private fun ChatThread(
     }
     val floatingDate = rememberFloatingDateUiState(bubbles, chat.id, listState, dividerAt, autoScrolling)
 
-    var overlayRoot by remember { mutableStateOf<LayoutCoordinates?>(null) }
-    var composerCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
     var overlayWindowOrigin by remember { mutableStateOf(Offset.Zero) }
-    var rootHeightPx by remember { mutableFloatStateOf(1f) }
-    var pendingFly by remember(chat.id) { mutableStateOf<PendingMessageSend?>(null) }
     var showMenagerie by remember(chat.id) { mutableStateOf(false) }
-    val activeFlies = remember(chat.id) { mutableStateListOf<MessageSendAnimation>() }
-    val flyTargets = remember(chat.id) { mutableStateMapOf<String, Rect>() }
-    // Platform split: mobile morphs composer → bubble;
-    // desktop has no morph — new bubbles just appear (see MessageSendAnimation).
-    val useFlyMorph = messageSendFlyMobileFeel()
-    val flyingKeys = remember(activeFlies.size, activeFlies.map { it.listKey }) {
-        activeFlies.map { it.listKey }.toSet()
-    }
 
-    LaunchedEffect(chat.id, bubbles.size) {
-        if (!seedDone) {
-            knownKeys.clear()
-            knownKeys.addAll(bubbles.map { messageListKey(it) })
-            seedDone = true
-        }
-    }
     LaunchedEffect(listState, dividerAt, bubbles.size, messages.size, markEnabled, foreground) {
         // markEnabled is a key (not just a guard): the opening jump enables
         // marking after the first layout, and distinctUntilChanged would
         // otherwise swallow the initial viewport forever — a chat that fits
         // on screen with no scroll would never report anything viewed.
         snapshotFlow {
-            val info = listState.layoutInfo
-            val visible = info.visibleItemsInfo
+            val visible = listState.rowsInSight()
             if (visible.isEmpty()) return@snapshotFlow Triple(true, emptyMap<String, ULong>(), false)
             // reverseLayout: index 0 is the newest message at the bottom (above composer).
             val nearBottom = (visible.minOfOrNull { it.index } ?: 0) <= 1
@@ -1968,28 +1936,8 @@ private fun ChatThread(
         }
         pinToBottomAnimated()
     }
-    // Promote pending composer capture → active flight once the optimistic row exists.
-    // Mobile only: desktop/web never flies, bubbles just appear.
-    LaunchedEffect(lastKey) {
-        if (!useFlyMorph) {
-            pendingFly = null
-            return@LaunchedEffect
-        }
-        val pending = pendingFly ?: return@LaunchedEffect
-        val key = lastKey ?: return@LaunchedEffect
-        if (!key.startsWith("local:")) return@LaunchedEffect
-        val last = messages.lastOrNull() ?: return@LaunchedEffect
-        if (messageListKey(last) != key || last.text != pending.text) return@LaunchedEffect
-        pendingFly = null
-        if (activeFlies.none { it.listKey == key }) {
-            activeFlies.add(messageSendAnimationFor(last, key, pending.source, bubbles, outgoing))
-        }
-    }
-
     val requestSend: () -> Unit = requestSend@{
         if (!canSend) return@requestSend
-        val text = draft.trim()
-        if (text.isEmpty()) return@requestSend
         scope.launch {
             // Scroll to latest first so the new bubble lands above the composer, then send.
             if (!stickToBottom) {
@@ -1997,45 +1945,14 @@ private fun ChatThread(
                 pinToBottomAnimated()
                 withFrameMillis { }
             }
-            val parent = overlayRoot
-            val child = composerCoords
-            // Capture the *visible* composer rect (includes IME padding on mobile).
-            val from = if (parent != null && child != null) {
-                boundsInParent(parent, child)
-            } else {
-                null
-            }
-            // Insert + clear draft. Mobile starts the morph overlay in the same turn so
-            // text transfers continuously (no empty-composer frame before the fly begins).
-            // Desktop/web has no morph — the bubble just appears via animateEnter.
             onSend()
-            if (!useFlyMorph) {
-                pendingFly = null
-            } else if (from != null) {
-                val last = messages.lastOrNull()
-                val key = last?.let { messageListKey(it) }
-                if (key != null && key.startsWith("local:") && last.text == text) {
-                    pendingFly = null
-                    if (activeFlies.none { it.listKey == key }) {
-                        activeFlies.add(messageSendAnimationFor(last, key, from, bubbles, outgoing))
-                    }
-                } else {
-                    pendingFly = PendingMessageSend(text = text, source = from)
-                }
-            } else {
-                pendingFly = null
-            }
         }
     }
 
     Box(
         Modifier
             .fillMaxSize()
-            .onGloballyPositioned { coords ->
-                overlayRoot = coords
-                overlayWindowOrigin = coords.positionInWindow()
-                rootHeightPx = coords.findRootCoordinates().size.height.toFloat()
-            },
+            .onGloballyPositioned { overlayWindowOrigin = it.positionInWindow() },
     ) {
         Scaffold(
             containerColor = wallpaper,
@@ -2110,67 +2027,16 @@ private fun ChatThread(
                         .navigationBarsPadding()
                         .imePadding()
                         .padding(start = 8.dp, end = 8.dp, bottom = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    if (replyTo != null) {
-                        Surface(
-                            shape = RoundedCornerShape(18.dp),
-                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.95f),
-                            shadowElevation = 8.dp,
-                            tonalElevation = 0.dp,
-                        ) {
-                            Row(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Box(
-                                    Modifier
-                                        .width(3.dp)
-                                        .height(36.dp)
-                                        .clip(RoundedCornerShape(2.dp))
-                                        .background(
-                                            peerAccentColor(
-                                                quoteAccentKey(replyTo),
-                                            ),
-                                        ),
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                Column(Modifier.weight(1f)) {
-                                    val replyAuthor = quoteAuthorName(replyTo, mine = false, contacts = contacts)
-                                    if (replyAuthor.isNotBlank()) {
-                                        Text(
-                                            replyAuthor,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = peerAccentColor(
-                                                quoteAccentKey(replyTo),
-                                            ),
-                                            maxLines = 1,
-                                        )
-                                    }
-                                    Text(
-                                        shortQuoteText(
-                                            if (replyTo.fileName.isNotEmpty()) {
-                                                "📎 ${replyTo.fileName}"
-                                            } else {
-                                                replyTo.text
-                                            },
-                                        ),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                    )
-                                }
-                                IconButton(onClick = onClearReply) {
-                                    Icon(
-                                        Icons.Filled.Close,
-                                        contentDescription = "Cancel reply",
-                                    )
-                                }
-                            }
-                        }
+                    // Opens and closes with the messages, so that a reply is sent in one movement.
+                    val reply = remember { arrayOf(replyTo) }
+                    if (replyTo != null) reply[0] = replyTo
+                    AnimatedVisibility(
+                        visible = replyTo != null,
+                        enter = expandVertically(glide()) + fadeIn(),
+                        exit = shrinkVertically(glide()) + fadeOut(),
+                    ) {
+                        reply[0]?.let { ReplyCard(it, contacts, onClearReply) }
                     }
                     Row(
                         Modifier.fillMaxWidth(),
@@ -2179,9 +2045,7 @@ private fun ChatThread(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Surface(
-                            modifier = Modifier
-                                .weight(1f)
-                                .onGloballyPositioned { composerCoords = it },
+                            modifier = Modifier.weight(1f),
                             shape = RoundedCornerShape(24.dp),
                             color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
                             tonalElevation = 0.dp,
@@ -2193,12 +2057,12 @@ private fun ChatThread(
                                     onValueChange = onDraft,
                                     modifier = Modifier
                                         .weight(1f)
-                                        .heightIn(min = if (useFlyMorph) 36.dp else 40.dp)
+                                        .heightIn(min = if (isPhone()) 36.dp else 40.dp)
                                         .padding(
                                             start = 16.dp,
                                             end = 4.dp,
-                                            top = if (useFlyMorph) 8.dp else 10.dp,
-                                            bottom = if (useFlyMorph) 8.dp else 10.dp,
+                                            top = if (isPhone()) 8.dp else 10.dp,
+                                            bottom = if (isPhone()) 8.dp else 10.dp,
                                         )
                                         .onPreviewKeyEvent { event ->
                                             if (event.type != KeyEventType.KeyDown) {
@@ -2293,12 +2157,9 @@ private fun ChatThread(
                 }
             },
         ) { padding ->
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .padding(bottom = padding.calculateBottomPadding()),
-            ) {
-                ChatWallpaper(modifier = Modifier.fillMaxSize())
+            Box(Modifier.fillMaxSize()) {
+                val bar = padding.calculateBottomPadding()
+                ChatWallpaper(modifier = Modifier.fillMaxSize().padding(bottom = bar))
                 // reverseLayout stacks short threads on the composer (empty space above).
                 val newestFirst = remember(bubbles) { bubbles.asReversed() }
                 val totalCount = newestFirst.size + if (dividerAt != null) 1 else 0
@@ -2310,7 +2171,7 @@ private fun ChatThread(
                         start = 10.dp,
                         end = 10.dp,
                         top = padding.calculateTopPadding() + 10.dp,
-                        bottom = 10.dp,
+                        bottom = bar + MESSAGES_END,
                     ),
                 ) {
                     items(
@@ -2332,11 +2193,9 @@ private fun ChatThread(
                             // Chronological neighbors for clustering (list is newest-first).
                             val chronoIndex = bubbles.lastIndex - newestIndex
                             DatedMessageItem(
-                                // Only a message that goes away moves the others smoothly. A new one shifts
-                                // every index of this reversed list, and animating that makes it shake.
                                 modifier = Modifier.animateItem(
                                     fadeInSpec = null,
-                                    placementSpec = if (gapCloses) tween(LIST_MOVE_MS, easing = TravelEasing) else null,
+                                    placementSpec = if (moves.active) glide() else null,
                                     fadeOutSpec = tween(THREAD_FADE_MS),
                                 ),
                                 jump = jump,
@@ -2349,12 +2208,8 @@ private fun ChatThread(
                                 outgoing = outgoing,
                                 outgoingStatus = outgoingStatus,
                                 floatingDate = floatingDate,
-                                seedDone = seedDone,
-                                knownKeys = knownKeys,
-                                useFlyMorph = useFlyMorph,
-                                flyingKeys = flyingKeys,
-                                overlayRoot = overlayRoot,
-                                flyTargets = flyTargets,
+                                moves = moves,
+                                room = room,
                                 onDelete = onDelete,
                                 onReply = onReply,
                                 onPillClick = onPillClick,
@@ -2374,6 +2229,7 @@ private fun ChatThread(
                     }
                 }
                 MessageListTopFade(baseColor = wallpaper, modifier = Modifier.align(Alignment.TopCenter))
+                MessageListBottomFade(baseColor = wallpaper, bar = bar, modifier = Modifier.align(Alignment.BottomCenter))
                 FloatingChatDate(
                     dateText = floatingDate.activeLabel,
                     visible = floatingDate.floatingEffectiveVisible,
@@ -2388,7 +2244,7 @@ private fun ChatThread(
                 if (belowNew > 0 && !stickToBottom) {
                     JumpLatestButton(
                         count = belowNew,
-                        modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp),
+                        modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = bar + 12.dp),
                         onClick = {
                             scope.launch {
                                 stickToBottom = true
@@ -2405,24 +2261,6 @@ private fun ChatThread(
             }
         }
 
-        // Mobile only overlay: composer → bubble morph (not a list-item slide-in).
-        // Desktop intentionally has no overlay — bubbles appear in place.
-        if (useFlyMorph) {
-            for (fly in activeFlies.toList()) {
-                key(fly.listKey) {
-                    MessageSendFlyOverlay(
-                        animation = fly,
-                        liveTarget = flyTargets[fly.listKey],
-                        overlayWindowOrigin = overlayWindowOrigin,
-                        rootHeightPx = rootHeightPx,
-                        onFinished = {
-                            activeFlies.removeAll { it.listKey == fly.listKey }
-                            flyTargets.remove(fly.listKey)
-                        },
-                    )
-                }
-            }
-        }
         jump?.let { key(it) { EmojiJumpOverlay(it, origin = { overlayWindowOrigin }, onDone = onJumpEnd) } }
         if (showMenagerie) {
             MenagerieEasterEggDialog(onDismiss = { showMenagerie = false })
@@ -2717,21 +2555,68 @@ private fun TimerMark(seconds: ULong) {
     }
 }
 
-private fun messageSendAnimationFor(
-    row: DisplayRow,
-    listKey: String,
-    source: Rect,
-    bubbles: List<DisplayRow>,
-    outgoing: Map<String, Boolean>,
-): MessageSendAnimation {
-    val idx = bubbles.indexOfFirst { messageListKey(it) == listKey }.coerceAtLeast(0)
-    return MessageSendAnimation(
-        listKey = listKey,
-        text = row.text,
-        source = source,
-        clusteredAbove = bubbles.getOrNull(idx - 1)?.let { sameRun(it, row, outgoing) } == true,
-        clusteredBelow = bubbles.getOrNull(idx + 1)?.let { sameRun(row, it, outgoing) } == true,
-    )
+/** The message that is being answered, above the message field. */
+@Composable
+private fun ReplyCard(replyTo: DisplayRow, contacts: Map<String, String>, onClear: () -> Unit) {
+    Surface(
+        modifier = Modifier.padding(bottom = 6.dp),
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.95f),
+        shadowElevation = 8.dp,
+        tonalElevation = 0.dp,
+    ) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                Modifier
+                    .width(3.dp)
+                    .height(36.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(
+                        peerAccentColor(
+                            quoteAccentKey(replyTo),
+                        ),
+                    ),
+            )
+            Spacer(Modifier.width(8.dp))
+            Column(Modifier.weight(1f)) {
+                val replyAuthor = quoteAuthorName(replyTo, mine = false, contacts = contacts)
+                if (replyAuthor.isNotBlank()) {
+                    Text(
+                        replyAuthor,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = peerAccentColor(
+                            quoteAccentKey(replyTo),
+                        ),
+                        maxLines = 1,
+                    )
+                }
+                Text(
+                    shortQuoteText(
+                        if (replyTo.fileName.isNotEmpty()) {
+                            "📎 ${replyTo.fileName}"
+                        } else {
+                            replyTo.text
+                        },
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                )
+            }
+            IconButton(onClick = onClear) {
+                Icon(
+                    Icons.Filled.Close,
+                    contentDescription = "Cancel reply",
+                )
+            }
+        }
+    }
 }
 
 @Composable
@@ -2825,23 +2710,6 @@ private fun PassField(label: String, value: String, onChange: (String) -> Unit, 
  * layout until at most context rows sit above the marker. Row heights vary,
  * so index estimates alone could strand the marker off screen.
  */
-/** True for a moment after a message went away and none came: then the others close the gap. */
-@Composable
-private fun rememberGapCloses(bubbles: List<DisplayRow>): Boolean {
-    val last = remember { arrayOf(emptySet<String>()) }
-    var closes by remember(bubbles) {
-        val keys = bubbles.mapTo(mutableSetOf(), ::messageListKey)
-        val before = last[0]
-        last[0] = keys
-        mutableStateOf(keys.size < before.size && before.containsAll(keys))
-    }
-    LaunchedEffect(bubbles) {
-        delay(LIST_MOVE_MS + 100L)
-        closes = false
-    }
-    return closes
-}
-
 @Composable
 private fun JumpToUnreadEffect(
     chatId: String,
@@ -2889,7 +2757,7 @@ private fun JumpToUnreadEffect(
             return@LaunchedEffect
         }
         val total = messages.size + 1
-        val h0 = listState.layoutInfo.visibleItemsInfo.size
+        val h0 = listState.rowsInSight().size
         if (total <= h0.coerceAtLeast(1)) {
             // Everything fits: already at the bottom with all rows on screen.
             onMarkEnabled(true)
@@ -2908,7 +2776,7 @@ private fun JumpToUnreadEffect(
                 onMarkEnabled(true)
                 return@LaunchedEffect
             }
-            val vis = listState.layoutInfo.visibleItemsInfo.map { it.index }
+            val vis = listState.rowsInSight().map { it.index }
             if (vis.isEmpty()) return@repeat
             val first = vis.minOrNull() ?: 0
             val top = vis.maxOrNull() ?: 0

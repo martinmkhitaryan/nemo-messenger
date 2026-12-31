@@ -196,9 +196,7 @@ actual fun NemoBackHandler(enabled: Boolean, onBack: () -> Unit) {
     androidx.activity.compose.BackHandler(enabled = enabled, onBack = onBack)
 }
 
-internal actual fun messageSendFlyDurationMs(): Int = 460
-
-internal actual fun messageSendFlyMobileFeel(): Boolean = true
+internal actual fun isPhone(): Boolean = true
 
 @Composable
 actual fun rememberEnsureMic(onReady: () -> Unit): () -> Unit {
