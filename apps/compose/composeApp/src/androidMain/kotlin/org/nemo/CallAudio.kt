@@ -92,9 +92,9 @@ internal object CallAudio {
             while (running.get()) {
                 val n = rec.read(buf, 0, buf.size)
                 if (n <= 0) continue
-                val pcm = micSamples(buf.copyOf(n), sound.muted.value)
+                val pcm = micSound(buf.copyOf(n), sound.muted.value)
                 try {
-                    client.pushCapturePcm(pcm.toList(), SAMPLE_RATE.toUInt(), 1u)
+                    client.pushCapturePcm(pcm, SAMPLE_RATE.toUInt(), 1u)
                 } catch (_: Throwable) {
                     break
                 }
@@ -143,8 +143,7 @@ internal object CallAudio {
                     }
                     continue
                 }
-                val shorts = ShortArray(pcm.size) { i -> pcm[i] }
-                track.write(shorts, 0, shorts.size)
+                track.write(pcm, 0, pcm.size)
             }
             runCatching {
                 track.stop()

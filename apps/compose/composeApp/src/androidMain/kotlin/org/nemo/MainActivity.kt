@@ -1,6 +1,8 @@
 package org.nemo
 
 import android.Manifest
+import android.app.Activity
+import android.app.KeyguardManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -167,6 +169,18 @@ internal actual fun menuOverKeyboard() = PopupProperties(
     flags = WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH or WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM,
 )
 
+/** Android asks for a permission only when the phone is unlocked. */
+private fun Context.onceUnlocked(ask: () -> Unit) {
+    val lock = getSystemService(KeyguardManager::class.java)
+    if (this !is Activity || !lock.isKeyguardLocked) return ask()
+    lock.requestDismissKeyguard(
+        this,
+        object : KeyguardManager.KeyguardDismissCallback() {
+            override fun onDismissSucceeded() = ask()
+        },
+    )
+}
+
 @Composable
 actual fun rememberEnsureMic(onReady: () -> Unit): () -> Unit {
     val ctx = LocalContext.current
@@ -182,7 +196,7 @@ actual fun rememberEnsureMic(onReady: () -> Unit): () -> Unit {
         {
             when (ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO)) {
                 PackageManager.PERMISSION_GRANTED -> latest.value.invoke()
-                else -> launcher.launch(Manifest.permission.RECORD_AUDIO)
+                else -> ctx.onceUnlocked { launcher.launch(Manifest.permission.RECORD_AUDIO) }
             }
         }
     }

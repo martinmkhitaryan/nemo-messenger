@@ -5,31 +5,43 @@
 //! then writes samples onto webrtc-rs.
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use tokio::sync::Notify;
+use tokio::time::timeout;
 
 use crate::error::{CoreError, Result};
+use crate::playout::Playout;
 
 pub const SAMPLE_RATE: u32 = 48_000;
-pub const CHANNELS: usize = 2;
 pub const FRAME_MONO: usize = 960; // 20 ms @ 48 kHz
+const FRAME_TIME: Duration = Duration::from_millis(20);
+/// Without anything from the microphone for this long, silence is sent.
+const MIC_LATE: Duration = Duration::from_millis(60);
 #[cfg(not(target_os = "android"))]
 const APM_CHUNK: usize = 480; // 10 ms @ 48 kHz
-const CAPTURE_CAP: usize = SAMPLE_RATE as usize; // 1 s mono
+const CAPTURE_CAP: usize = SAMPLE_RATE as usize / 5; // 200 ms
+/// The longest frame that Opus has, 120 ms.
+const MAX_FRAME: usize = 6 * FRAME_MONO;
+/// The largest packet that Opus recommends to have room for.
+const MAX_PACKET: usize = 4000;
 
-struct OpusPair {
-    enc: *mut libopus_sys::OpusEncoder,
-    dec: *mut libopus_sys::OpusDecoder,
-}
+/// One voice. The other side is told about two channels, as WebRTC always has it.
+const VOICE: i32 = 1;
 
-unsafe impl Send for OpusPair {}
+pub struct Encoder(*mut libopus_sys::OpusEncoder);
 
-impl OpusPair {
-    fn new(cbr: bool) -> Result<Self> {
+unsafe impl Send for Encoder {}
+
+impl Encoder {
+    pub fn new(cbr: bool) -> Result<Self> {
         let mut err = 0;
         let enc = unsafe {
             libopus_sys::opus_encoder_create(
                 SAMPLE_RATE as i32,
-                CHANNELS as i32,
+                VOICE,
                 libopus_sys::OPUS_APPLICATION_VOIP as i32,
                 &mut err,
             )
@@ -37,92 +49,124 @@ impl OpusPair {
         if enc.is_null() || err != libopus_sys::OPUS_OK as i32 {
             return Err(CoreError::Call(format!("opus encoder: {err}")));
         }
-        let mut err = 0;
-        let dec = unsafe {
-            libopus_sys::opus_decoder_create(SAMPLE_RATE as i32, CHANNELS as i32, &mut err)
+        let set = |request: u32, value: i32| unsafe {
+            libopus_sys::opus_encoder_ctl(enc, request as i32, value);
         };
-        if dec.is_null() || err != libopus_sys::OPUS_OK as i32 {
-            unsafe { libopus_sys::opus_encoder_destroy(enc) };
-            return Err(CoreError::Call(format!("opus decoder: {err}")));
+        set(libopus_sys::OPUS_SET_BITRATE_REQUEST, 32_000);
+        // Every packet carries the one before it again. Opus does so only when it expects losses.
+        set(libopus_sys::OPUS_SET_INBAND_FEC_REQUEST, 1);
+        set(libopus_sys::OPUS_SET_PACKET_LOSS_PERC_REQUEST, 10);
+        if cbr {
+            set(libopus_sys::OPUS_SET_VBR_REQUEST, 0);
+            set(libopus_sys::OPUS_SET_DTX_REQUEST, 0);
         }
-        unsafe {
-            libopus_sys::opus_encoder_ctl(
-                enc,
-                libopus_sys::OPUS_SET_BITRATE_REQUEST as i32,
-                32_000,
-            );
-            libopus_sys::opus_encoder_ctl(enc, libopus_sys::OPUS_SET_INBAND_FEC_REQUEST as i32, 1);
-            if cbr {
-                libopus_sys::opus_encoder_ctl(enc, libopus_sys::OPUS_SET_VBR_REQUEST as i32, 0);
-                libopus_sys::opus_encoder_ctl(enc, libopus_sys::OPUS_SET_DTX_REQUEST as i32, 0);
-            }
-        }
-        Ok(Self { enc, dec })
+        Ok(Self(enc))
     }
 
-    fn encode_stereo(&mut self, interleaved: &[i16], out: &mut [u8]) -> Result<usize> {
-        if interleaved.len() != FRAME_MONO * CHANNELS {
+    pub fn encode(&mut self, pcm: &[i16]) -> Result<Vec<u8>> {
+        if pcm.len() != FRAME_MONO {
             return Err(CoreError::Call("opus frame size".into()));
         }
+        let mut packet = vec![0u8; MAX_PACKET];
         let n = unsafe {
             libopus_sys::opus_encode(
-                self.enc,
-                interleaved.as_ptr(),
+                self.0,
+                pcm.as_ptr(),
                 FRAME_MONO as i32,
-                out.as_mut_ptr(),
-                out.len() as i32,
+                packet.as_mut_ptr(),
+                packet.len() as i32,
             )
         };
         if n < 0 {
             return Err(CoreError::Call(format!("opus encode {n}")));
         }
-        Ok(n as usize)
+        packet.truncate(n as usize);
+        Ok(packet)
+    }
+}
+
+impl Drop for Encoder {
+    fn drop(&mut self) {
+        unsafe { libopus_sys::opus_encoder_destroy(self.0) }
+    }
+}
+
+pub struct Decoder(*mut libopus_sys::OpusDecoder);
+
+unsafe impl Send for Decoder {}
+
+impl Decoder {
+    pub fn new() -> Result<Self> {
+        let mut err = 0;
+        let dec =
+            unsafe { libopus_sys::opus_decoder_create(SAMPLE_RATE as i32, VOICE, &mut err) };
+        if dec.is_null() || err != libopus_sys::OPUS_OK as i32 {
+            return Err(CoreError::Call(format!("opus decoder: {err}")));
+        }
+        Ok(Self(dec))
     }
 
-    fn decode_stereo(&mut self, packet: &[u8], pcm: &mut [i16]) -> Result<usize> {
+    pub fn decode(&mut self, packet: &[u8]) -> Result<Vec<i16>> {
+        self.run(Some(packet), MAX_FRAME, false)
+    }
+
+    /// The lost frame before `packet`.
+    pub fn restore_before(&mut self, packet: &[u8]) -> Result<Vec<i16>> {
+        self.run(Some(packet), FRAME_MONO, true)
+    }
+
+    /// Goes on for a frame like what was heard last.
+    pub fn invent(&mut self) -> Result<Vec<i16>> {
+        self.run(None, FRAME_MONO, false)
+    }
+
+    fn run(&mut self, packet: Option<&[u8]>, max: usize, before: bool) -> Result<Vec<i16>> {
+        let mut pcm = vec![0i16; max];
+        let (data, len) = packet.map_or((std::ptr::null(), 0), |p| (p.as_ptr(), p.len()));
         let n = unsafe {
             libopus_sys::opus_decode(
-                self.dec,
-                packet.as_ptr(),
-                packet.len() as i32,
+                self.0,
+                data,
+                len as i32,
                 pcm.as_mut_ptr(),
-                FRAME_MONO as i32,
-                0,
+                max as i32,
+                i32::from(before),
             )
         };
         if n < 0 {
             return Err(CoreError::Call(format!("opus decode {n}")));
         }
-        Ok(n as usize)
+        pcm.truncate(n as usize);
+        Ok(pcm)
     }
 }
 
-impl Drop for OpusPair {
+impl Drop for Decoder {
     fn drop(&mut self) {
-        unsafe {
-            libopus_sys::opus_encoder_destroy(self.enc);
-            libopus_sys::opus_decoder_destroy(self.dec);
-        }
+        unsafe { libopus_sys::opus_decoder_destroy(self.0) }
     }
 }
 
 pub struct AudioEngine {
     capture: Mutex<VecDeque<i16>>,
-    playback: Mutex<VecDeque<i16>>,
-    opus: Mutex<OpusPair>,
+    recorded: Notify,
+    mic_silent: AtomicBool,
+    encoder: Mutex<Encoder>,
+    playout: Mutex<Playout>,
     #[cfg(not(target_os = "android"))]
     apm: Option<webrtc_audio_processing::Processor>,
 }
 
 impl AudioEngine {
     pub fn new(cbr: bool) -> Result<Arc<Self>> {
-        let opus = OpusPair::new(cbr)?;
         #[cfg(not(target_os = "android"))]
         let apm = make_apm();
         Ok(Arc::new(Self {
             capture: Mutex::new(VecDeque::new()),
-            playback: Mutex::new(VecDeque::new()),
-            opus: Mutex::new(opus),
+            recorded: Notify::new(),
+            mic_silent: AtomicBool::new(false),
+            encoder: Mutex::new(Encoder::new(cbr)?),
+            playout: Mutex::new(Playout::new()?),
             #[cfg(not(target_os = "android"))]
             apm,
         }))
@@ -141,18 +185,17 @@ impl AudioEngine {
     }
 
     pub fn stop(&self) {
-        if let Ok(mut q) = self.capture.lock() {
-            q.clear();
-        }
-        if let Ok(mut q) = self.playback.lock() {
-            q.clear();
+        self.forget_capture();
+        if let Ok(mut playout) = self.playout.lock() {
+            playout.clear();
         }
     }
 
-    /// Desktop/Android capture lives in the shell. Always false here.
-    pub fn start_local_io(self: &Arc<Self>) -> bool {
-        let _ = self;
-        false
+    /// What the microphone recorded before the other side could hear it.
+    pub fn forget_capture(&self) {
+        if let Ok(mut q) = self.capture.lock() {
+            q.clear();
+        }
     }
 
     pub fn push_capture(&self, samples: &[i16], sample_rate: u32, channels: u32) {
@@ -160,77 +203,59 @@ impl AudioEngine {
         let pcm = resample(&mono, sample_rate.max(1), SAMPLE_RATE);
         if let Ok(mut q) = self.capture.lock() {
             q.extend(pcm);
-            while q.len() > CAPTURE_CAP {
-                q.pop_front();
+            let old = q.len().saturating_sub(CAPTURE_CAP);
+            q.drain(..old);
+        }
+        self.recorded.notify_one();
+    }
+
+    /// The next frame from the microphone, as soon as it is complete. The
+    /// microphone sets the pace: a timer of our own would fall behind it.
+    pub async fn next_capture_frame(&self) -> Vec<i16> {
+        loop {
+            if let Some(mut frame) = self.take_capture_frame() {
+                self.mic_silent.store(false, Ordering::Relaxed);
+                self.process_capture(&mut frame);
+                return frame;
             }
+            let wait = if self.mic_silent.load(Ordering::Relaxed) {
+                FRAME_TIME
+            } else {
+                MIC_LATE
+            };
+            if timeout(wait, self.recorded.notified()).await.is_err() {
+                self.mic_silent.store(true, Ordering::Relaxed);
+                return vec![0; FRAME_MONO];
+            }
+        }
+    }
+
+    fn take_capture_frame(&self) -> Option<Vec<i16>> {
+        let mut q = self.capture.lock().ok()?;
+        (q.len() >= FRAME_MONO).then(|| q.drain(..FRAME_MONO).collect())
+    }
+
+    pub fn encode_frame(&self, mono: &[i16]) -> Result<Vec<u8>> {
+        self.encoder
+            .lock()
+            .map_err(|_| CoreError::Call("opus lock".into()))?
+            .encode(mono)
+    }
+
+    /// A packet from the network. It is decoded when it is its turn to be played.
+    pub fn receive(&self, sequence_number: u16, payload: &[u8]) {
+        if let Ok(mut playout) = self.playout.lock() {
+            playout.insert(sequence_number, payload);
         }
     }
 
     pub fn pull_playback(&self, max_samples: usize) -> Vec<i16> {
-        let mut out = Vec::with_capacity(max_samples);
-        if let Ok(mut q) = self.playback.lock() {
-            for _ in 0..max_samples {
-                match q.pop_front() {
-                    Some(s) => out.push(s),
-                    None => break,
-                }
-            }
-        }
-        out
-    }
-
-    pub fn take_capture_frame(&self) -> Vec<i16> {
-        let mut frame = vec![0i16; FRAME_MONO];
-        if let Ok(mut q) = self.capture.lock() {
-            for slot in frame.iter_mut() {
-                *slot = q.pop_front().unwrap_or(0);
-            }
-        }
-        self.process_capture(&mut frame);
-        frame
-    }
-
-    pub fn encode_frame(&self, mono: &[i16]) -> Result<Vec<u8>> {
-        let stereo = upmix_stereo(mono);
-        let mut buf = vec![0u8; 4000];
-        let mut opus = self
-            .opus
-            .lock()
-            .map_err(|_| CoreError::Call("opus lock".into()))?;
-        let n = opus.encode_stereo(&stereo, &mut buf)?;
-        buf.truncate(n);
-        Ok(buf)
-    }
-
-    pub fn decode_rtp(&self, payload: &[u8]) {
-        if payload.is_empty() {
-            return;
-        }
-        let mut stereo = vec![0i16; FRAME_MONO * CHANNELS];
-        let n = {
-            let mut opus = match self.opus.lock() {
-                Ok(g) => g,
-                Err(_) => return,
-            };
-            match opus.decode_stereo(payload, &mut stereo) {
-                Ok(n) => n,
-                Err(_) => return,
-            }
+        let mut mono = match self.playout.lock() {
+            Ok(mut playout) => playout.pull(max_samples),
+            Err(_) => return Vec::new(),
         };
-        let mut mono = downmix_stereo(&stereo[..n * CHANNELS]);
-        if mono.len() > FRAME_MONO {
-            mono.truncate(FRAME_MONO);
-        }
-        while mono.len() < FRAME_MONO {
-            mono.push(0);
-        }
         self.process_render(&mut mono);
-        if let Ok(mut q) = self.playback.lock() {
-            q.extend(mono);
-            while q.len() > CAPTURE_CAP {
-                q.pop_front();
-            }
-        }
+        mono
     }
 
     fn process_capture(&self, mono: &mut [i16]) {
@@ -313,28 +338,6 @@ fn to_mono(samples: &[i16], channels: usize) -> Vec<i16> {
         .collect()
 }
 
-fn upmix_stereo(mono: &[i16]) -> Vec<i16> {
-    let mut out = Vec::with_capacity(mono.len() * 2);
-    for &s in mono {
-        out.push(s);
-        out.push(s);
-    }
-    out
-}
-
-fn downmix_stereo(interleaved: &[i16]) -> Vec<i16> {
-    interleaved
-        .chunks(2)
-        .map(|c| {
-            if c.len() == 2 {
-                ((c[0] as i32 + c[1] as i32) / 2) as i16
-            } else {
-                c[0]
-            }
-        })
-        .collect()
-}
-
 fn resample(input: &[i16], from: u32, to: u32) -> Vec<i16> {
     if from == 0 || to == 0 || input.is_empty() {
         return Vec::new();
@@ -370,8 +373,10 @@ mod tests {
         let encoded = eng.encode_frame(&pcm).expect("encode");
         assert!(encoded.len() > 3);
         assert_ne!(encoded, vec![0xF8, 0xFF, 0xFE]);
-        eng.decode_rtp(&encoded);
-        let decoded = eng.pull_playback(FRAME_MONO);
+        for seq in 0..3 {
+            eng.receive(seq, &encoded);
+        }
+        let decoded = eng.pull_playback(3 * FRAME_MONO);
         let energy: i64 = decoded.iter().map(|s| i64::from(*s) * i64::from(*s)).sum();
         assert!(energy > 1_000_000, "energy={energy}");
     }
@@ -401,16 +406,12 @@ mod tests {
         let cbr = AudioEngine::new(true).expect("opus");
         let silence = vec![0i16; FRAME_MONO];
         let tone = tone();
-        let mut vbr_silent = 0usize;
-        let mut vbr_tone = 0usize;
-        let mut cbr_silent = 0usize;
-        let mut cbr_tone = 0usize;
-        for _ in 0..8 {
-            vbr_silent = vbr.encode_frame(&silence).expect("vbr silence").len();
-            vbr_tone = vbr.encode_frame(&tone).expect("vbr tone").len();
-            cbr_silent = cbr.encode_frame(&silence).expect("cbr silence").len();
-            cbr_tone = cbr.encode_frame(&tone).expect("cbr tone").len();
-        }
+        // After a while in the same state, once Opus has settled.
+        let size = |eng: &AudioEngine, pcm: &[i16]| {
+            (0..50).fold(0, |_, _| eng.encode_frame(pcm).expect("encode").len())
+        };
+        let (vbr_silent, vbr_tone) = (size(&vbr, &silence), size(&vbr, &tone));
+        let (cbr_silent, cbr_tone) = (size(&cbr, &silence), size(&cbr, &tone));
         assert!(
             vbr_tone > vbr_silent + 8,
             "VBR should shrink silence: silent={vbr_silent} tone={vbr_tone}"
@@ -420,5 +421,28 @@ mod tests {
             delta <= 4,
             "CBR packet sizes must not leak speech: silent={cbr_silent} tone={cbr_tone}"
         );
+    }
+    #[tokio::test]
+    async fn the_microphone_sets_the_pace() {
+        let eng = AudioEngine::new(false).expect("opus");
+        // Ten frames at once: all of them go out without waiting.
+        eng.push_capture(&vec![1_000; 10 * FRAME_MONO], SAMPLE_RATE, 1);
+        let start = tokio::time::Instant::now();
+        for _ in 0..10 {
+            assert_eq!(eng.next_capture_frame().await.len(), FRAME_MONO);
+        }
+        assert!(start.elapsed() < MIC_LATE);
+        // Without a microphone the other side still gets something.
+        assert_eq!(eng.next_capture_frame().await, vec![0; FRAME_MONO]);
+        assert!(start.elapsed() >= MIC_LATE);
+    }
+
+    #[test]
+    fn an_old_recording_is_not_sent() {
+        let eng = AudioEngine::new(false).expect("opus");
+        eng.push_capture(&vec![0; 5 * CAPTURE_CAP], SAMPLE_RATE, 1);
+        assert_eq!(eng.capture.lock().unwrap().len(), CAPTURE_CAP);
+        eng.forget_capture();
+        assert!(eng.take_capture_frame().is_none());
     }
 }

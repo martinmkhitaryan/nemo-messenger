@@ -1,6 +1,5 @@
 package org.nemo
 
-import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.view.View
 import android.view.WindowInsets
@@ -20,13 +19,13 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import uniffi.nemo.DisplayRow
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
+import kotlin.test.fail
 
 @RunWith(AndroidJUnit4::class)
 class MessageMenuTest {
@@ -38,9 +37,7 @@ class MessageMenuTest {
     @Test
     fun theKeyboardStaysOpenWhileReacting() {
         // An emulator may count as having a real keyboard, and then shows none on the screen.
-        val done = InstrumentationRegistry.getInstrumentation().uiAutomation
-            .executeShellCommand("settings put secure show_ime_with_hard_keyboard 1")
-        ParcelFileDescriptor.AutoCloseInputStream(done).use { it.readBytes() }
+        shell("settings put secure show_ime_with_hard_keyboard 1")
         val reactions = mutableListOf<String>()
         compose.setContent {
             view = LocalView.current
@@ -60,9 +57,7 @@ class MessageMenuTest {
                 }
             }
         }
-        compose.onNodeWithTag("field").performClick()
-        compose.waitUntil(40_000) { keyboardHeight() > 0 }
-        keyboardStaysOpen()
+        openKeyboard()
 
         compose.onNodeWithText("Hello").performClick()
         compose.onNodeWithText("Reply").assertIsDisplayed()
@@ -78,14 +73,31 @@ class MessageMenuTest {
         compose.onNodeWithTag("field").assertIsFocused()
     }
 
-    /** Longer than the phone takes to close it. */
+    /** A phone that was just unlocked may close its first keyboard again. */
+    private fun openKeyboard() {
+        repeat(5) {
+            compose.onNodeWithTag("field").performClick()
+            compose.waitUntil(40_000) { keyboardHeight() > 0 }
+            if (staysOpen()) return
+        }
+        fail("the keyboard does not stay open, in front: ${inFront()}")
+    }
+
     private fun keyboardStaysOpen() {
+        if (!staysOpen()) fail("the keyboard was closed, in front: ${inFront()}")
+    }
+
+    /** Looks longer than the phone takes to close it. */
+    private fun staysOpen(): Boolean {
         val end = SystemClock.uptimeMillis() + 1_500
         while (SystemClock.uptimeMillis() < end) {
-            assertTrue(keyboardHeight() > 0, "the keyboard was closed")
+            if (keyboardHeight() == 0) return false
             Thread.sleep(50)
         }
+        return true
     }
+
+    private fun inFront(): List<String> = shell("dumpsys window").lines().filter { "mCurrentFocus" in it }.map { it.trim() }
 
     private fun keyboardHeight(): Int = compose.runOnUiThread {
         val insets = view.rootWindowInsets

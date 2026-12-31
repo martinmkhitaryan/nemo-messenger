@@ -357,7 +357,17 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
       # emulator-runner runs each script line as its own `sh -c`, so a for-loop there is invalid.
+      # Both ends of a call are on the emulator, which reaches this machine as 10.0.2.2.
+      - name: Start call relay for emulator
+        run: |
+          docker run -d --name relay --network host coturn/coturn:4.6-alpine -n --log-file=stdout \
+            --listening-ip=127.0.0.1 --relay-ip="$(hostname -I | awk '{print $1}')" --listening-port=3478 \
+            --min-port=49152 --max-port=49200 --fingerprint --use-auth-secret \
+            --static-auth-secret=nemo-dev-turn --realm=nemo.local --no-cli --no-tls --no-dtls
       - name: Start home for emulator
+        env:
+          NEMO_TURN_SECRET: nemo-dev-turn
+          NEMO_TURN_URL: turn:10.0.2.2:3478
         run: |
           cargo build -p nemo-server
           unset DATABASE_URL
@@ -380,7 +390,7 @@ jobs:
           target: google_apis
           force-avd-creation: true
           emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
-          script: cd apps/compose && ./gradlew --no-daemon connectedDebugAndroidTest
+          script: cd apps/compose && ./gradlew --no-daemon connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.nemoCallHome=http://10.0.2.2:18787
       - uses: actions/upload-artifact@v7
         continue-on-error: true
         with:

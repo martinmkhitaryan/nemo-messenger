@@ -667,13 +667,7 @@ internal fun SessionPane(label: String, vaultDir: File, modifier: Modifier = Mod
                             val unlock: () -> Unit = {
                                 if (!busy) {
                                     runIo {
-                                        val c = withContext(Dispatchers.IO) {
-                                            NemoClient.openAt(
-                                                vaultDir.absolutePath,
-                                                passphrase,
-                                                deviceVaultSecret(vaultDir.absolutePath),
-                                            )
-                                        }
+                                        val c = withContext(Dispatchers.IO) { openVault(vaultDir, passphrase) }
                                         client = c
                                         // Register the single sync owner before publishing,
                                         // so SyncService never sees a client without a store.

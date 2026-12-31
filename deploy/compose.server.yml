@@ -1,0 +1,32 @@
+# The call relay for a Linux server with many calls at a time. Use it on top of compose.yml:
+#   docker compose -f deploy/compose.yml -f deploy/compose.server.yml --profile calls up -d
+#
+# A call takes two ports. Docker forwards every published port on its own, which is
+# fine for the 49 ports of compose.yml. Here the relay uses the server's network directly.
+services:
+  nemo:
+    environment:
+      NEMO_TURN_URL: ${NEMO_TURN_URL:-turn:${NEMO_TURN_PUBLIC_IP:-$NEMO_TURN_IP}:3478}
+
+  coturn:
+    network_mode: host
+    ports: !reset []
+    ulimits:
+      nofile: 65536
+    command:
+      - -n
+      - --log-file=stdout
+      - --listening-port=3478
+      - --listening-ip=${NEMO_TURN_IP:?the address of this server, as "ip addr" shows it}
+      - --relay-ip=${NEMO_TURN_IP}
+      # Only different when the provider maps a public address to the server, as AWS does.
+      - --external-ip=${NEMO_TURN_PUBLIC_IP:-$NEMO_TURN_IP}/${NEMO_TURN_IP}
+      - --min-port=49152
+      - --max-port=65535
+      - --fingerprint
+      - --use-auth-secret
+      - --static-auth-secret=${NEMO_TURN_SECRET:?set the same secret for the server and the relay}
+      - --realm=nemo.local
+      - --no-cli
+      - --no-tls
+      - --no-dtls

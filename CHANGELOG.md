@@ -8,14 +8,18 @@ versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 > All code in this project was written by AI, using
 > Fable 5.1, Sol 5.6, Muse Spark 1.3, Grok 4.6 / 4.7 and Composer 2.5.
 
-## [0.11.0] - 2026-12-31
+## [0.11.0] - 2027-01-01
 
 Works together with 0.10.0. The server does not have to be updated.
 
 ### Added
 
+- A call shows on the locked phone, with **Answer** and **Decline**. It can be taken
+  without unlocking. When it ends only the call page closes, and the phone stays locked.
 - **Speaker** in a call on the phone, to switch from the earpiece to the loudspeaker.
 - **Camera** in a call. It cannot be pressed yet: calls have no picture so far.
+- `deploy/compose.server.yml` for a Linux server with many calls at a time. The call
+  relay has 16,384 ports there instead of 49, and a call takes two.
 
 ### Changed
 
@@ -24,11 +28,20 @@ Works together with 0.10.0. The server does not have to be updated.
 - **Mute** can be pressed while the other person has not answered yet.
 - **Copy my link** is now **Copy one-time link**. Every press makes a new link, and
   each link adds one person.
+- A lost piece of a call is restored from the next packet, or replaced by similar sound.
 
 ### Fixed
 
+- Calls were a second late after a few seconds, with short gaps all the time. The delay is
+  now about 0.15 seconds on a good network. It grows only as far as an uneven network
+  needs, and gets short again by itself. Both sides need the new version for it.
+- After **Answer** it took almost three seconds until both sides heard each other. Now it
+  is less than one.
+- Entering the passphrase while a call was ringing or on lost the call.
 - On the phone, the keyboard closed when a message was tapped to react to it.
   It stays open now.
+- **Accept** or **Admit** could come back on a group card that was already answered,
+  when the app was closed just while saving it.
 
 ### Known limits
 

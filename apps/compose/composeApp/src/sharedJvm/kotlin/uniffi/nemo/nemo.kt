@@ -891,7 +891,7 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_nemo_ffi_fn_method_nemoclient_pull_playback_pcm(`ptr`: Long,`maxSamples`: Int,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
-    external fun uniffi_nemo_ffi_fn_method_nemoclient_push_capture_pcm(`ptr`: Long,`samples`: RustBuffer.ByValue,`sampleRate`: Int,`channels`: Int,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_nemo_ffi_fn_method_nemoclient_push_capture_pcm(`ptr`: Long,`pcm`: RustBuffer.ByValue,`sampleRate`: Int,`channels`: Int,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     external fun uniffi_nemo_ffi_fn_method_nemoclient_react(`ptr`: Long,`convId`: RustBuffer.ByValue,`target`: Long,`emoji`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
@@ -1154,10 +1154,10 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_nemo_ffi_checksum_method_nemoclient_privacy_mode() and 0xFFFF) != 18699) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_nemo_ffi_checksum_method_nemoclient_pull_playback_pcm() and 0xFFFF) != 13569) {
+    if ((lib.uniffi_nemo_ffi_checksum_method_nemoclient_pull_playback_pcm() and 0xFFFF) != 29612) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_nemo_ffi_checksum_method_nemoclient_push_capture_pcm() and 0xFFFF) != 8068) {
+    if ((lib.uniffi_nemo_ffi_checksum_method_nemoclient_push_capture_pcm() and 0xFFFF) != 46800) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nemo_ffi_checksum_method_nemoclient_react() and 0xFFFF) != 26674) {
@@ -1393,29 +1393,6 @@ private class JavaLangRefCleanable(
     val cleanable: java.lang.ref.Cleaner.Cleanable
 ) : UniffiCleaner.Cleanable {
     override fun clean() = cleanable.clean()
-}
-
-/**
- * @suppress
- */
-public object FfiConverterShort: FfiConverter<Short, Short> {
-    override fun lift(value: Short): Short {
-        return value
-    }
-
-    override fun read(buf: ByteBuffer): Short {
-        return buf.getShort()
-    }
-
-    override fun lower(value: Short): Short {
-        return value
-    }
-
-    override fun allocationSize(value: Short) = 2UL
-
-    override fun write(value: Short, buf: ByteBuffer) {
-        buf.putShort(value)
-    }
 }
 
 /**
@@ -1764,12 +1741,16 @@ public interface NemoClientInterface {
     
     fun `privacyMode`(): kotlin.String
     
-    fun `pullPlaybackPcm`(`maxSamples`: kotlin.UInt): List<kotlin.Short>
+    /**
+     * What to play next, in the same form. Empty when there is nothing to play.
+     */
+    fun `pullPlaybackPcm`(`maxSamples`: kotlin.UInt): kotlin.ByteArray
     
     /**
-     * 48 kHz PCM from the Android org.webrtc capture path (or tests).
+     * What the microphone recorded: 16-bit samples, little-endian. Bytes and not
+     * numbers, because Kotlin gets every number of a list as an object of its own.
      */
-    fun `pushCapturePcm`(`samples`: List<kotlin.Short>, `sampleRate`: kotlin.UInt, `channels`: kotlin.UInt)
+    fun `pushCapturePcm`(`pcm`: kotlin.ByteArray, `sampleRate`: kotlin.UInt, `channels`: kotlin.UInt)
     
     fun `react`(`convId`: kotlin.String, `target`: kotlin.ULong, `emoji`: kotlin.String): DisplayRow
     
@@ -2452,8 +2433,11 @@ open class NemoClient: Disposable, AutoCloseable, NemoClientInterface
     
 
     
-    @Throws(FfiException::class)override fun `pullPlaybackPcm`(`maxSamples`: kotlin.UInt): List<kotlin.Short> {
-            return FfiConverterSequenceShort.lift(
+    /**
+     * What to play next, in the same form. Empty when there is nothing to play.
+     */
+    @Throws(FfiException::class)override fun `pullPlaybackPcm`(`maxSamples`: kotlin.UInt): kotlin.ByteArray {
+            return FfiConverterByteArray.lift(
     callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.uniffi_nemo_ffi_fn_method_nemoclient_pull_playback_pcm(
@@ -2468,16 +2452,17 @@ open class NemoClient: Disposable, AutoCloseable, NemoClientInterface
 
     
     /**
-     * 48 kHz PCM from the Android org.webrtc capture path (or tests).
+     * What the microphone recorded: 16-bit samples, little-endian. Bytes and not
+     * numbers, because Kotlin gets every number of a list as an object of its own.
      */
-    @Throws(FfiException::class)override fun `pushCapturePcm`(`samples`: List<kotlin.Short>, `sampleRate`: kotlin.UInt, `channels`: kotlin.UInt)
+    @Throws(FfiException::class)override fun `pushCapturePcm`(`pcm`: kotlin.ByteArray, `sampleRate`: kotlin.UInt, `channels`: kotlin.UInt)
         = 
     callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.uniffi_nemo_ffi_fn_method_nemoclient_push_capture_pcm(
         it,
         
-        FfiConverterSequenceShort.lower(`samples`),
+        FfiConverterByteArray.lower(`pcm`),
         FfiConverterUInt.lower(`sampleRate`),
         FfiConverterUInt.lower(`channels`),_status)
 }
@@ -3531,34 +3516,6 @@ public object FfiConverterOptionalTypeCallView: FfiConverterRustBuffer<CallView?
         } else {
             buf.put(1)
             FfiConverterTypeCallView.write(value, buf)
-        }
-    }
-}
-
-
-
-
-/**
- * @suppress
- */
-public object FfiConverterSequenceShort: FfiConverterRustBuffer<List<kotlin.Short>> {
-    override fun read(buf: ByteBuffer): List<kotlin.Short> {
-        val len = buf.getInt()
-        return List<kotlin.Short>(len) {
-            FfiConverterShort.read(buf)
-        }
-    }
-
-    override fun allocationSize(value: List<kotlin.Short>): ULong {
-        val sizeForLength = 4UL
-        val sizeForItems = value.map { FfiConverterShort.allocationSize(it) }.sum()
-        return sizeForLength + sizeForItems
-    }
-
-    override fun write(value: List<kotlin.Short>, buf: ByteBuffer) {
-        buf.putInt(value.size)
-        value.iterator().forEach {
-            FfiConverterShort.write(it, buf)
         }
     }
 }

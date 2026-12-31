@@ -366,6 +366,18 @@ internal class NemoVaultStore(val vaultDir: File, client: NemoClient) {
     }
 }
 
+/**
+ * Unlocks the vault. The app can ask for the passphrase while it is still connected in the background,
+ * for example after it was swiped away. Then the passphrase is only checked: a new client would not
+ * know the call that rings or is on.
+ */
+internal fun openVault(vaultDir: File, passphrase: String, secret: ByteArray = deviceVaultSecret(vaultDir.absolutePath)): NemoClient {
+    val opened = NemoClient.openAt(vaultDir.absolutePath, passphrase, secret)
+    val connected = VaultStores.findByPath(vaultDir)?.client ?: return opened
+    opened.close()
+    return connected
+}
+
 /** Registry keyed by vault path; reverse lookup by client instance for services. */
 internal object VaultStores {
     private val lock = Any()
