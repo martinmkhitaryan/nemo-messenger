@@ -16,13 +16,13 @@ End-to-end encryption hides content but not who talks to whom, when, how much, a
 ```text
 Normal      real traffic only; padding buckets (always on, ADR-0010); calls always-relay
 Private     + batching, timing jitter; calls always-relay; CBR audio
-High        + client-generated cover traffic, stronger timing protection, optional Tor
+High        + client-generated cover traffic, stronger timing protection, optional Tor; calls unavailable
 Maximum     + near constant-rate traffic, aggressive cover, Tor or privacy relays; calls unavailable
 ```
 
 - **Tor is supported, never required.** The transport interface abstracts direct, Tor and future relay transports; the same protocol runs over all of them.
 - **Cover traffic is client-generated**, never server-generated as the primary mechanism (the server knows what it generated). Real and dummy envelopes must be indistinguishable to every server.
-- **High** sends dummy envelopes to an existing contact on a jittered interval. **Maximum** keeps an approximately 2-second slot (real traffic skips the dummy for that slot) and refuses calls. Client→home HTTP uses a SOCKS5 hop (Arti by default at `127.0.0.1:9150`, `NEMO_TOR_SOCKS` to override) when the home origin is not loopback. Loopback homes stay direct because Tor cannot reach 127.0.0.1.
+- **High** sends dummy envelopes to an existing contact on a jittered interval. **Maximum** keeps an approximately 2-second slot (real traffic skips the dummy for that slot). Both refuse calls, because call media does not go through Tor. Client→home HTTP uses a SOCKS5 hop (Arti by default at `127.0.0.1:9150`, `NEMO_TOR_SOCKS` to override) when the home origin is not loopback. Loopback homes stay direct because Tor cannot reach 127.0.0.1.
 - The product does not claim protection against a global passive observer unless the user is in a mode that actually implements the required mechanisms, and the documentation says which mode provides what.
 
 ## Pros

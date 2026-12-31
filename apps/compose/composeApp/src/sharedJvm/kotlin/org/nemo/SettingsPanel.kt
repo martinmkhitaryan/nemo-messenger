@@ -94,9 +94,12 @@ private class PrivacyLevel(val id: String, val name: String, val cost: String)
 private val PRIVACY_LEVELS = listOf(
     PrivacyLevel("normal", "Normal", "Instant"),
     PrivacyLevel("private", "Private", "Short delay"),
-    PrivacyLevel("high", "High", "Needs Tor"),
+    PrivacyLevel("high", "High", "Needs Tor, no calls"),
     PrivacyLevel("maximum", "Maximum", "Needs Tor, no calls"),
 )
+
+/** The engine refuses calls in these modes: their audio does not go through Tor. */
+internal fun callsAllowed(privacyMode: String): Boolean = privacyMode != "high" && privacyMode != "maximum"
 
 /** What the Settings panel shows. [shareUri] is empty until a link was made. */
 internal data class SettingsState(

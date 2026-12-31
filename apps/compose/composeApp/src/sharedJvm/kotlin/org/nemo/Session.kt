@@ -879,7 +879,7 @@ internal fun SessionPane(label: String, vaultDir: File, modifier: Modifier = Mod
                         Phase.Home -> {
                             val c = client
                             val belowBar = callBarAbove(call, callStage)
-                            val callStore = store?.takeIf { registered && privacyMode != "maximum" && call == null }
+                            val callStore = store?.takeIf { registered && callsAllowed(privacyMode) && call == null }
                             val pickFile = rememberPickFile { path ->
                                 val chat = selected ?: return@rememberPickFile
                                 attachFilePath(c, chat, path, messages, outgoing, outgoingStatus, snackbar, scope)

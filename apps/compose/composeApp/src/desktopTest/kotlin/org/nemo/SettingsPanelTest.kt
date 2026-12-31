@@ -20,6 +20,11 @@ class SettingsPanelTest {
 
     /** The logo covers a part of the code, so it must be readable as drawn. */
     @Test
+    fun callsAreOffWhereTheyWouldBypassTor() {
+        assertEquals(listOf("normal", "private"), listOf("normal", "private", "high", "maximum").filter(::callsAllowed))
+    }
+
+    @Test
     fun codeOnTheCardCanBeScannedInEveryTheme() {
         for (mode in NemoThemeMode.entries) {
             assertEquals(link, scan(width = 390, height = 844, mode = mode, beside = false), "phone, $mode")

@@ -35,7 +35,7 @@ S2S stays direct mTLS. Tor-on-S2S is out of v1.
 | --- | --- |
 | Normal | Real traffic; padding always on; calls always-relay |
 | Private | + batch send window 0–5 s jitter; + 20–200 ms extra delay; calls always-relay; Opus CBR, DTX/VAD off |
-| High | Private + client-generated cover to a contact; Tor SOCKS for client→home when the origin is not loopback |
+| High | Private + client-generated cover to a contact; Tor SOCKS for client→home when the origin is not loopback; calls unavailable |
 | Maximum | ~2 s cover slots; Tor SOCKS when not loopback; calls unavailable |
 
 v1 MUST ship Normal and Private. High with cover ships. Tor SOCKS is used for non-loopback homes. Dummy envelopes are type-valid phase-3 objects in the same buckets, indistinguishable to every server.
