@@ -393,25 +393,41 @@ async fn read_frame<R: AsyncRead + Unpin>(r: &mut R) -> std::io::Result<S2sFrame
 pub async fn pump_loop(state: AppState) {
     loop {
         tokio::time::sleep(Duration::from_secs(1)).await;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .ok();
         {
             let mut home = state.home.lock().await;
-            home.now = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_secs())
-                .unwrap_or(home.now);
+            if let Some(n) = now {
+                home.now = n;
+            }
         }
         // Periodic token-capability sweeper (24h gate, first tick sweeps).
-        let swept = {
+        let maintenance_due = {
             let mut home = state.home.lock().await;
             if !home.token_sweep_due() {
-                0
+                false
             } else {
-                let n = home.sweep_dead_tokens();
+                home.sweep_dead_tokens();
                 home.record_token_sweep();
-                n
+                true
             }
         };
-        if swept > 0 {
+        if maintenance_due {
+            // #1 / #5: on the same daily cadence, age out idle groups' stream
+            // rows and evict expired file slots (append-time pruning cannot
+            // fire for a group that stopped appending). Separate lock scope so
+            // we never hold `home` and `groups` at once (handlers lock
+            // home-before-groups; keeping them disjoint here avoids any
+            // ordering hazard).
+            {
+                let mut groups = state.groups.lock().await;
+                if let Some(n) = now {
+                    groups.now = n;
+                }
+                groups.maintenance_tick();
+            }
             state.persist().await;
         }
         pump_due(&state).await;

@@ -73,12 +73,39 @@ fn a_forwards_to_b() {
 
 #[test]
 fn unpinned_peer_cannot_pump() {
+    // B3: enqueue now requires the destination be pinned, so the pump-side
+    // pinning check is reached via a one-directional pin — `a` pinned `b`, but
+    // `b` has not pinned `a`, so `b` refuses the inbound forward.
     let mut a = HomeServer::new();
     let mut b = HomeServer::new();
+    pin(&mut a, b.bundle().clone()).unwrap();
     let (_sk, bob) = register(&mut b);
     let cap = b.mint_contact_capability(bob).unwrap();
     a.enqueue(wrap(&b.hpke_public(), cap, vec![1])).unwrap();
     assert!(matches!(pump(&mut a, &mut b), Err(ServerError::NotPinned)));
+}
+
+#[test]
+fn b3_enqueue_to_unpinned_dest_rejected() {
+    // B3: an unpinned destination is undeliverable (pump requires pinning), so
+    // enqueue rejects it fail-closed instead of queueing a row that would never
+    // be dialed or swept — the source of the unbounded-outbound-growth DoS.
+    let mut a = HomeServer::new();
+    let mut b = HomeServer::new();
+    let (_sk, bob) = register(&mut b);
+    let cap = b.mint_contact_capability(bob).unwrap();
+    assert!(matches!(
+        a.enqueue(wrap(&b.hpke_public(), cap, vec![1])),
+        Err(ServerError::Denied)
+    ));
+    assert_eq!(a.outbound_len(), 0);
+    // Once `b` is pinned the same envelope queues normally.
+    pin(&mut a, b.bundle().clone()).unwrap();
+    assert_eq!(
+        a.enqueue(wrap(&b.hpke_public(), cap, vec![1])).unwrap(),
+        Enqueue::Queued
+    );
+    assert_eq!(a.outbound_len(), 1);
 }
 
 #[test]

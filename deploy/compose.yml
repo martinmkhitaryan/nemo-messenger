@@ -1,6 +1,7 @@
 services:
   postgres:
     image: postgres:16-alpine
+    restart: unless-stopped
     environment:
       POSTGRES_USER: nemo
       # Reference default only; set NEMO_POSTGRES_PASSWORD before a real deploy.
@@ -19,6 +20,7 @@ services:
     build:
       context: ..
       dockerfile: deploy/Dockerfile
+    restart: unless-stopped
     environment:
       NEMO_LISTEN: 0.0.0.0:8787
       NEMO_HOST: localhost
@@ -39,6 +41,7 @@ services:
 
   caddy:
     image: caddy:2-alpine
+    restart: unless-stopped
     ports:
       - "8443:443"
     volumes:
@@ -50,6 +53,7 @@ services:
   # default, not identity. Enable with: docker compose --profile calls up
   coturn:
     image: coturn/coturn:4.6-alpine
+    restart: unless-stopped
     profiles: ["calls"]
     command:
       - -n

@@ -68,6 +68,8 @@ pub enum CoreError {
     Revoked,
     #[error("bound invite requires the inviter and a valid invitee proof")]
     BoundInvite,
+    #[error("group join is missing a valid invitee identity proof")]
+    MissingInviteeProof,
     #[error("home-server binding seq went backwards")]
     BindingDowngrade,
     #[error("home server denied the request")]
@@ -103,19 +105,14 @@ impl CoreError {
     /// live group we cannot apply yet (N-09). Terminal 1:1 AEAD / unknown
     /// session are not retryable.
     pub fn mls_retryable(&self) -> bool {
-        matches!(
-            self,
-            Self::MlsWrongEpoch
-                | Self::PendingCommit
-                | Self::UnframedRemove
-                | Self::BadRemoveBundle
-                | Self::ExternalMlsJoin
-                | Self::MlsReinit
-                | Self::LeafExtensionViolation
-                | Self::CredentialIdMismatch
-                | Self::WrongCiphersuite
-                | Self::UnannouncedSignerChange
-        )
+        // Only genuinely transient conditions retry: an epoch a later row will
+        // advance past, and our own pending commit that an echo resolves. Every
+        // other MLS variant is a deterministic policy violation — retrying it
+        // reprocesses the same bytes and fails identically, so a malicious member
+        // could otherwise make a victim retry one bad row MAILBOX_MLS_RETRIES
+        // times and stall the whole mailbox, 1:1 delivery included (M-1). Those
+        // are terminal; the caller drops the row at once.
+        matches!(self, Self::MlsWrongEpoch | Self::PendingCommit)
     }
 }
 

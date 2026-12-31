@@ -288,6 +288,11 @@ async fn post_envelope(State(st): State<AppState>, headers: HeaderMap, body: Byt
     };
     let mut home = st.home.lock().await;
     home.now = unix_now();
+    // SECURITY (M-1, tracked): this owner-authenticated post is the entry point
+    // of the same-server sender↔recipient linkage documented in
+    // HomeServer::enqueue (local-destination branch). The sender's owner-auth is
+    // required for the outbound/queue step; the linkage arises only when the
+    // destination is this same server and local delivery happens in-request.
     match home.enqueue_from_owner(owner, &auth, unix_now(), outer) {
         Ok(Enqueue::Local(seq)) => cbor_ok(cbor::encode(&Value::Map(vec![
             (0, Value::Text("ok".into())),
@@ -554,9 +559,13 @@ async fn group_append(State(st): State<AppState>, Path(id): Path<String>, body: 
     let Ok(body_bytes) = read_bytes(&m, 3) else {
         return StatusCode::BAD_REQUEST.into_response();
     };
+    // #3: optional idempotency token (key 4). When present, a retry of the same
+    // token (e.g. after a 503 from a failed persist) returns the original seq
+    // without a second stream row or fan-out. Absent ⇒ legacy behavior.
+    let idem = read_key(&m, 4).ok();
     let mut host = st.groups.lock().await;
     host.now = unix_now();
-    let appended = match host.append(group_id, &cred, type_, body_bytes) {
+    let appended = match host.append_with_idem(group_id, &cred, type_, body_bytes, idem) {
         Ok(a) => a,
         Err(e) => return map_err(e).into_response(),
     };

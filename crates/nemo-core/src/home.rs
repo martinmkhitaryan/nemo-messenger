@@ -418,6 +418,12 @@ impl<T: HomeTransport> HomeSession<T> {
         new_base: &str,
         now_unix: u64,
     ) -> Result<ContactCard> {
+        // Arm anonymity on the new transport BEFORE the first request to the new
+        // (untrusted) home — `fetch_bundle` and `/v1/register` below — so
+        // High/Maximum never leak the real IP while moving homes.
+        let anon = matches!(self.privacy, PrivacyMode::High | PrivacyMode::Maximum)
+            && !crate::tor::is_loopback_origin(new_base);
+        new_transport.set_anonymous(anon);
         let bundle = fetch_bundle(&new_transport).await?;
         if bundle.server_id == self.bundle.server_id {
             return Err(CoreError::AlreadyRegistered);
@@ -459,6 +465,14 @@ impl<T: HomeTransport> HomeSession<T> {
     }
 
     pub fn resume(transport: T, install: Installation, state: HomeState) -> Self {
+        // Re-arm the anonymity flag from the restored privacy mode. The flag
+        // lives on the freshly built transport (which defaults to off), so
+        // without this an unlock in High/Maximum would send its first request —
+        // and every request until the user re-toggles the setting — directly,
+        // leaking the real IP to the untrusted home (ADR-0021 is fail-closed).
+        let anonymous = matches!(state.privacy, PrivacyMode::High | PrivacyMode::Maximum)
+            && !crate::tor::is_loopback_origin(&state.home_base);
+        transport.set_anonymous(anonymous);
         Self {
             transport,
             install,
@@ -689,7 +703,7 @@ impl<T: HomeTransport> HomeSession<T> {
             .get(peer)
             .map(|c| c.home_origin.clone())
             .unwrap_or_default();
-        let disc = self.discovery_at(&origin, *peer).await?;
+        let mut disc = self.discovery_at(&origin, *peer).await?;
         disc.verify(now_unix)?;
         let own_host = self.bundle.host.clone();
         let own_server = self.bundle.server_id;
@@ -699,8 +713,24 @@ impl<T: HomeTransport> HomeSession<T> {
             .get_mut(peer)
             .ok_or(CoreError::UnknownContact)?;
         if disc.revocation.is_some() {
-            contact.revoked = true;
-            return Err(CoreError::Revoked);
+            // ADR-0004: a revocation must be verifiable independently of the
+            // server. `disc.verify` only proves the statement is self-consistent
+            // with the keys the server returned, so a malicious home could mint a
+            // fresh identity + revocation key and forge a revocation for anyone.
+            // Only honour it when it is signed by the *pinned* revocation key for
+            // the *pinned* identity of this contact.
+            if disc.identity_public_key == contact.pin.identity_public_key
+                && disc.revocation_public_key == contact.pin.revocation_public_key
+            {
+                contact.revoked = true;
+                return Err(CoreError::Revoked);
+            }
+            // L-3: a revocation signed by any other key is not this contact's; a
+            // malicious home must not be able to attach one to an honest contact's
+            // discovery to hard-fail every refresh and DoS the 1:1 channel. Drop it
+            // and refresh the pinned binding as if no revocation were present (the
+            // pinned keys are unchanged, so a real revocation is still honoured).
+            disc.revocation = None;
         }
         let binding = contact.pin.refresh(&disc, now_unix)?;
         contact.dest_hpke = binding.server_hpke_public_key;
@@ -733,7 +763,29 @@ impl<T: HomeTransport> HomeSession<T> {
         match self.discovery_at(origin.unwrap_or(""), identity_id).await {
             Ok(disc) => {
                 disc.verify(now_unix)?;
-                disc.check_not_revoked()
+                match self.contacts.get(&identity_id) {
+                    Some(c) => {
+                        // A revocation for a pinned contact is only trusted when
+                        // it is signed by that contact's pinned revocation key;
+                        // otherwise the untrusted home could forge one (see
+                        // `refresh_contact`).
+                        if disc.revocation.is_some()
+                            && (disc.identity_public_key != c.pin.identity_public_key
+                                || disc.revocation_public_key != c.pin.revocation_public_key)
+                        {
+                            return Ok(());
+                        }
+                        disc.check_not_revoked()
+                    }
+                    // A3: a non-contact has no pinned revocation key, so any
+                    // revocation the home attaches here is unverifiable and
+                    // forgeable — the home could fabricate one to abort an admit.
+                    // `refresh_mls_identities` already skips non-contacts for
+                    // exactly this reason; match it and treat the result as
+                    // not-revoked. A real fix needs identity-signed revocation-key
+                    // material pinned at the group layer (deferred).
+                    None => Ok(()),
+                }
             }
             Err(CoreError::Denied) if origin.is_none() => Ok(()),
             Err(e) => Err(e),
@@ -806,7 +858,13 @@ impl<T: HomeTransport> HomeSession<T> {
                     self.refresh_contact(id, now_unix).await?;
                 }
             } else {
-                self.check_discovery_not_revoked(*id, now_unix).await?;
+                // #3 mitigation: a non-contact has no pin, so a revocation the
+                // home reports for it cannot be verified, and a malicious home
+                // could forge one to fail-close this call and freeze group
+                // operations. Skip non-contacts here instead of trusting the
+                // home's answer; a verifiable discovery-to-identity binding is
+                // tracked separately. (Pin-verified contacts above still
+                // fail-close on a real revocation.)
             }
         }
         Ok(())
@@ -834,13 +892,19 @@ impl<T: HomeTransport> HomeSession<T> {
         })
     }
 
-    pub async fn send_to(
+    /// Refresh stale pins, then encrypt `plaintext` into a sealed mailbox
+    /// envelope **without** posting it. The Double Ratchet advances here, so the
+    /// caller MUST durably persist session state before posting the returned
+    /// envelope: a crash between the post and the persist would, on restart,
+    /// re-use the same ratchet step for a different message (message-key / nonce
+    /// reuse). See the `nemo-ffi` send paths.
+    pub async fn prepare_send(
         &mut self,
         peer: &IdentityId,
         ttl_bucket: TtlBucket,
         plaintext: &[u8],
         now_unix: u64,
-    ) -> Result<EnqueueResult> {
+    ) -> Result<OuterEnvelope> {
         let stale = match self.contacts.get(peer) {
             None => return Err(CoreError::UnknownContact),
             Some(c) if c.revoked => return Err(CoreError::Revoked),
@@ -855,9 +919,20 @@ impl<T: HomeTransport> HomeSession<T> {
         }
         let dest_hpke = contact.dest_hpke;
         let cap = contact.delivery_capability;
-        let outer = self
-            .install
+        self.install
             .encrypt_to_mailbox(peer, &dest_hpke, cap, ttl_bucket, plaintext)
+            .await
+    }
+
+    pub async fn send_to(
+        &mut self,
+        peer: &IdentityId,
+        ttl_bucket: TtlBucket,
+        plaintext: &[u8],
+        now_unix: u64,
+    ) -> Result<EnqueueResult> {
+        let outer = self
+            .prepare_send(peer, ttl_bucket, plaintext, now_unix)
             .await?;
         self.post_envelope(&outer).await
     }
@@ -870,6 +945,21 @@ impl<T: HomeTransport> HomeSession<T> {
         plaintext: &[u8],
         now_unix: u64,
     ) -> Result<EnqueueResult> {
+        let outer = self
+            .prepare_send_now(peer, ttl_bucket, plaintext, now_unix)
+            .await?;
+        self.post_envelope_now(&outer).await
+    }
+
+    /// Checks + 1:1 encrypt for the no-batch path, without posting, so the
+    /// caller can persist the advanced ratchet before the ciphertext goes out.
+    pub async fn prepare_send_now(
+        &mut self,
+        peer: &IdentityId,
+        ttl_bucket: TtlBucket,
+        plaintext: &[u8],
+        now_unix: u64,
+    ) -> Result<OuterEnvelope> {
         let stale = match self.contacts.get(peer) {
             None => return Err(CoreError::UnknownContact),
             Some(c) if c.revoked => return Err(CoreError::Revoked),
@@ -884,11 +974,9 @@ impl<T: HomeTransport> HomeSession<T> {
         }
         let dest_hpke = contact.dest_hpke;
         let cap = contact.delivery_capability;
-        let outer = self
-            .install
+        self.install
             .encrypt_to_mailbox(peer, &dest_hpke, cap, ttl_bucket, plaintext)
-            .await?;
-        self.post_envelope_now(&outer).await
+            .await
     }
 
     /// 1:1 file: same contact path as [`send_to`], padded to an A* DR envelope.
@@ -899,6 +987,21 @@ impl<T: HomeTransport> HomeSession<T> {
         plaintext: &[u8],
         now_unix: u64,
     ) -> Result<EnqueueResult> {
+        let outer = self
+            .prepare_attachment(peer, ttl_bucket, plaintext, now_unix)
+            .await?;
+        self.post_envelope(&outer).await
+    }
+
+    /// Checks + 1:1 attachment encrypt without posting, so the caller can
+    /// persist the advanced ratchet before the ciphertext goes out.
+    pub async fn prepare_attachment(
+        &mut self,
+        peer: &IdentityId,
+        ttl_bucket: TtlBucket,
+        plaintext: &[u8],
+        now_unix: u64,
+    ) -> Result<OuterEnvelope> {
         let stale = match self.contacts.get(peer) {
             None => return Err(CoreError::UnknownContact),
             Some(c) if c.revoked => return Err(CoreError::Revoked),
@@ -913,11 +1016,9 @@ impl<T: HomeTransport> HomeSession<T> {
         }
         let dest_hpke = contact.dest_hpke;
         let cap = contact.delivery_capability;
-        let outer = self
-            .install
+        self.install
             .encrypt_attachment_to_mailbox(peer, &dest_hpke, cap, ttl_bucket, plaintext)
-            .await?;
-        self.post_envelope(&outer).await
+            .await
     }
 
     /// Publish one-time prekeys until the stock is above the restock floor.
@@ -1093,6 +1194,10 @@ impl<T: HomeTransport> HomeSession<T> {
     }
 
     async fn post_one_envelope(&self, outer: &OuterEnvelope, cover: bool) -> Result<EnqueueResult> {
+        debug_assert!(
+            cover || !self.install.persist_tracked() || !self.install.ratchet_unpersisted(),
+            "1:1 ciphertext posted before the advanced ratchet was persisted; a crash here would reuse a message key (persist before post)"
+        );
         let body = outer.encode();
         let auth = self.owner_header("POST", "/v1/envelopes", &body)?;
         let res = signed_call(
@@ -1718,6 +1823,19 @@ impl HttpHome {
     /// keep NAT bindings warm). Every caller already retries errors, so a
     /// timeout is just a prompt reconnect.
     pub async fn wait_wakeup(&self, owner_header: &str) -> Result<Vec<u8>> {
+        if self.anonymous.load(Ordering::Relaxed) && !crate::tor::is_loopback_origin(&self.base) {
+            // High/Maximum privacy: the wakeup WebSocket has no SOCKS/Tor path and
+            // would carry the owner identity (`nemo-owner`) over a direct TCP
+            // connection, revealing the real IP to the untrusted home. Fail closed
+            // — callers fall back to polling, which goes through the anonymized
+            // `call` path (ADR-0021). Pace like a normal idle wait (rather than
+            // returning instantly) so a caller that immediately retries cannot
+            // busy-loop on the error.
+            tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+            return Err(CoreError::Transport(
+                "wakeup disabled in anonymous mode".into(),
+            ));
+        }
         use futures::StreamExt;
         use tokio_tungstenite::tungstenite::client::IntoClientRequest;
         use tokio_tungstenite::tungstenite::Message as WsMsg;

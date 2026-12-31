@@ -1,6 +1,6 @@
 //! Domain-separated Ed25519: `Sign(sk, "nemo-v1/" || context || 0x00 || enc(payload))`.
 
-use ed25519_dalek::{Signature, Signer, Verifier};
+use ed25519_dalek::{Signature, Signer};
 
 pub use ed25519_dalek::{SigningKey, VerifyingKey};
 
@@ -50,7 +50,11 @@ pub fn verify(
 ) -> Result<()> {
     let msg = message(context, payload)?;
     let sig = Signature::from_bytes(signature);
-    pk.verify(&msg, &sig).map_err(|_| WireError::Signature)
+    // B7 (defense-in-depth): `verify_strict` rejects signatures built on a
+    // small-order or non-canonically-encoded public key / `R` point, removing
+    // signature malleability. No honest signer is affected; it just denies an
+    // adversary any second valid encoding of a signature.
+    pk.verify_strict(&msg, &sig).map_err(|_| WireError::Signature)
 }
 
 #[cfg(test)]

@@ -65,15 +65,43 @@ fn write_head(out: &mut Vec<u8>, major: u8, n: u64) {
     }
 }
 
+/// Maximum nesting depth the decoder accepts. Nemo's v1 encodings nest only a
+/// few levels; a hard cap turns maliciously deep input into an error instead of
+/// unbounded recursion (a stack overflow aborts the whole process, and these
+/// routes decode before any authentication).
+const MAX_DEPTH: usize = 16;
+
+/// Maximum total number of CBOR values one `decode` may produce. Each `Value` is
+/// ~32 bytes, so without a cap a definite array/map header can make the decoder
+/// allocate ~32x the input (an 18 MB body → ~576 MB) on routes that decode
+/// before authentication (M-2). Nemo's real messages hold only a handful of
+/// values; this bound (~256 Ki values, a few MB) sits far above any legitimate
+/// message and far below a memory-exhaustion DoS.
+const MAX_VALUES: usize = 1 << 18;
+
+/// Initial capacity cap for a decoded array/map so a large definite length in
+/// the header cannot force a huge up-front allocation; the vector still grows as
+/// real elements are parsed (each consumes input and one unit of the budget).
+const PREALLOC_CAP: usize = 128;
+
 pub fn decode(bytes: &[u8]) -> Result<Value> {
-    let (v, rest) = read_value(bytes)?;
+    let mut budget = MAX_VALUES;
+    let (v, rest) = read_value(bytes, 0, &mut budget)?;
     if !rest.is_empty() {
         return Err(WireError::Cbor("trailing bytes"));
     }
     Ok(v)
 }
 
-fn read_value(input: &[u8]) -> Result<(Value, &[u8])> {
+fn read_value<'a>(input: &'a [u8], depth: usize, budget: &mut usize) -> Result<(Value, &'a [u8])> {
+    if depth >= MAX_DEPTH {
+        return Err(WireError::Cbor("nesting too deep"));
+    }
+    // One unit of the value budget per decoded value, container or scalar: caps
+    // total allocation (M-2) so a definite length cannot amplify input to memory.
+    *budget = budget
+        .checked_sub(1)
+        .ok_or(WireError::Cbor("too many items"))?;
     let (major, n, rest) = read_head(input)?;
     match major {
         0 => Ok((Value::Uint(n), rest)),
@@ -101,9 +129,9 @@ fn read_value(input: &[u8]) -> Result<(Value, &[u8])> {
                 return Err(WireError::Cbor("array too large"));
             }
             let mut rest = rest;
-            let mut items = Vec::with_capacity(count);
+            let mut items = Vec::with_capacity(count.min(PREALLOC_CAP));
             for _ in 0..count {
-                let (v, r) = read_value(rest)?;
+                let (v, r) = read_value(rest, depth + 1, budget)?;
                 items.push(v);
                 rest = r;
             }
@@ -116,10 +144,10 @@ fn read_value(input: &[u8]) -> Result<(Value, &[u8])> {
                 return Err(WireError::Cbor("map too large"));
             }
             let mut rest = rest;
-            let mut pairs = Vec::with_capacity(count);
+            let mut pairs = Vec::with_capacity(count.min(PREALLOC_CAP));
             let mut last_key: Option<u64> = None;
             for _ in 0..count {
-                let (k, r) = read_value(rest)?;
+                let (k, r) = read_value(rest, depth + 1, budget)?;
                 let Value::Uint(key) = k else {
                     return Err(WireError::Cbor("map key must be uint"));
                 };
@@ -129,7 +157,7 @@ fn read_value(input: &[u8]) -> Result<(Value, &[u8])> {
                     }
                 }
                 last_key = Some(key);
-                let (v, r) = read_value(r)?;
+                let (v, r) = read_value(r, depth + 1, budget)?;
                 pairs.push((key, v));
                 rest = r;
             }
@@ -258,5 +286,61 @@ mod tests {
         bytes.extend_from_slice(&u64::MAX.to_be_bytes());
         bytes.extend_from_slice(&[0u8; 32]);
         assert!(decode(&bytes).is_err());
+    }
+
+    #[test]
+    fn deeply_nested_input_is_error_not_stack_overflow() {
+        // Each 0x81 opens a one-element array. Without a depth cap this recurses
+        // until the thread stack overflows, which aborts the whole process.
+        let mut bytes = vec![0x81u8; 10_000];
+        bytes.push(0x00);
+        assert!(decode(&bytes).is_err());
+    }
+
+    #[test]
+    fn nesting_within_the_limit_still_decodes() {
+        // 15 nested single-element arrays around a uint stays under MAX_DEPTH.
+        let mut bytes = vec![0x81u8; 15];
+        bytes.push(0x00);
+        let v = decode(&bytes).unwrap();
+        let mut cur = &v;
+        for _ in 0..15 {
+            match cur {
+                Value::Array(items) if items.len() == 1 => cur = &items[0],
+                other => panic!("expected nested array, got {other:?}"),
+            }
+        }
+        assert_eq!(cur, &Value::Uint(0));
+    }
+
+    #[test]
+    fn nesting_at_the_limit_is_rejected() {
+        // 16 nested single-element arrays put the inner value at depth 16, which
+        // the cap must reject — the off-by-one above the 15 that still decodes.
+        let mut bytes = vec![0x81u8; 16];
+        bytes.push(0x00);
+        assert!(decode(&bytes).is_err());
+    }
+
+    #[test]
+    fn oversized_array_header_is_rejected_not_allocated() {
+        // M-2: a definite array header can claim far more elements than any real
+        // message. The value budget must reject it rather than allocating ~32 B
+        // per claimed element. 500 000 one-byte elements (> MAX_VALUES) with just
+        // enough filler to pass the length guard must error, not OOM.
+        let count: u32 = 500_000;
+        let mut bytes = Vec::with_capacity(5 + count as usize);
+        bytes.push(0x9au8); // major 4 (array), 4-byte length follows
+        bytes.extend_from_slice(&count.to_be_bytes());
+        bytes.resize(bytes.len() + count as usize, 0x00);
+        assert!(decode(&bytes).is_err());
+    }
+
+    #[test]
+    fn array_within_the_value_budget_still_decodes() {
+        // A modest array (well under MAX_VALUES) still round-trips.
+        let items: Vec<Value> = (0..1000u64).map(Value::Uint).collect();
+        let bytes = encode(&Value::Array(items.clone()));
+        assert_eq!(decode(&bytes).unwrap(), Value::Array(items));
     }
 }

@@ -8,6 +8,91 @@ versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 > All code in this project was written by AI, using
 > Fable 5.1, Sol 5.6, Muse Spark 1.3, Grok 4.6 / 4.7 and Composer 2.5.
 
+## [Unreleased]
+
+> **Pre-1.0, breaking.** Development is pre-release, so these ship as clean
+> breaks with no migration path: the admit flow and the group/leaf wire format
+> changed (#4 proof requirement, crypto H-1 leaf binding `0xF003`, #6
+> `founder_cred`). Re-create any group, vault or client from an earlier build —
+> nothing is published, so no production data is affected.
+
+### Security
+
+- 1:1 and group message state is now persisted before the ciphertext is sent,
+  so a crash between sending and saving can never re-use a ratchet step
+  (message-key / nonce reuse). See `docs/security-hardening-2026-12.md` (#5).
+- Group admit now always requires and verifies the invitee's proof; there is no
+  longer a path that admits without it; an upgraded admitter rejects a join
+  request with no proof (#4).
+- The group host now only lets the group's founder, or a member removing itself,
+  mark another member's delivery inactive, instead of any member. Adds a
+  `founder_cred` column (migration `0004`) (#6).
+- CBOR decoding rejects input nested past a fixed depth instead of risking a
+  stack overflow (#1).
+- Clients no longer evict a non-contact group member, or freeze group sends, on
+  a revocation the untrusted home reports but that cannot be verified (#3).
+- Group members now cryptographically prove they hold the identity key their MLS
+  leaf claims, so a malicious member can no longer seat or relabel a leaf under
+  another member's identity; a leaf without the new binding is rejected (crypto
+  H-1; leaf extension `0xF003`).
+- The home server trims the oldest group-stream history once it reaches the size
+  or age budget, instead of permanently bricking a group when the stream fills
+  (server H-1).
+- CBOR decoding caps total allocation, so a declared array or map length in an
+  unauthenticated body can no longer be amplified into a huge allocation (wire
+  M-2).
+- Fetched messages are written to the vault before the read cursor advances, so a
+  crash mid-fetch can no longer drop a received batch (ffi H-1).
+- A malicious group member can no longer stall a victim's whole mailbox (1:1
+  delivery included) by making one bad MLS row retry repeatedly: deterministic
+  MLS policy violations are now dropped at once instead of retried (core/ffi M-1).
+- Switching to High or Maximum privacy ends any call in progress, and answering a
+  call re-checks the mode after network setup, so neither can leak the real IP
+  over the call relay (ffi M-2 / L-1).
+- A revocation the untrusted home reports that is not signed by the pinned
+  revocation key no longer blocks 1:1 refresh — and so sending — to that contact;
+  it is ignored rather than fatal (core L-3).
+- Group Welcome joins reject a ratchet tree with duplicate member credential ids
+  (core L-2). Group stream appends are idempotent on a server retry, expired group
+  stream and file rows are evicted, registration is rate-limited, and the server
+  identity secret is written to a `0600` file with no world-readable window
+  (server L-1/L-2/L-3/L-4).
+- The whole client vault snapshot — read cursor, Double Ratchet and decrypted
+  rows — is persisted in one transaction, so a crash mid-save can no longer
+  advance the cursor or ratchet while losing the message batch that belongs with
+  them (ffi B1; completes ffi H-1).
+- A malicious group member can no longer seat two MLS leaves sharing one host
+  credential id in a single commit — which every honest member would accept and
+  then reject every future joiner over, permanently locking the group (core A1).
+- Admitting a non-contact to a group no longer acts on a revocation the untrusted
+  home reports for that stranger, which it can forge with no pinned key to check
+  against; 1:1 handling already treats such a revocation this way (core A3).
+- The group host caps outstanding invites, pending joins and members per group,
+  and reclaims the credential reserved by a join that expires before admission, so
+  an authenticated member can no longer exhaust server memory with either
+  (server B2).
+- The home server only queues federated delivery to a pinned peer and bounds the
+  outbound queue, so undeliverable messages to unknown destinations can no longer
+  grow it without limit (server B3).
+- Per-mailbox capability tokens are capped, bounding the token set scanned on
+  every delivery (server B5).
+- Large persistence batches are written in chunks within the database's
+  bind-parameter limit, so a very large group or a long delivery backlog can no
+  longer wedge the whole persistence cycle (server B8).
+- Ed25519 signatures are verified strictly, rejecting malleable or non-canonically
+  encoded signatures (wire B7, defense in depth).
+- IPv6 loopback homes (`[::1]`) are classified as loopback instead of being
+  needlessly forced onto Tor (core A5).
+
+### Changed
+
+- Calls are disabled in High privacy mode as well as Maximum: call media runs
+  off-Tor, so a call would expose the real IP to the home's relay. Normal and
+  Private are unaffected.
+- Posting to a recipient whose home server is not a pinned peer now returns an
+  error instead of silently accepting the message and queuing it where it could
+  never be delivered (server B3).
+
 ## [0.5.3] - 2026-12-12
 
 ### Added

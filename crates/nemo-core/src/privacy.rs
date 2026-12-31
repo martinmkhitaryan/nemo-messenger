@@ -171,7 +171,11 @@ pub fn cover_interval_ms(mode: PrivacyMode) -> Option<u64> {
 }
 
 pub fn calls_allowed(mode: PrivacyMode) -> bool {
-    !matches!(mode, PrivacyMode::Maximum)
+    // High and Maximum both fail-close on calls: real-time media runs off-Tor,
+    // so a call under either mode would leak the real IP to the untrusted home's
+    // relay (coturn) and to the peer, defeating the anonymity the mode promises
+    // (ADR-0021). Normal and Private still allow calls.
+    !matches!(mode, PrivacyMode::High | PrivacyMode::Maximum)
 }
 
 /// Maximum is a shipped mode (ADR-0021 / v1.1 N2).

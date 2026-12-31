@@ -33,6 +33,13 @@ pub enum PersistError {
 
 pub type Result<T> = std::result::Result<T, PersistError>;
 
+/// B8: rows per multi-row INSERT. Postgres rejects a statement with more than
+/// 65535 bind parameters; the widest batcher here binds 7 columns per row
+/// (`rewrite_pending`), so 8000 rows keeps every chunk well under that ceiling.
+/// Without chunking a single large burst (e.g. a full outbound queue, or a
+/// mailbox restock) would exceed the limit and fail the whole persist cycle.
+const INSERT_CHUNK: usize = 8000;
+
 pub async fn connect(url: &str) -> Result<PgPool> {
     let pool = PgPoolOptions::new()
         .max_connections(8)
@@ -170,6 +177,10 @@ async fn persist_inner(
     for (gid, cid) in &gd.creds {
         upsert_cred(&mut tx, groups, gid, cid).await?;
     }
+    // B2: delete creds reclaimed by `gc_pending` (expired un-admitted joins).
+    for (gid, cid) in &gd.creds_dropped {
+        delete_cred(&mut tx, gid, cid).await?;
+    }
     for gid in &gd.invites {
         rewrite_invites(&mut tx, groups, gid).await?;
     }
@@ -177,8 +188,19 @@ async fn persist_inner(
         rewrite_pending(&mut tx, groups, gid).await?;
     }
     insert_stream_new(&mut tx, groups, &gd.stream_new).await?;
+    // #1 (ADR-0031): persist stream trimming. Safe after the insert above —
+    // `insert_stream_new` only writes rows still present in memory, so a row
+    // appended-and-trimmed in the same cycle is never inserted, and this DELETE
+    // of an already-absent row is a harmless no-op.
+    for (gid, seq) in &gd.stream_dropped {
+        delete_stream_row(&mut tx, gid, *seq).await?;
+    }
     for token in &gd.files {
         upsert_file(&mut tx, groups, token).await?;
+    }
+    // #5: persist expired-file-slot eviction.
+    for token in &gd.files_dropped {
+        delete_file(&mut tx, token).await?;
     }
     tx.commit().await?;
     Ok(())
@@ -335,19 +357,22 @@ async fn insert_mailbox_rows(
     if vals.is_empty() {
         return Ok(());
     }
-    let mut qb = sqlx::QueryBuilder::new(
-        "INSERT INTO mailbox_rows \
-         (identity_id, seq, received_at, expires_at, inner_padded, idempotency_token) ",
-    );
-    qb.push_values(vals.iter(), |mut b, v| {
-        b.push_bind(v.0.as_slice())
-            .push_bind(v.1)
-            .push_bind(v.2)
-            .push_bind(v.3)
-            .push_bind(v.4.as_slice())
-            .push_bind(v.5.as_slice());
-    });
-    qb.build().execute(&mut **tx).await?;
+    // B8: chunk so a large mailbox burst never exceeds the 65535-param ceiling.
+    for chunk in vals.chunks(INSERT_CHUNK) {
+        let mut qb = sqlx::QueryBuilder::new(
+            "INSERT INTO mailbox_rows \
+             (identity_id, seq, received_at, expires_at, inner_padded, idempotency_token) ",
+        );
+        qb.push_values(chunk.iter(), |mut b, v| {
+            b.push_bind(v.0.as_slice())
+                .push_bind(v.1)
+                .push_bind(v.2)
+                .push_bind(v.3)
+                .push_bind(v.4.as_slice())
+                .push_bind(v.5.as_slice());
+        });
+        qb.build().execute(&mut **tx).await?;
+    }
     Ok(())
 }
 
@@ -449,12 +474,15 @@ async fn rewrite_prekeys(
     if queue.is_empty() {
         return Ok(());
     }
-    // One statement for the whole queue: restock bursts stay at 2 round trips.
-    let mut qb = sqlx::QueryBuilder::new("INSERT INTO prekeys (identity_id, blob) ");
-    qb.push_values(queue.iter(), |mut b, blob| {
-        b.push_bind(owner.as_slice()).push_bind(blob.as_slice());
-    });
-    qb.build().execute(&mut **tx).await?;
+    // B8: chunk a large prekey restock under the 65535-param ceiling.
+    let rows: Vec<&Vec<u8>> = queue.iter().collect();
+    for chunk in rows.chunks(INSERT_CHUNK) {
+        let mut qb = sqlx::QueryBuilder::new("INSERT INTO prekeys (identity_id, blob) ");
+        qb.push_values(chunk.iter().copied(), |mut b, blob| {
+            b.push_bind(owner.as_slice()).push_bind(blob.as_slice());
+        });
+        qb.build().execute(&mut **tx).await?;
+    }
     Ok(())
 }
 
@@ -473,11 +501,14 @@ async fn rewrite_memberships(
     if list.is_empty() {
         return Ok(());
     }
-    let mut qb = sqlx::QueryBuilder::new("INSERT INTO memberships (identity_id, group_id) ");
-    qb.push_values(list.iter(), |mut b, gid| {
-        b.push_bind(owner.as_slice()).push_bind(gid.0.as_slice());
-    });
-    qb.build().execute(&mut **tx).await?;
+    // B8: chunk under the 65535-param ceiling.
+    for chunk in list.chunks(INSERT_CHUNK) {
+        let mut qb = sqlx::QueryBuilder::new("INSERT INTO memberships (identity_id, group_id) ");
+        qb.push_values(chunk.iter(), |mut b, gid| {
+            b.push_bind(owner.as_slice()).push_bind(gid.0.as_slice());
+        });
+        qb.build().execute(&mut **tx).await?;
+    }
     Ok(())
 }
 
@@ -516,17 +547,21 @@ async fn rewrite_outbound(
     if home.outbound.is_empty() {
         return Ok(());
     }
-    let mut qb = sqlx::QueryBuilder::new(
-        "INSERT INTO outbound (dest, outer_cbor, enqueued_at, next_attempt, backoff_secs) ",
-    );
-    qb.push_values(home.outbound.iter(), |mut b, row| {
-        b.push_bind(row.dest.as_slice())
-            .push_bind(row.outer.encode())
-            .push_bind(row.enqueued_at as i64)
-            .push_bind(row.next_attempt as i64)
-            .push_bind(row.backoff_secs as i64);
-    });
-    qb.build().execute(&mut **tx).await?;
+    // B8: outbound can hold up to OUTBOUND_MAX_ROWS rows — chunk under the
+    // 65535-param ceiling (5 binds/row).
+    for chunk in home.outbound.chunks(INSERT_CHUNK) {
+        let mut qb = sqlx::QueryBuilder::new(
+            "INSERT INTO outbound (dest, outer_cbor, enqueued_at, next_attempt, backoff_secs) ",
+        );
+        qb.push_values(chunk.iter(), |mut b, row| {
+            b.push_bind(row.dest.as_slice())
+                .push_bind(row.outer.encode())
+                .push_bind(row.enqueued_at as i64)
+                .push_bind(row.next_attempt as i64)
+                .push_bind(row.backoff_secs as i64);
+        });
+        qb.build().execute(&mut **tx).await?;
+    }
     Ok(())
 }
 
@@ -544,11 +579,14 @@ async fn insert_seen_new(
     if vals.is_empty() {
         return Ok(());
     }
-    let mut qb = sqlx::QueryBuilder::new("INSERT INTO hpke_seen (enc, seq, seen_at) ");
-    qb.push_values(vals.iter(), |mut b, v| {
-        b.push_bind(v.0.as_slice()).push_bind(v.1).push_bind(0_i64);
-    });
-    qb.build().execute(&mut **tx).await?;
+    // B8: chunk under the 65535-param ceiling.
+    for chunk in vals.chunks(INSERT_CHUNK) {
+        let mut qb = sqlx::QueryBuilder::new("INSERT INTO hpke_seen (enc, seq, seen_at) ");
+        qb.push_values(chunk.iter(), |mut b, v| {
+            b.push_bind(v.0.as_slice()).push_bind(v.1).push_bind(0_i64);
+        });
+        qb.build().execute(&mut **tx).await?;
+    }
     Ok(())
 }
 
@@ -557,11 +595,15 @@ async fn rewrite_seen(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, home: &Hom
     if home.seen_enc.is_empty() {
         return Ok(());
     }
-    let mut qb = sqlx::QueryBuilder::new("INSERT INTO hpke_seen (enc, seq, seen_at) ");
-    qb.push_values(home.seen_enc.iter(), |mut b, (enc, seq)| {
-        b.push_bind(enc.as_slice()).push_bind(*seq as i64).push_bind(0_i64);
-    });
-    qb.build().execute(&mut **tx).await?;
+    // B8: chunk the full dedup set under the 65535-param ceiling.
+    let rows: Vec<(&[u8; KEY_LEN], &u64)> = home.seen_enc.iter().collect();
+    for chunk in rows.chunks(INSERT_CHUNK) {
+        let mut qb = sqlx::QueryBuilder::new("INSERT INTO hpke_seen (enc, seq, seen_at) ");
+        qb.push_values(chunk.iter().copied(), |mut b, (enc, seq)| {
+            b.push_bind(enc.as_slice()).push_bind(*seq as i64).push_bind(0_i64);
+        });
+        qb.build().execute(&mut **tx).await?;
+    }
     Ok(())
 }
 
@@ -574,14 +616,16 @@ async fn upsert_group(
         return Ok(());
     };
     sqlx::query(
-        "INSERT INTO groups (group_id, next_seq, bytes, creator) VALUES ($1, $2, $3, $4) \
+        "INSERT INTO groups (group_id, next_seq, bytes, creator, founder_cred) VALUES ($1, $2, $3, $4, $5) \
          ON CONFLICT (group_id) DO UPDATE SET \
-         next_seq = excluded.next_seq, bytes = excluded.bytes, creator = excluded.creator",
+         next_seq = excluded.next_seq, bytes = excluded.bytes, creator = excluded.creator, \
+         founder_cred = excluded.founder_cred",
     )
     .bind(gid.0.as_slice())
     .bind(g.next_seq as i64)
     .bind(g.bytes as i64)
     .bind(g.creator.as_ref().map(|c| c.as_slice()))
+    .bind(g.founder_cred.as_slice())
     .execute(&mut **tx)
     .await?;
     Ok(())
@@ -619,6 +663,20 @@ async fn upsert_cred(
     Ok(())
 }
 
+/// B2: remove a single member credential reclaimed from memory.
+async fn delete_cred(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    gid: &GroupId,
+    cid: &[u8; KEY_LEN],
+) -> Result<()> {
+    sqlx::query("DELETE FROM group_creds WHERE group_id = $1 AND credential_id = $2")
+        .bind(gid.0.as_slice())
+        .bind(cid.as_slice())
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
 async fn rewrite_invites(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     groups: &GroupHost,
@@ -634,17 +692,22 @@ async fn rewrite_invites(
     if g.invites.is_empty() {
         return Ok(());
     }
-    let mut qb = sqlx::QueryBuilder::new(
-        "INSERT INTO group_invites (group_id, nonce, expires_at, invitee_binding, salt) ",
-    );
-    qb.push_values(g.invites.iter(), |mut b, (nonce, inv)| {
-        b.push_bind(gid.0.as_slice())
-            .push_bind(nonce.as_slice())
-            .push_bind(inv.expires_at as i64)
-            .push_bind(inv.invitee_binding.as_ref().map(|x| x.as_slice()))
-            .push_bind(inv.salt.as_ref().map(|x| x.as_slice()));
-    });
-    qb.build().execute(&mut **tx).await?;
+    // B8: chunk under the 65535-param ceiling (count bounded by
+    // INVITES_PER_GROUP; chunked for uniformity).
+    let rows: Vec<_> = g.invites.iter().collect();
+    for chunk in rows.chunks(INSERT_CHUNK) {
+        let mut qb = sqlx::QueryBuilder::new(
+            "INSERT INTO group_invites (group_id, nonce, expires_at, invitee_binding, salt) ",
+        );
+        qb.push_values(chunk.iter().copied(), |mut b, (nonce, inv)| {
+            b.push_bind(gid.0.as_slice())
+                .push_bind(nonce.as_slice())
+                .push_bind(inv.expires_at as i64)
+                .push_bind(inv.invitee_binding.as_ref().map(|x| x.as_slice()))
+                .push_bind(inv.salt.as_ref().map(|x| x.as_slice()));
+        });
+        qb.build().execute(&mut **tx).await?;
+    }
     Ok(())
 }
 
@@ -663,21 +726,26 @@ async fn rewrite_pending(
     if g.pending.is_empty() {
         return Ok(());
     }
-    let mut qb = sqlx::QueryBuilder::new(
-        "INSERT INTO group_pending \
-         (group_id, pending_id, credential_id, credential_secret, expires_at, \
-          invitee_binding, salt) ",
-    );
-    qb.push_values(g.pending.iter(), |mut b, (pid, p)| {
-        b.push_bind(gid.0.as_slice())
-            .push_bind(pid.as_slice())
-            .push_bind(p.cred.credential_id.as_slice())
-            .push_bind(p.cred.credential_secret.as_slice())
-            .push_bind(p.expires_at as i64)
-            .push_bind(p.invitee_binding.as_ref().map(|x| x.as_slice()))
-            .push_bind(p.salt.as_ref().map(|x| x.as_slice()));
-    });
-    qb.build().execute(&mut **tx).await?;
+    // B8: chunk under the 65535-param ceiling (count bounded by
+    // PENDING_PER_GROUP; 7 binds/row is the widest batcher here).
+    let rows: Vec<_> = g.pending.iter().collect();
+    for chunk in rows.chunks(INSERT_CHUNK) {
+        let mut qb = sqlx::QueryBuilder::new(
+            "INSERT INTO group_pending \
+             (group_id, pending_id, credential_id, credential_secret, expires_at, \
+              invitee_binding, salt) ",
+        );
+        qb.push_values(chunk.iter().copied(), |mut b, (pid, p)| {
+            b.push_bind(gid.0.as_slice())
+                .push_bind(pid.as_slice())
+                .push_bind(p.cred.credential_id.as_slice())
+                .push_bind(p.cred.credential_secret.as_slice())
+                .push_bind(p.expires_at as i64)
+                .push_bind(p.invitee_binding.as_ref().map(|x| x.as_slice()))
+                .push_bind(p.salt.as_ref().map(|x| x.as_slice()));
+        });
+        qb.build().execute(&mut **tx).await?;
+    }
     Ok(())
 }
 
@@ -705,17 +773,20 @@ async fn insert_stream_new(
     if vals.is_empty() {
         return Ok(());
     }
-    let mut qb = sqlx::QueryBuilder::new(
-        "INSERT INTO group_stream (group_id, seq, \"type\", body, received_at) ",
-    );
-    qb.push_values(vals.iter(), |mut b, v| {
-        b.push_bind(v.0.as_slice())
-            .push_bind(v.1)
-            .push_bind(v.2)
-            .push_bind(v.3.as_slice())
-            .push_bind(v.4);
-    });
-    qb.build().execute(&mut **tx).await?;
+    // B8: chunk a large group-stream burst under the 65535-param ceiling.
+    for chunk in vals.chunks(INSERT_CHUNK) {
+        let mut qb = sqlx::QueryBuilder::new(
+            "INSERT INTO group_stream (group_id, seq, \"type\", body, received_at) ",
+        );
+        qb.push_values(chunk.iter(), |mut b, v| {
+            b.push_bind(v.0.as_slice())
+                .push_bind(v.1)
+                .push_bind(v.2)
+                .push_bind(v.3.as_slice())
+                .push_bind(v.4);
+        });
+        qb.build().execute(&mut **tx).await?;
+    }
     Ok(())
 }
 
@@ -744,6 +815,32 @@ async fn upsert_file(
     .bind(slot.bytes.as_deref())
     .execute(&mut **tx)
     .await?;
+    Ok(())
+}
+
+/// #1 (ADR-0031): remove a trimmed stream row.
+async fn delete_stream_row(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    gid: &GroupId,
+    seq: u64,
+) -> Result<()> {
+    sqlx::query("DELETE FROM group_stream WHERE group_id = $1 AND seq = $2")
+        .bind(gid.0.as_slice())
+        .bind(seq as i64)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
+/// #5: remove an evicted (expired) file slot.
+async fn delete_file(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    token: &[u8; KEY_LEN],
+) -> Result<()> {
+    sqlx::query("DELETE FROM group_files WHERE fetch_token = $1")
+        .bind(token.as_slice())
+        .execute(&mut **tx)
+        .await?;
     Ok(())
 }
 
@@ -927,7 +1024,7 @@ pub async fn load_keys(
         home.memberships.entry(id).or_default().push(gid);
     }
 
-    let g_rows = sqlx::query("SELECT group_id, next_seq, bytes, creator FROM groups")
+    let g_rows = sqlx::query("SELECT group_id, next_seq, bytes, creator, founder_cred FROM groups")
         .fetch_all(pool)
         .await?;
     for row in g_rows {
@@ -941,7 +1038,9 @@ pub async fn load_keys(
                 pending: HashMap::new(),
                 bytes: row.try_get::<i64, _>("bytes")? as u64,
                 stream: Vec::new(),
+                seen_tokens: HashMap::new(),
                 creator: opt_key(row.try_get("creator")?)?,
+                founder_cred: key32(&row.try_get::<Vec<u8>, _>("founder_cred")?)?,
             },
         );
     }

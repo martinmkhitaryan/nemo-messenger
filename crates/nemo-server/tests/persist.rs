@@ -317,24 +317,15 @@ async fn flow_queues_and_windows(pool: &sqlx::PgPool) {
     assert_eq!(home.fetch_prekey(s2).unwrap(), vec![20]);
     assert_eq!(home.fetch_prekey(s3).unwrap(), vec![30]);
 
-    // Remote-destined envelope sits in the outbound queue across reloads.
-    let mut dest = [0u8; KEY_LEN];
-    rand::rng().fill_bytes(&mut dest);
-    let inner = InnerEnvelope {
-        delivery_capability: contact,
-        ttl_bucket: TtlBucket::DEFAULT,
-        idempotency_token: {
-            let mut t = [0u8; KEY_LEN];
-            rand::rng().fill_bytes(&mut t);
-            t
-        },
-        padded_message: PaddedMessage::pad(MessageType::DoubleRatchet, vec![9]).unwrap(),
-    };
+    // Remote-destined envelope sits in the outbound queue across reloads. B3:
+    // enqueue requires a pinned destination, so pin a peer and target it (the
+    // pinned-peer row also round-trips through Postgres here).
+    let peer = HomeServer::new();
+    nemo_server::federation::pin(&mut home, peer.bundle().clone()).unwrap();
     let remote = nemo_wire::envelope::OuterEnvelope {
-        destination_server_id: dest,
+        destination_server_id: peer.server_id(),
         hpke_ciphertext: seal_for(&home, contact, vec![9]).hpke_ciphertext,
     };
-    let _ = inner;
     let outbound_before = home.outbound_len();
     assert!(matches!(
         home.enqueue(remote).unwrap(),
@@ -446,6 +437,38 @@ async fn flow_token_gc(pool: &sqlx::PgPool) {
         .expect("persist gc r3");
 }
 
+/// B8: a batch larger than one INSERT chunk must persist as several statements.
+/// Sized past Postgres's 65535-bind ceiling for the 5-bind outbound batcher
+/// (>13107 rows), so pre-fix (single statement) this errored; post-fix it
+/// round-trips as chunks.
+async fn flow_b8_chunked_outbound(pool: &sqlx::PgPool) {
+    let mut home = HomeServer::advertise("pg-test-b8".to_string(), 8443);
+    let mut groups = GroupHost::new();
+    let sk = SigningKey::generate(&mut rand::rng());
+    let pk = sk.verifying_key().to_bytes();
+    let id = identity_id(&pk);
+    home.register(id, pk).unwrap();
+    let cap = home.mint_contact_capability(id).unwrap();
+
+    // One pinned peer; one sealed ciphertext reused for every row (the outbound
+    // round-trip does not open it, so per-row crypto is unnecessary).
+    let peer = HomeServer::new();
+    nemo_server::federation::pin(&mut home, peer.bundle().clone()).unwrap();
+    let template = OuterEnvelope {
+        destination_server_id: peer.server_id(),
+        hpke_ciphertext: seal_for(&home, cap, vec![9]).hpke_ciphertext,
+    };
+
+    let n: usize = 13_200;
+    for _ in 0..n {
+        home.enqueue(template.clone()).unwrap();
+    }
+    let before = home.outbound_len();
+    assert_eq!(before, n);
+    let (home, _) = reload(&pool, &mut home, &mut groups).await;
+    assert_eq!(home.outbound_len(), before);
+}
+
 #[tokio::test]
 async fn postgres_incremental_persist() {
     // One driver, sequential flows: all flows share a single database, so
@@ -459,4 +482,5 @@ async fn postgres_incremental_persist() {
     flow_incremental_rounds(&pool).await;
     flow_queues_and_windows(&pool).await;
     flow_token_gc(&pool).await;
+    flow_b8_chunked_outbound(&pool).await;
 }

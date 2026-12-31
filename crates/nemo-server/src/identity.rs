@@ -9,6 +9,7 @@ use nemo_wire::cbor::{self, Value};
 use nemo_wire::hpke::HpkeKeypair;
 use nemo_wire::ids::{self, KEY_LEN};
 use nemo_wire::SigningKey;
+use rand::Rng;
 
 #[derive(Debug)]
 pub enum IdentityFileError {
@@ -46,14 +47,35 @@ pub fn save(path: &Path, hpke: &HpkeKeypair, sign: &SigningKey) -> Result<(), Id
         (2, Value::Bytes(sign.to_bytes().to_vec())),
         (3, Value::Bytes(sign.verifying_key().to_bytes().to_vec())),
     ]));
-    let tmp = path.with_extension("tmp");
+    // N-16 / #4: write the secret bytes to a temp file that is created with
+    // mode 0600 and O_EXCL from the start (no world-readable window before a
+    // later chmod — the previous TOCTOU), under an unpredictable random name
+    // (a predictable `<path>.tmp` invites a pre-created symlink), then rename
+    // atomically into place.
+    let mut suffix = [0u8; 12];
+    rand::rng().fill_bytes(&mut suffix);
+    let file_name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "identity".to_string());
+    let tmp = path.with_file_name(format!("{file_name}.tmp.{}", ids::to_hex(&suffix)));
     {
-        let mut f = fs::File::create(&tmp)?;
+        let mut opts = fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut f = opts.open(&tmp)?;
         f.write_all(&bytes)?;
         f.sync_all()?;
     }
     #[cfg(unix)]
     {
+        // Normalize the exact mode regardless of the process umask. The file
+        // was already created no more permissive than 0600, so this only ever
+        // relaxes 0400→0600 — never widening the earlier secret exposure.
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))?;
     }

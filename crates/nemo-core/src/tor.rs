@@ -62,6 +62,16 @@ fn origin_host(base: &str) -> &str {
         .map(|(_, r)| r)
         .unwrap_or(base)
         .trim_end_matches('/');
+    // A5: a bracketed IPv6 authority like `[::1]:8443` must yield `[::1]`, not
+    // the `[` that a naive split on ':' produces — otherwise an IPv6 loopback
+    // home is misclassified as non-loopback. (Fails closed today: such a home is
+    // pushed onto Tor and cleartext refused, so this is a usability fix, not a
+    // leak.) Keep the brackets so the result matches `is_loopback_origin`.
+    if rest.starts_with('[') {
+        if let Some(end) = rest.find(']') {
+            return &rest[..=end];
+        }
+    }
     rest.split(['/', ':']).next().unwrap_or(rest)
 }
 
@@ -235,6 +245,11 @@ mod tests {
         assert!(!is_loopback_origin("https://home.example:8443"));
         assert!(!is_loopback_origin("http://10.0.2.2:18787"));
         assert!(!is_loopback_origin("http://192.168.1.20:8787"));
+        // A5: bracketed IPv6 loopback must classify as loopback (was parsed as
+        // host "[" before the origin_host fix).
+        assert!(is_loopback_origin("https://[::1]:8443"));
+        assert!(is_loopback_origin("http://[::1]"));
+        assert!(!is_loopback_origin("https://[2001:db8::1]:8443"));
         assert!(super::allow_cleartext_http("http://127.0.0.1:18787"));
         assert!(!super::allow_cleartext_http("http://192.168.1.20:18787"));
         assert_eq!(

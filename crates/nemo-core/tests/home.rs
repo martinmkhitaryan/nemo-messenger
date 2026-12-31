@@ -437,12 +437,22 @@ async fn revoked_identity_fails_discovery_check() {
     let now = now_unix();
     let (alice_inst, _) = Installation::create().unwrap();
     let (bob_inst, bob_export) = Installation::create().unwrap();
-    let (alice, _) = HomeSession::register(transport.clone(), alice_inst, now)
+    let (carol_inst, carol_export) = Installation::create().unwrap();
+    let (mut alice, _) = HomeSession::register(transport.clone(), alice_inst, now)
         .await
         .unwrap();
-    let (bob, _) = HomeSession::register(transport, bob_inst, now)
+    let (mut bob, bob_card) = HomeSession::register(transport.clone(), bob_inst, now)
         .await
         .unwrap();
+    let (carol, _) = HomeSession::register(transport, carol_inst, now)
+        .await
+        .unwrap();
+
+    // Bob is a pinned 1:1 contact: his revocation is signed by the revocation
+    // key alice pinned, so it is trusted and the discovery check fails closed.
+    bob.publish_prekey().await.unwrap();
+    let bob_cap = bob.mint_contact().await.unwrap();
+    alice.add_contact(&bob_card, bob_cap, now).await.unwrap();
     let stmt = revocation_from_mnemonic(&bob_export.mnemonic, bob.identity_id(), now).unwrap();
     alice.submit_revocation(&stmt).await.unwrap();
     let err = alice
@@ -450,6 +460,22 @@ async fn revoked_identity_fails_discovery_check() {
         .await
         .unwrap_err();
     assert!(matches!(err, CoreError::Revoked));
+
+    // A3: carol is NOT a contact, so alice pinned no revocation key for her. A
+    // revocation the untrusted home attaches to a non-contact's discovery is
+    // forgeable (the home chooses both the revocation key and the signature),
+    // so it must be ignored rather than acted on — matching the non-contact
+    // skip in `refresh_mls_identities`. The check therefore returns Ok even
+    // though a (here genuine, but unverifiable) revocation is present.
+    let carol_stmt =
+        revocation_from_mnemonic(&carol_export.mnemonic, carol.identity_id(), now).unwrap();
+    alice.submit_revocation(&carol_stmt).await.unwrap();
+    alice
+        .check_discovery_not_revoked(carol.identity_id(), now)
+        .await
+        .unwrap();
+
+    // A client's own identity is never treated as revoked here.
     alice
         .check_discovery_not_revoked(alice.identity_id(), now)
         .await

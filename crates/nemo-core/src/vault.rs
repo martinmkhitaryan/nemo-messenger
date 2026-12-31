@@ -566,6 +566,21 @@ impl Vault {
         Ok(out)
     }
 
+    /// Run `f` inside a single SQLite transaction (SECURITY B1 — atomic
+    /// persist). Every vault write `f` performs commits together or not at
+    /// all, so a crash mid-persist can never advance the receive cursor and
+    /// Double Ratchet while dropping the decrypted rows that belong with them.
+    /// Callers MUST defer any `mark_persisted()` until after this returns `Ok`,
+    /// or a rollback would leave in-memory state marked durable when it is not.
+    /// The `Transaction` rolls back on drop, so an early `?` return aborts the
+    /// whole batch.
+    pub fn in_transaction<T>(&self, f: impl FnOnce(&Self) -> Result<T>) -> Result<T> {
+        let tx = self.conn.unchecked_transaction().map_err(map_sql)?;
+        let out = f(self)?;
+        tx.commit().map_err(map_sql)?;
+        Ok(out)
+    }
+
     fn put(&self, k: &str, v: &[u8]) -> Result<()> {
         let n = self
             .conn

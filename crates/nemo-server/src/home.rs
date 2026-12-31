@@ -33,8 +33,27 @@ pub const SHARE_RESERVED_BUFFER_SECS: u64 = 7 * 24 * 3600;
 pub const TOKEN_SWEEP_INTERVAL_SECS: u64 = 24 * 3600;
 pub const OWNER_MAX_AGE: u64 = MailboxOwnerAuth::MAX_AGE_SECS;
 pub const RATE_PER_MIN: usize = 30;
+/// B5: cap on live capability tokens (contact + share) per mailbox. The token
+/// store is one Vec scanned on every delivery, so one mailbox minting without
+/// limit would grow it unboundedly and slow every lookup. Generous: normal use
+/// needs a handful (one contact capability plus a few share intros).
+pub const TOKENS_PER_MAILBOX: usize = 256;
 pub const MAILBOX_MAX_BYTES: u64 = 500 * 1024 * 1024;
 pub const MAILBOX_MAX_AGE_SECS: u64 = 14 * 24 * 3600;
+/// B3: hard ceiling on queued outbound (cross-server) rows. The age sweep only
+/// runs for a destination while it is being dialed, so a flood toward one pinned
+/// peer (or many) could otherwise grow memory/DB without bound. Generous enough
+/// that a legitimate backlog to a peer that is briefly down still fits, while
+/// bounding the queue's memory footprint.
+pub const OUTBOUND_MAX_ROWS: usize = 100_000;
+/// #6: coarse global registration throttle. Open registration (`register_from_card`)
+/// otherwise lets anyone mint unlimited identities/mailboxes, amplifying
+/// resource exhaustion. A rolling window caps new cards accepted per window;
+/// in-memory only (a restart opens a fresh window, acceptable) and deliberately
+/// generous so legitimate bursts pass while runaway minting is bounded. No
+/// per-IP plumbing exists at this layer, so the cap is global.
+pub const REGISTRATION_WINDOW_SECS: u64 = 60;
+pub const REGISTRATIONS_PER_WINDOW: usize = 256;
 
 #[derive(Clone, Debug)]
 pub struct Limits {
@@ -123,6 +142,13 @@ pub struct HomeServer {
     /// Owner-auth nonces seen within [`MailboxOwnerAuth::MAX_AGE_SECS`].
     /// In-memory only: a restart is a new 120s window.
     owner_nonces: HashMap<[u8; KEY_LEN], u64>,
+    /// #6: max new card registrations per [`REGISTRATION_WINDOW_SECS`]. Public
+    /// so a deployment or test can tune it; defaults to [`REGISTRATIONS_PER_WINDOW`].
+    pub registration_cap: usize,
+    /// #6: start of the current registration window and its running count
+    /// (in-memory only).
+    reg_window_start: u64,
+    reg_window_count: usize,
 }
 
 /// What changed in [`HomeServer`] since the last successful [`crate::pg::persist`].
@@ -252,6 +278,9 @@ impl HomeServer {
             last_token_sweep: 0,
             dirty: HomeDirty::default(),
             owner_nonces: HashMap::new(),
+            registration_cap: REGISTRATIONS_PER_WINDOW,
+            reg_window_start: 0,
+            reg_window_count: 0,
         }
     }
 
@@ -319,6 +348,9 @@ impl HomeServer {
             last_token_sweep: 0,
             dirty: HomeDirty::default(),
             owner_nonces: HashMap::new(),
+            registration_cap: REGISTRATIONS_PER_WINDOW,
+            reg_window_start: 0,
+            reg_window_count: 0,
         }
     }
 
@@ -375,7 +407,37 @@ impl HomeServer {
     /// Alice → her home: same-server ingest, else outbound queue.
     pub fn enqueue(&mut self, outer: OuterEnvelope) -> Result<Enqueue> {
         if outer.destination_server_id == self.server_id() {
+            // SECURITY (M-1, tracked): same-server sender↔recipient linkage.
+            // `enqueue_from_owner` authenticated the SENDER (owner-auth) for this
+            // POST, and this same synchronous call then opens the HPKE inner and
+            // appends to the recipient's mailbox (`ingest` → `append_inner`
+            // resolves the sealed delivery_capability → mailbox). So for a
+            // same-server destination the home observes, in one request, that
+            // sender S delivered to recipient R — the exact linkage ADR-0009 says
+            // the untrusted home must not learn. The cross-server S2S path avoids
+            // this because the two halves live on different servers (the sender's
+            // home queues a ciphertext it cannot open; the recipient's home
+            // ingests it with no sender identity — see
+            // federation::handle_ciphertext). Delivery here is ALREADY capability-
+            // gated (no sender identity is passed to `ingest`); the residual leak
+            // is purely that authentication and delivery happen in one process in
+            // one call. Fully closing it needs same-server delivery decoupled onto
+            // an async loopback that drops the sender context — which would break
+            // the synchronous `Enqueue::Local(seq)` contract clients/tests rely on
+            // — or a mixing/cover-traffic layer. That is broad rework and out of
+            // scope for this pass; conservatively left as-is and tracked (M-1).
             return Ok(Enqueue::Local(self.ingest(&outer)?));
+        }
+        // B3: only queue to a pinned peer. A non-pinned destination is never
+        // dialed (so its rows are never purged) and would accumulate forever;
+        // reject it. It is undeliverable either way, so the group-fanout caller's
+        // `let _ = enqueue(..)` simply drops that recipient's copy.
+        if !self.peers.contains_key(&outer.destination_server_id) {
+            return Err(ServerError::Denied);
+        }
+        // B3: bound the queue as defense in depth against a flood to a pinned peer.
+        if self.outbound.len() >= OUTBOUND_MAX_ROWS {
+            return Err(ServerError::Denied);
         }
         self.outbound.push(OutboundRow {
             dest: outer.destination_server_id,
@@ -450,12 +512,29 @@ impl HomeServer {
         Ok(())
     }
 
+    /// #6: advance the rolling registration window and consume one slot, or
+    /// `Denied` when the window is full. Generic `Denied` (not a distinct code)
+    /// so a prober cannot tell throttling apart from other refusals.
+    fn reserve_registration_slot(&mut self) -> Result<()> {
+        if self.now.saturating_sub(self.reg_window_start) >= REGISTRATION_WINDOW_SECS {
+            self.reg_window_start = self.now;
+            self.reg_window_count = 0;
+        }
+        if self.reg_window_count >= self.registration_cap {
+            return Err(ServerError::Denied);
+        }
+        self.reg_window_count += 1;
+        Ok(())
+    }
+
     /// Register as spec §5.1: keys, binding, and the card's share token.
     pub fn register_from_card(&mut self, card: &ContactCard) -> Result<IdentityId> {
         card.verify(self.now)?;
         if card.binding.server_id != self.server_id() {
             return Err(ServerError::Denied);
         }
+        // #6: throttle open registration before creating any new state.
+        self.reserve_registration_slot()?;
         let id = card.identity_id();
         self.register(id, card.identity_public_key)?;
         self.directory.insert(
@@ -554,6 +633,14 @@ impl HomeServer {
             .directory
             .get(&stmt.identity_id)
             .ok_or(ServerError::Denied)?;
+        // INFO: `observe_binding` can insert a directory row with an all-zero
+        // placeholder `revocation_public_key` (identity known as a mailbox but
+        // never via a card). An all-zero key is never a real revocation key, so
+        // never treat it as trusted — otherwise a crafted statement could try to
+        // verify against the zero key and wipe a mailbox.
+        if row.revocation_public_key == [0u8; KEY_LEN] {
+            return Err(ServerError::Denied);
+        }
         let pk = RevocationStatement::verifying_key(&row.revocation_public_key)
             .map_err(|_| ServerError::Denied)?;
         stmt.verify(&pk).map_err(|_| ServerError::Denied)?;
@@ -606,6 +693,11 @@ impl HomeServer {
         if !allowed_intro_ttl(ttl) {
             return Err(ServerError::Denied);
         }
+        // B5: sweep dead tokens, then bound live tokens per mailbox.
+        self.sweep_dead_tokens_for(owner);
+        if self.tokens_for(owner) >= TOKENS_PER_MAILBOX {
+            return Err(ServerError::Denied);
+        }
         self.tokens.push((
             token,
             TokenKind::Share {
@@ -624,6 +716,10 @@ impl HomeServer {
         // Opportunistic prune (amortized, no new jobs): sweep this mailbox's
         // dead tokens before minting, so steady-state stays bounded.
         self.sweep_dead_tokens_for(owner);
+        // B5: bound live tokens per mailbox (see TOKENS_PER_MAILBOX).
+        if self.tokens_for(owner) >= TOKENS_PER_MAILBOX {
+            return Err(ServerError::Denied);
+        }
         let token = random_token();
         self.tokens.push((
             token,
@@ -984,6 +1080,14 @@ impl HomeServer {
 
     /// Sweep dead capability tokens for one mailbox (opportunistic prune).
     /// Returns the number of rows removed from memory (durable via `dirty`).
+    /// B5: count live capability tokens held for one mailbox.
+    fn tokens_for(&self, owner: IdentityId) -> usize {
+        self.tokens
+            .iter()
+            .filter(|(_, kind)| token_belongs_to(kind, owner))
+            .count()
+    }
+
     pub fn sweep_dead_tokens_for(&mut self, owner: IdentityId) -> usize {
         let survivor = self.newest_contact_idx_for(owner);
         let now = self.now;

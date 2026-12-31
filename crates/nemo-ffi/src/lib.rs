@@ -271,6 +271,7 @@ fn pump_trickle(inner: Arc<Mutex<Inner>>, call: Arc<Call>, peer_hex: String) {
                 state,
                 inbox,
                 next_seq,
+                vault,
                 ..
             } = &mut *guard;
             let session = match state {
@@ -288,6 +289,7 @@ fn pump_trickle(inner: Arc<Mutex<Inner>>, call: Arc<Call>, peer_hex: String) {
                 },
                 "call_ice",
                 now,
+                vault.as_ref(),
                 false,
             );
         }
@@ -355,6 +357,7 @@ fn emit_call(
     body: AppBody,
     kind: &str,
     now: u64,
+    vault: Option<&Vault>,
     echo: bool,
 ) -> Result<DisplayRow, FfiError> {
     let seq = bump_seq(next_seq, &peer_hex);
@@ -375,7 +378,7 @@ fn emit_call(
         body,
     })?;
     let peer = parse_identity_id(&peer_hex)?;
-    block_on(session.send_to_now(&peer, invite_ttl_bucket(), &ptext, now))?;
+    send_to_now_safe(session, &peer, invite_ttl_bucket(), &ptext, now, vault)?;
     if echo {
         Ok(push_control(
             inbox, next_seq, peer_hex, seq, now, kind, id_hex, 0, true
@@ -457,6 +460,7 @@ fn send_call_body(
         state,
         inbox,
         next_seq,
+        vault,
         ..
     } = inner;
     let session = match state {
@@ -464,13 +468,14 @@ fn send_call_body(
         Some(ClientState::Local(_)) => return Err(CoreError::NotRegistered.into()),
         None => return Err(FfiError::Core("busy".into())),
     };
-    emit_call(session, inbox, next_seq, peer_hex, body, kind, now, true)
+    emit_call(session, inbox, next_seq, peer_hex, body, kind, now, vault.as_ref(), true)
 }
 
 fn send_own_contact_capability(
     session: &mut HomeSession<HttpHome>,
     peer: nemo_wire::ids::IdentityId,
     now: u64,
+    vault: Option<&Vault>,
 ) -> Result<(), FfiError> {
     let cap = block_on(session.mint_contact())?;
     let ptext = encode(&AppMessage {
@@ -488,8 +493,7 @@ fn send_own_contact_capability(
             )?),
         },
     })?;
-    block_on(session.send_to(&peer, TtlBucket::DEFAULT, &ptext, now))?;
-    Ok(())
+    send_to_safe(session, &peer, TtlBucket::DEFAULT, &ptext, now, vault)
 }
 
 fn ensure_intro_sent(
@@ -497,11 +501,12 @@ fn ensure_intro_sent(
     intro_sent: &mut std::collections::HashSet<[u8; KEY_LEN]>,
     peer: nemo_wire::ids::IdentityId,
     now: u64,
+    vault: Option<&Vault>,
 ) -> Result<(), FfiError> {
     if intro_sent.contains(&peer) {
         return Ok(());
     }
-    send_own_contact_capability(session, peer, now)?;
+    send_own_contact_capability(session, peer, now, vault)?;
     intro_sent.insert(peer);
     Ok(())
 }
@@ -516,12 +521,13 @@ fn send_cached_binding_gossip(
     gossip_sent: &mut HashMap<ids::IdentityId, (u64, ids::ServerId)>,
     peer: ids::IdentityId,
     now: u64,
+    vault: Option<&Vault>,
 ) -> Result<bool, FfiError> {
     let binding = (session.install.binding_seq(), session.bundle.server_id);
     if gossip_sent.get(&peer) == Some(&binding) {
         return Ok(false);
     }
-    send_own_binding_gossip(session, peer, now)?;
+    send_own_binding_gossip(session, peer, now, vault)?;
     gossip_sent.insert(peer, binding);
     Ok(true)
 }
@@ -558,6 +564,7 @@ fn send_own_binding_gossip(
     session: &mut HomeSession<HttpHome>,
     peer: nemo_wire::ids::IdentityId,
     now: u64,
+    vault: Option<&Vault>,
 ) -> Result<(), FfiError> {
     let ptext = encode(&AppMessage {
         header: AppHeader {
@@ -571,8 +578,7 @@ fn send_own_binding_gossip(
             server_id: session.bundle.server_id,
         },
     })?;
-    block_on(session.send_to(&peer, TtlBucket::DEFAULT, &ptext, now))?;
-    Ok(())
+    send_to_safe(session, &peer, TtlBucket::DEFAULT, &ptext, now, vault)
 }
 
 fn apply_binding_gossip(
@@ -632,50 +638,123 @@ fn persist(inner: &Inner) -> Result<(), FfiError> {
     };
     match inner.state.as_ref() {
         Some(ClientState::Registered(session)) => {
-            vault.save_home(&session.install, &session.snapshot())?;
-            vault.save_groups(&session.install, inner.groups.iter().map(|g| &g.mls))?;
-            vault.save_display(&inner.nicknames, &inner.disappear, &group_names(&inner.groups))?;
-            vault.save_inbox(
-                &inner
-                    .inbox
+            // SECURITY (B1): persist the whole snapshot in ONE SQLite
+            // transaction so the receive cursor + Double Ratchet (save_home)
+            // and the decrypted rows (save_inbox) are durable together or not
+            // at all. Without this, a crash between the two autocommits
+            // advanced the cursor and consumed ratchet keys while the plaintext
+            // batch was lost permanently (next fetch filters seq>cursor).
+            vault.in_transaction(|v| {
+                v.save_home(&session.install, &session.snapshot())?;
+                v.save_groups(&session.install, inner.groups.iter().map(|g| &g.mls))?;
+                v.save_display(&inner.nicknames, &inner.disappear, &group_names(&inner.groups))?;
+                v.save_inbox(
+                    &inner.inbox.iter().map(to_inbox_row).collect::<Vec<_>>(),
+                    &inner.next_seq,
+                    &inner.acked,
+                    &inner.read,
+                    &inner.group_read,
+                )?;
+                let pending: Vec<_> = inner
+                    .pending
                     .iter()
-                    .map(to_inbox_row)
-                    .collect::<Vec<_>>(),
-                &inner.next_seq,
-                &inner.acked,
-                &inner.read,
-                &inner.group_read,
-            )?;
-            let pending: Vec<_> = inner
-                .pending
-                .iter()
-                .map(|(gid, e)| (*gid, &e.pending, &e.host))
-                .collect();
-            vault.save_pending(&pending)?;
-            let invites: Vec<_> = inner.minted.values().cloned().collect();
-            vault.save_invites(&invites)?;
+                    .map(|(gid, e)| (*gid, &e.pending, &e.host))
+                    .collect();
+                v.save_pending(&pending)?;
+                let invites: Vec<_> = inner.minted.values().cloned().collect();
+                v.save_invites(&invites)?;
+                Ok(())
+            })?;
+            // Only AFTER the commit is durable do we mark state persisted, so a
+            // rollback can never leave us treating unwritten ratchet/app state
+            // as safe to advance past.
+            session.install.mark_persisted();
+            for g in &inner.groups {
+                g.mls.mark_persisted();
+            }
         }
         Some(ClientState::Local(install)) => {
-            vault.save(install)?;
-            vault.save_display(
-                &inner.nicknames,
-                &inner.disappear,
-                &std::collections::HashMap::new(),
-            )?;
-            vault.save_inbox(
-                &inner
-                    .inbox
-                    .iter()
-                    .map(to_inbox_row)
-                    .collect::<Vec<_>>(),
-                &inner.next_seq,
-                &inner.acked,
-                &inner.read,
-                &inner.group_read,
-            )?;
+            // SECURITY (B1): same atomicity for the pre-registration path.
+            vault.in_transaction(|v| {
+                v.save(install)?;
+                v.save_display(
+                    &inner.nicknames,
+                    &inner.disappear,
+                    &std::collections::HashMap::new(),
+                )?;
+                v.save_inbox(
+                    &inner.inbox.iter().map(to_inbox_row).collect::<Vec<_>>(),
+                    &inner.next_seq,
+                    &inner.acked,
+                    &inner.read,
+                    &inner.group_read,
+                )?;
+                Ok(())
+            })?;
+            install.mark_persisted();
         }
         None => return Err(FfiError::Core("busy".into())),
     }
+    Ok(())
+}
+
+/// Partial vault write that captures only the home/ratchet state, used by the
+/// `*_safe` send wrappers to make a Double Ratchet advance durable before the
+/// ciphertext is posted. A crash after the post but before the next full
+/// `persist` can then never roll the ratchet back (message-key / nonce reuse).
+fn persist_home(vault: Option<&Vault>, session: &HomeSession<HttpHome>) -> Result<(), FfiError> {
+    if let Some(v) = vault {
+        v.save_home(&session.install, &session.snapshot())?;
+        session.install.mark_persisted();
+    }
+    // No vault: a genuinely ephemeral client has no durable ratchet to roll
+    // back, so there is nothing to persist. `mark_persisted` is never called,
+    // which also leaves the post tripwire disabled for such a client.
+    Ok(())
+}
+
+/// 1:1 send that persists the advanced ratchet before the ciphertext leaves.
+fn send_to_safe(
+    session: &mut HomeSession<HttpHome>,
+    peer: &nemo_wire::ids::IdentityId,
+    ttl: TtlBucket,
+    ptext: &[u8],
+    now: u64,
+    vault: Option<&Vault>,
+) -> Result<(), FfiError> {
+    let outer = block_on(session.prepare_send(peer, ttl, ptext, now))?;
+    persist_home(vault, session)?;
+    block_on(session.post_envelope(&outer))?;
+    Ok(())
+}
+
+/// Like [`send_to_safe`] but never holds the batch window (calls, acks).
+fn send_to_now_safe(
+    session: &mut HomeSession<HttpHome>,
+    peer: &nemo_wire::ids::IdentityId,
+    ttl: TtlBucket,
+    ptext: &[u8],
+    now: u64,
+    vault: Option<&Vault>,
+) -> Result<(), FfiError> {
+    let outer = block_on(session.prepare_send_now(peer, ttl, ptext, now))?;
+    persist_home(vault, session)?;
+    block_on(session.post_envelope_now(&outer))?;
+    Ok(())
+}
+
+/// 1:1 attachment send that persists the advanced ratchet before posting.
+fn send_attachment_safe(
+    session: &mut HomeSession<HttpHome>,
+    peer: &nemo_wire::ids::IdentityId,
+    ttl: TtlBucket,
+    ptext: &[u8],
+    now: u64,
+    vault: Option<&Vault>,
+) -> Result<(), FfiError> {
+    let outer = block_on(session.prepare_attachment(peer, ttl, ptext, now))?;
+    persist_home(vault, session)?;
+    block_on(session.post_envelope(&outer))?;
     Ok(())
 }
 
@@ -1206,7 +1285,7 @@ fn idle_maintenance(
 ) -> Result<Vec<DisplayRow>, FfiError> {
     let now = now_unix();
     let own = session.identity_id();
-    let mut newly: Vec<_> = block_on(session.refresh_idle_discovery(now));
+    let newly: Vec<_> = block_on(session.refresh_idle_discovery(now));
     let mut to_remove: Vec<_> = newly.clone();
     to_remove.extend(session.revoked_contact_ids());
 
@@ -1223,10 +1302,13 @@ fn idle_maintenance(
         if !stale {
             continue;
         }
-        if block_on(session.identity_is_revoked(id, now)) {
-            newly.push(id);
-            to_remove.push(id);
-        }
+        // #3 mitigation: discovery responses are not cryptographically bound to
+        // the queried identity, so a malicious home can forge a "revoked" answer
+        // for a non-contact group member. Acting on it would let the home make
+        // honest clients evict any member and freeze the group's fan-out. We no
+        // longer evict a non-contact on an unverifiable revocation; only the
+        // pin-verified contact revocations gathered above are acted on. A
+        // verifiable revocation binding for non-contacts is tracked separately.
         group_discovery_at.insert(id, now);
     }
 
@@ -1548,6 +1630,12 @@ impl NemoClient {
         };
         let mut inner = self.inner.lock().map_err(|_| lock_err())?;
         inner.registered()?.set_privacy(parsed)?;
+        // M-2: High and Maximum must not expose the real IP; a call already in
+        // progress keeps media flowing over (non-Tor) TURN until it is torn down,
+        // so end it on the switch rather than leaving it live.
+        if matches!(parsed, PrivacyMode::High | PrivacyMode::Maximum) && inner.live_call.is_some() {
+            let _ = end_active_call(&mut inner, now_unix());
+        }
         if parsed == PrivacyMode::Maximum {
             inner.pending_invites.clear();
         }
@@ -1643,13 +1731,22 @@ impl NemoClient {
                             }
                         }
                         let peers: Vec<_> = session.contacts.keys().copied().collect();
+                        let Inner {
+                            gossip_sent, vault, ..
+                        } = &mut *inner;
                         for peer in peers {
-                            let _ = send_own_contact_capability(&mut session, peer, now);
-                            let _ = send_cached_binding_gossip(
+                            let _ = send_own_contact_capability(
                                 &mut session,
-                                &mut inner.gossip_sent,
                                 peer,
                                 now,
+                                vault.as_ref(),
+                            );
+                            let _ = send_cached_binding_gossip(
+                                &mut session,
+                                gossip_sent,
+                                peer,
+                                now,
+                                vault.as_ref(),
                             );
                         }
                         inner.state = Some(ClientState::Registered(session));
@@ -1684,7 +1781,7 @@ impl NemoClient {
         let now = now_unix();
         {
             let Inner {
-                state, intro_sent, ..
+                state, intro_sent, vault, ..
             } = &mut *inner;
             let session = match state {
                 Some(ClientState::Registered(session)) => session,
@@ -1692,7 +1789,7 @@ impl NemoClient {
                 None => return Err(FfiError::Core("busy".into())),
             };
             block_on(session.add_contact(&card, cap, now))?;
-            let _ = ensure_intro_sent(session, intro_sent, peer_id, now);
+            let _ = ensure_intro_sent(session, intro_sent, peer_id, now, vault.as_ref());
         }
         if !nickname.is_empty() {
             inner.nicknames.insert(peer.clone(), nickname);
@@ -1735,18 +1832,32 @@ impl NemoClient {
             },
         )?;
         let ttl = ttl_for(&inner.disappear, &peer_id_hex);
+        // Advance the ratchet and build the envelope, but do not post it yet.
+        let outer = {
+            let Inner { state, .. } = &mut *inner;
+            let session = match state {
+                Some(ClientState::Registered(session)) => session,
+                Some(ClientState::Local(_)) => return Err(CoreError::NotRegistered.into()),
+                None => return Err(FfiError::Core("busy".into())),
+            };
+            block_on(session.prepare_send(&peer, ttl, &ptext, now))?
+        };
+        // Persist the advanced ratchet before the ciphertext leaves the device,
+        // so a crash between posting and persisting can never re-use a ratchet
+        // step (message-key / nonce reuse).
+        persist(&inner)?;
         {
             let Inner {
-                state, intro_sent, gossip_sent, ..
+                state, intro_sent, gossip_sent, vault, ..
             } = &mut *inner;
             let session = match state {
                 Some(ClientState::Registered(session)) => session,
                 Some(ClientState::Local(_)) => return Err(CoreError::NotRegistered.into()),
                 None => return Err(FfiError::Core("busy".into())),
             };
-            block_on(session.send_to(&peer, ttl, &ptext, now))?;
-            let _ = ensure_intro_sent(session, intro_sent, peer, now);
-            let _ = send_cached_binding_gossip(session, gossip_sent, peer, now);
+            block_on(session.post_envelope(&outer))?;
+            let _ = ensure_intro_sent(session, intro_sent, peer, now, vault.as_ref());
+            let _ = send_cached_binding_gossip(session, gossip_sent, peer, now, vault.as_ref());
         }
         let row = DisplayRow {
             conv_id: peer_id_hex,
@@ -1774,7 +1885,7 @@ impl NemoClient {
 
     pub fn fetch_now(&self) -> Result<Vec<DisplayRow>, FfiError> {
         let mut inner = self.inner.lock().map_err(|_| lock_err())?;
-        let (new_rows, ack_needed) = {
+        let (new_rows, ack_needed, acks, gossip) = {
             let Inner {
                 state,
                 groups,
@@ -1791,9 +1902,9 @@ impl NemoClient {
                 call_peer,
                 call_connected,
                 group_discovery_at,
-                gossip_sent,
                 pending_names,
                 mailbox_retries,
+                vault,
                 ..
             } = &mut *inner;
             let session = match state {
@@ -1806,6 +1917,11 @@ impl NemoClient {
             let _ = block_on(session.pump_cover());
             let rows = block_on(session.fetch_mailbox())?;
             let mut ack_needed = false;
+            // FFI H-1: collect acks/gossip and send them only AFTER the durable
+            // persist below — each send snapshots the home cursor, which must not
+            // outrun the inbox rows this fetch is saving.
+            let mut acks: HashMap<[u8; KEY_LEN], u64> = HashMap::new();
+            let mut gossip: Vec<[u8; KEY_LEN]> = Vec::new();
             let mut new_rows = if rows.is_empty() {
                 Vec::new()
             } else {
@@ -1868,9 +1984,6 @@ impl NemoClient {
                         }
                     }
                 }
-                session.cursor = ack_upto;
-                let mut gossip = Vec::new();
-                let mut acks: HashMap<[u8; KEY_LEN], u64> = HashMap::new();
                 for row in &rows {
                     if row.seq > ack_upto {
                         continue;
@@ -2133,6 +2246,7 @@ impl NemoClient {
                                         AppBody::CallRinging { call_id },
                                         "call_ringing",
                                         now_unix(),
+                                        vault.as_ref(),
                                         false,
                                     );
                                 }
@@ -2293,7 +2407,35 @@ impl NemoClient {
                     }
                 }
 
+                // FFI H-1: advance the cursor only now, after the decrypt loop's
+                // sends (which snapshotted the OLD cursor); the next persist stores
+                // the inbox rows and this advanced cursor together, atomically.
+                session.cursor = ack_upto;
                 ack_needed = ack_upto > last_acked;
+                new_rows
+            };
+            new_rows.extend(idle_maintenance(
+                session,
+                groups,
+                inbox,
+                next_seq,
+                group_discovery_at,
+            )?);
+            (new_rows, ack_needed, acks, gossip)
+        };
+        persist(&inner)?;
+        // FFI H-1: inbox rows and the advanced cursor are durable now; only now
+        // send acks/gossip — each snapshots the home cursor via persist_home, so
+        // doing it before the persist above could store a cursor ahead of rows a
+        // crash would then drop.
+        {
+            let Inner {
+                state,
+                gossip_sent,
+                vault,
+                ..
+            } = &mut *inner;
+            if let Some(ClientState::Registered(session)) = state {
                 let now = now_unix();
                 for (peer, upto) in acks {
                     if !session.contacts.contains_key(&peer) {
@@ -2307,28 +2449,20 @@ impl NemoClient {
                         },
                         body: AppBody::ProtocolAck { upto },
                     }) {
-                        let _ = block_on(session.send_to(&peer, TtlBucket::DEFAULT, &bytes, now));
+                        let _ = send_to_safe(
+                            session, &peer, TtlBucket::DEFAULT, &bytes, now, vault.as_ref(),
+                        );
                     }
                 }
                 for peer in gossip {
                     if !session.contacts.contains_key(&peer) {
                         continue;
                     }
-                    let _ = send_own_contact_capability(session, peer, now);
-                    let _ = send_cached_binding_gossip(session, gossip_sent, peer, now);
+                    let _ = send_own_contact_capability(session, peer, now, vault.as_ref());
+                    let _ = send_cached_binding_gossip(session, gossip_sent, peer, now, vault.as_ref());
                 }
-                new_rows
-            };
-            new_rows.extend(idle_maintenance(
-                session,
-                groups,
-                inbox,
-                next_seq,
-                group_discovery_at,
-            )?);
-            (new_rows, ack_needed)
-        };
-        persist(&inner)?;
+            }
+        }
         // The server deletes acknowledged rows, so the durable copy must exist
         // first. The saved cursor already skips these rows if the ack is lost,
         // and the next successful ack covers them.
@@ -2399,15 +2533,14 @@ impl NemoClient {
             let cap = block_on(session.mint_contact())?;
             let hpke = session.hpke_public();
             let signing_pk = pending_join.group_signing_public();
-            let proof = if invite.invitee_binding.is_some() {
-                Some(
-                    session
-                        .install
-                        .sign_invitee_proof(invite.group_id, acc.pending_id)?,
-                )
-            } else {
-                None
-            };
+            // Always prove control of our identity key, bound to this group and
+            // pending slot, so the admitter can reject an impersonated credential
+            // even for unbound invites.
+            let proof = Some(
+                session
+                    .install
+                    .sign_invitee_proof(invite.group_id, acc.pending_id)?,
+            );
             let uri = join_request_uri(
                 invite.group_id,
                 acc.pending_id,
@@ -2443,6 +2576,7 @@ impl NemoClient {
                 minted,
                 next_seq,
                 disappear,
+                vault,
                 ..
             } = &mut *inner;
             let session = match state {
@@ -2468,19 +2602,24 @@ impl NemoClient {
             if looked.credential_id != req.credential_id {
                 return Err(CoreError::CredentialIdMismatch.into());
             }
-            if looked.invitee_binding.is_some() {
-                let proof = req.proof.as_ref().ok_or(CoreError::BoundInvite)?;
-                if proof.pending_id != req.pending_id {
-                    return Err(CoreError::BoundInvite.into());
-                }
+            // Every join must prove control of the identity key carried in the
+            // KeyPackage credential, bound to this group and pending slot. Without
+            // this an *unbound* invite would let a joiner put anyone's identity in
+            // the credential and have their group messages attributed to that
+            // victim (impersonation). Bound invites additionally tie the proof to
+            // the specific invitee via the salt.
+            let vk = VerifyingKey::from_bytes(&invitee_pk)
+                .map_err(|_| FfiError::Core("invitee key".into()))?;
+            let proof = req.proof.as_ref().ok_or(CoreError::MissingInviteeProof)?;
+            if proof.group_id != req.group_id || proof.pending_id != req.pending_id {
+                return Err(CoreError::MissingInviteeProof.into());
+            }
+            proof.verify(&vk)?;
+            if let Some(want) = looked.invitee_binding {
                 let salt = looked.salt.ok_or(CoreError::BoundInvite)?;
-                let want = looked.invitee_binding.ok_or(CoreError::BoundInvite)?;
                 if invitee_binding(&invitee_pk, &salt) != want {
                     return Err(CoreError::BoundInvite.into());
                 }
-                let vk = VerifyingKey::from_bytes(&invitee_pk)
-                    .map_err(|_| FfiError::Core("invitee key".into()))?;
-                proof.verify(&vk)?;
             }
             let _ = (minted, req.nonce, req.invitee_binding);
             let g = groups
@@ -2536,7 +2675,7 @@ impl NemoClient {
                     },
                 };
                 if let Ok(ptext) = encode(&msg) {
-                    let _ = block_on(session.send_to(&invitee_id, ttl, &ptext, now_unix()));
+                    let _ = send_to_safe(session, &invitee_id, ttl, &ptext, now_unix(), vault.as_ref());
                 }
             }
         }
@@ -2560,7 +2699,7 @@ impl NemoClient {
     ) -> Result<DisplayRow, FfiError> {
         let mut inner = self.inner.lock().map_err(|_| lock_err())?;
         let now = now_unix();
-        let row = {
+        let (row, group_id, host_cred, body) = {
             let seq = bump_seq(&mut inner.next_seq, &group_id_hex);
             let reply_opt = if reply_to == 0 { None } else { Some(reply_to) };
             let ptext = encode(&AppMessage {
@@ -2580,14 +2719,11 @@ impl NemoClient {
             let g = find_group_mut(groups, &group_id_hex)?;
             refresh_group_members(session, &g.mls)?;
             flush_mls_update(session, g)?;
+            // Advance the MLS ratchet; post only after persisting (below).
             let body = g.mls.encrypt(session.install.mls_provider(), &ptext)?;
-            block_on(session.group_append(
-                g.host.group_id,
-                &g.host.cred,
-                MessageType::MlsApp,
-                body,
-            ))?;
-            DisplayRow {
+            let group_id = g.host.group_id;
+            let host_cred = g.host.cred;
+            let row = DisplayRow {
                 conv_id: group_id_hex,
                 conv_seq: seq,
                 text,
@@ -2605,8 +2741,21 @@ impl NemoClient {
                 sender_id: String::new(),
                 sender_name: String::new(),
             reply_to,
-            }
+            };
+            (row, group_id, host_cred, body)
         };
+        // Persist the advanced MLS ratchet before the ciphertext leaves the
+        // device so a crash can never re-use an MLS generation (nonce reuse).
+        persist(&inner)?;
+        {
+            let Inner { state, .. } = &mut *inner;
+            let session = match state {
+                Some(ClientState::Registered(session)) => session,
+                Some(ClientState::Local(_)) => return Err(CoreError::NotRegistered.into()),
+                None => return Err(FfiError::Core("busy".into())),
+            };
+            block_on(session.group_append(group_id, &host_cred, MessageType::MlsApp, body))?;
+        }
         inner.inbox.push(row.clone());
         persist(&inner)?;
         Ok(row)
@@ -2688,16 +2837,16 @@ impl NemoClient {
         })?;
         {
             let Inner {
-                state, intro_sent, gossip_sent, ..
+                state, intro_sent, gossip_sent, vault, ..
             } = &mut *inner;
             let session = match state {
                 Some(ClientState::Registered(session)) => session,
                 Some(ClientState::Local(_)) => return Err(CoreError::NotRegistered.into()),
                 None => return Err(FfiError::Core("busy".into())),
             };
-            block_on(session.send_attachment(&peer, TtlBucket::DEFAULT, &ptext, now))?;
-            let _ = ensure_intro_sent(session, intro_sent, peer, now);
-            let _ = send_cached_binding_gossip(session, gossip_sent, peer, now);
+            send_attachment_safe(session, &peer, TtlBucket::DEFAULT, &ptext, now, vault.as_ref())?;
+            let _ = ensure_intro_sent(session, intro_sent, peer, now, vault.as_ref());
+            let _ = send_cached_binding_gossip(session, gossip_sent, peer, now, vault.as_ref());
         }
         let Inner {
             inbox, next_seq, ..
@@ -2745,7 +2894,7 @@ impl NemoClient {
             mime: mime.clone(),
             size: bytes.len() as u64,
         };
-        let row = {
+        let (row, mls_group_id, mls_host_cred, mls_body) = {
             let seq = bump_seq(&mut inner.next_seq, &group_id_hex);
             let Inner { state, groups, .. } = &mut *inner;
             let session = match state {
@@ -2781,14 +2930,9 @@ impl NemoClient {
                     fetch_token: Some(token),
                 },
             })?;
+            // Advance the MLS ratchet; post only after persisting (below).
             let body = g.mls.encrypt(session.install.mls_provider(), &ptext)?;
-            block_on(session.group_append(
-                g.host.group_id,
-                &g.host.cred,
-                MessageType::MlsApp,
-                body,
-            ))?;
-            DisplayRow {
+            let row = DisplayRow {
                 conv_id: group_id_hex,
                 conv_seq: seq,
                 text: name.clone(),
@@ -2806,8 +2950,25 @@ impl NemoClient {
                 sender_id: String::new(),
                 sender_name: String::new(),
             reply_to,
-            }
+            };
+            (row, g.host.group_id, g.host.cred, body)
         };
+        // Persist the advanced MLS generation before the ciphertext leaves.
+        persist(&inner)?;
+        {
+            let Inner { state, .. } = &mut *inner;
+            let session = match state {
+                Some(ClientState::Registered(session)) => session,
+                Some(ClientState::Local(_)) => return Err(CoreError::NotRegistered.into()),
+                None => return Err(FfiError::Core("busy".into())),
+            };
+            block_on(session.group_append(
+                mls_group_id,
+                &mls_host_cred,
+                MessageType::MlsApp,
+                mls_body,
+            ))?;
+        }
         inner.inbox.push(row.clone());
         persist(&inner)?;
         Ok(row)
@@ -3087,8 +3248,13 @@ impl NemoClient {
         })?;
         let peer = parse_identity_id(&peer_id_hex)?;
         {
-            let session = inner.registered()?;
-            block_on(session.send_to_now(&peer, invite_ttl_bucket(), &ptext, now))?;
+            let Inner { state, vault, .. } = &mut *inner;
+            let session = match state {
+                Some(ClientState::Registered(session)) => session,
+                Some(ClientState::Local(_)) => return Err(CoreError::NotRegistered.into()),
+                None => return Err(FfiError::Core("busy".into())),
+            };
+            send_to_now_safe(session, &peer, invite_ttl_bucket(), &ptext, now, vault.as_ref())?;
         }
         let call = Arc::new(call);
         inner.live_call = Some(Arc::clone(&call));
@@ -3135,7 +3301,12 @@ impl NemoClient {
         let mut inner = self.inner.lock().map_err(|_| lock_err())?;
         // TURN setup runs unlocked. Cancellation, expiry or another answer
         // can win during that interval. Never resurrect a withdrawn invite.
+        // L-1: re-check calls_allowed after the unlocked TURN setup, as start_call
+        // does — the privacy mode may have switched to High/Maximum during it, and
+        // answering anyway would leak the real IP over TURN.
+        let calls_ok = inner.registered().map(|s| s.calls_allowed()).unwrap_or(false);
         if inner.live_call.is_some()
+            || !calls_ok
             || !inner.pending_invites.get(&call_id_hex).is_some_and(|invite| {
                 invite.peer == pending.peer && invite.expires_at > now
             })
@@ -3159,8 +3330,13 @@ impl NemoClient {
         })?;
         let peer = parse_identity_id(&pending.peer)?;
         {
-            let session = inner.registered()?;
-            block_on(session.send_to_now(&peer, invite_ttl_bucket(), &ptext, now))?;
+            let Inner { state, vault, .. } = &mut *inner;
+            let session = match state {
+                Some(ClientState::Registered(session)) => session,
+                Some(ClientState::Local(_)) => return Err(CoreError::NotRegistered.into()),
+                None => return Err(FfiError::Core("busy".into())),
+            };
+            send_to_now_safe(session, &peer, invite_ttl_bucket(), &ptext, now, vault.as_ref())?;
         }
         inner.pending_invites.remove(&call_id_hex);
         let call = Arc::new(call);
@@ -3344,7 +3520,7 @@ impl NemoClient {
             if upto == 0 {
                 return Ok(());
             }
-            {
+            let (group_id, host_cred, body) = {
                 let Inner { state, groups, .. } = &mut *inner;
                 let session = match state {
                     Some(ClientState::Registered(session)) => session,
@@ -3365,18 +3541,29 @@ impl NemoClient {
                     },
                     body: AppBody::Read { upto },
                 })?;
+                // Advance the MLS ratchet; post only after persisting (below).
                 let body = g.mls.encrypt(session.install.mls_provider(), &ptext)?;
+                (g.host.group_id, g.host.cred, body)
+            };
+            // Persist the advanced MLS generation before the receipt leaves.
+            persist(&inner)?;
+            {
+                let Inner { state, .. } = &mut *inner;
+                let session = match state {
+                    Some(ClientState::Registered(session)) => session,
+                    Some(ClientState::Local(_)) => return Err(CoreError::NotRegistered.into()),
+                    None => return Err(FfiError::Core("busy".into())),
+                };
                 block_on(session.group_append(
-                    g.host.group_id,
-                    &g.host.cred,
+                    group_id,
+                    &host_cred,
                     MessageType::MlsApp,
                     body,
                 ))?;
             }
-            persist(&inner)?;
             return Ok(());
         }
-        {
+        let outer = {
             let Inner { state, .. } = &mut *inner;
             let session = match state {
                 Some(ClientState::Registered(session)) => session,
@@ -3396,13 +3583,23 @@ impl NemoClient {
                 },
                 body: AppBody::Read { upto },
             })?;
-            let outer = block_on(session.install.encrypt_to_mailbox(
+            block_on(session.install.encrypt_to_mailbox(
                 &peer,
                 &dest_hpke,
                 cap,
                 TtlBucket::DEFAULT,
                 &ptext,
-            ))?;
+            ))?
+        };
+        // Persist the advanced 1:1 ratchet before the read receipt leaves.
+        persist(&inner)?;
+        {
+            let Inner { state, .. } = &mut *inner;
+            let session = match state {
+                Some(ClientState::Registered(session)) => session,
+                Some(ClientState::Local(_)) => return Err(CoreError::NotRegistered.into()),
+                None => return Err(FfiError::Core("busy".into())),
+            };
             block_on(session.post_envelope(&outer))?;
         }
         Ok(())
@@ -3724,24 +3921,43 @@ fn transmit_app(
         body,
     })?;
     let ttl = ttl_for(&inner.disappear, conv_id);
-    let Inner { state, groups, .. } = &mut *inner;
-    let session = match state {
-        Some(ClientState::Registered(session)) => session,
-        Some(ClientState::Local(_)) => return Err(CoreError::NotRegistered.into()),
-        None => return Err(FfiError::Core("busy".into())),
-    };
     let id = parse_identity_id(conv_id)?;
-    if groups.iter().any(|g| g.host.group_id == id) {
-        let g = find_group_mut(groups, conv_id)?;
-        let cipher = g.mls.encrypt(session.install.mls_provider(), &ptext)?;
+    let is_group = inner.groups.iter().any(|g| g.host.group_id == id);
+    if is_group {
+        let (group_id, host_cred, cipher) = {
+            let Inner { state, groups, .. } = &mut *inner;
+            let session = match state {
+                Some(ClientState::Registered(session)) => session,
+                Some(ClientState::Local(_)) => return Err(CoreError::NotRegistered.into()),
+                None => return Err(FfiError::Core("busy".into())),
+            };
+            let g = find_group_mut(groups, conv_id)?;
+            // Advance the MLS ratchet; post only after persisting (below).
+            let cipher = g.mls.encrypt(session.install.mls_provider(), &ptext)?;
+            (g.host.group_id, g.host.cred, cipher)
+        };
+        // Persist the advanced MLS generation before the ciphertext leaves.
+        persist(inner)?;
+        let Inner { state, .. } = &mut *inner;
+        let session = match state {
+            Some(ClientState::Registered(session)) => session,
+            Some(ClientState::Local(_)) => return Err(CoreError::NotRegistered.into()),
+            None => return Err(FfiError::Core("busy".into())),
+        };
         block_on(session.group_append(
-            g.host.group_id,
-            &g.host.cred,
+            group_id,
+            &host_cred,
             MessageType::MlsApp,
             cipher,
         ))?;
     } else {
-        block_on(session.send_to(&id, ttl, &ptext, now))?;
+        let Inner { state, vault, .. } = &mut *inner;
+        let session = match state {
+            Some(ClientState::Registered(session)) => session,
+            Some(ClientState::Local(_)) => return Err(CoreError::NotRegistered.into()),
+            None => return Err(FfiError::Core("busy".into())),
+        };
+        send_to_safe(session, &id, ttl, &ptext, now, vault.as_ref())?;
     }
     Ok(())
 }
@@ -4233,7 +4449,9 @@ mod tests {
             req.invitee_binding,
         );
         let denied = carol.admit_join(stripped).unwrap_err();
-        assert!(denied.to_string().to_lowercase().contains("bound"));
+        // The invitee proof is now required and checked first, so a proof-stripped
+        // join is denied for the missing proof (still a denial — the point of the test).
+        assert!(denied.to_string().to_lowercase().contains("proof"));
         carol.admit_join(join).unwrap();
         let _ = bob.fetch_now().unwrap();
         assert_eq!(bob.list_groups().unwrap().len(), 1);
