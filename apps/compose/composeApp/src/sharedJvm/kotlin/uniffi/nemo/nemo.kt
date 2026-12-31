@@ -689,6 +689,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_nemo_ffi_checksum_method_nemoclient_call_view(
     ): Int
+    external fun uniffi_nemo_ffi_checksum_method_nemoclient_contact_fingerprint(
+    ): Int
     external fun uniffi_nemo_ffi_checksum_method_nemoclient_create_group(
     ): Int
     external fun uniffi_nemo_ffi_checksum_method_nemoclient_delete_message(
@@ -836,6 +838,8 @@ internal object UniffiLib {
     external fun uniffi_nemo_ffi_fn_method_nemoclient_call_state(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_nemo_ffi_fn_method_nemoclient_call_view(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_nemo_ffi_fn_method_nemoclient_contact_fingerprint(`ptr`: Long,`peerIdHex`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_nemo_ffi_fn_method_nemoclient_create_group(`ptr`: Long,`nickname`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
@@ -1073,6 +1077,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nemo_ffi_checksum_method_nemoclient_call_view() and 0xFFFF) != 10309) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nemo_ffi_checksum_method_nemoclient_contact_fingerprint() and 0xFFFF) != 8354) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nemo_ffi_checksum_method_nemoclient_create_group() and 0xFFFF) != 7352) {
@@ -1676,6 +1683,14 @@ public interface NemoClientInterface {
     
     fun `callView`(): CallView?
     
+    /**
+     * The safety number for a stored contact, computed from the revocation key
+     * pinned for them, so comparing it out of band authenticates that key
+     * (CARD-1). It matches the contact's own `fingerprint()` only when the
+     * pinned revocation key is genuine.
+     */
+    fun `contactFingerprint`(`peerIdHex`: kotlin.String): kotlin.String
+    
     fun `createGroup`(`nickname`: kotlin.String): kotlin.String
     
     /**
@@ -2031,6 +2046,27 @@ open class NemoClient: Disposable, AutoCloseable, NemoClientInterface
     UniffiLib.uniffi_nemo_ffi_fn_method_nemoclient_call_view(
         it,
         _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * The safety number for a stored contact, computed from the revocation key
+     * pinned for them, so comparing it out of band authenticates that key
+     * (CARD-1). It matches the contact's own `fingerprint()` only when the
+     * pinned revocation key is genuine.
+     */
+    @Throws(FfiException::class)override fun `contactFingerprint`(`peerIdHex`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_nemo_ffi_fn_method_nemoclient_contact_fingerprint(
+        it,
+        
+        FfiConverterString.lower(`peerIdHex`),_status)
 }
     }
     )

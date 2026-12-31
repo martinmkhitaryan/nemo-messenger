@@ -9,6 +9,10 @@ use crate::error::{Result, WireError};
 pub const CONTEXT_PREFIX: &[u8] = b"nemo-v1/";
 
 pub const HOME_SERVER_BINDING: &str = "home-server-binding";
+/// Identity-key signature in a ContactCard binding the identity public key to
+/// the revocation public key, so a card MITM cannot swap the revocation key
+/// without the identity private key (CARD-1).
+pub const CARD_IDENTITY: &str = "card-identity";
 pub const PREKEY: &str = "prekey";
 pub const REVOCATION: &str = "revocation";
 pub const GROUP_INVITE: &str = "group-invite";

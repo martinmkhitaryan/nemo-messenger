@@ -909,6 +909,12 @@ impl<T: HomeTransport> HomeSession<T> {
                 if c.pin.identity_public_key != intro.identity_public_key {
                     return Err(CoreError::IdentityMismatch);
                 }
+                // CARD-1 defense-in-depth: the intro's revocation key is
+                // identity-signed, and there is no revocation-key rotation, so a
+                // pinned revocation key that disagrees with it was never genuine.
+                if c.pin.revocation_public_key != intro.revocation_public_key {
+                    return Err(CoreError::IdentityMismatch);
+                }
                 (
                     hint.unwrap_or_else(|| c.home_origin.clone()),
                     c.pin.revocation_public_key,

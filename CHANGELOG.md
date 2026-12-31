@@ -83,6 +83,9 @@ Messages and groups:
   other messages for a while.
 - The app believes that a contact was revoked only if the contact's own key says
   so. A server could cut off a contact, or have someone removed from a group.
+- The key that can revoke a contact's identity is now tied to their card and shown
+  in the fingerprint. A server could have swapped it, so that revoking a stolen
+  identity would not reach you.
 - Only the founder of a group, or the member itself, can end the delivery to a
   member. Any member could do that.
 

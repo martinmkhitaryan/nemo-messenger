@@ -2673,6 +2673,24 @@ impl NemoClient {
         Ok(inner.install()?.fingerprint())
     }
 
+    /// The safety number for a stored contact, computed from the revocation key
+    /// pinned for them, so comparing it out of band authenticates that key
+    /// (CARD-1). It matches the contact's own `fingerprint()` only when the
+    /// pinned revocation key is genuine.
+    pub fn contact_fingerprint(&self, peer_id_hex: String) -> Result<String, FfiError> {
+        let peer = parse_identity_id(&peer_id_hex)?;
+        let mut inner = self.inner.lock().map_err(|_| lock_err())?;
+        let session = inner.registered()?;
+        let contact = session
+            .contacts
+            .get(&peer)
+            .ok_or(CoreError::UnknownContact)?;
+        Ok(nemo_wire::fingerprint(
+            &peer,
+            &contact.pin.revocation_public_key,
+        ))
+    }
+
     pub fn set_privacy_mode(&self, mode: String) -> Result<(), FfiError> {
         let parsed = match mode.to_ascii_lowercase().as_str() {
             "normal" => PrivacyMode::Normal,
@@ -2869,7 +2887,7 @@ impl NemoClient {
         let card = parse_card(&card_or_uri)?;
         Ok(ContactPreview {
             identity_id_hex: ids::to_hex(&card.identity_id()),
-            fingerprint: nemo_wire::fingerprint(&card.identity_id()),
+            fingerprint: nemo_wire::fingerprint(&card.identity_id(), &card.revocation_public_key),
         })
     }
 

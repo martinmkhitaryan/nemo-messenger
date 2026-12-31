@@ -88,6 +88,8 @@ internal fun rememberGroupMembers(client: NemoClient?, groupId: String?, vararg 
 /** What the panel of one chat shows. */
 internal data class ChatDetailsState(
     val id: String,
+    /** Safety number for a 1:1 contact (identity id and pinned revocation key); empty for groups. */
+    val fingerprint: String,
     val title: String,
     val isGroup: Boolean,
     val nickname: String,
@@ -127,7 +129,7 @@ internal fun ChatDetails(state: ChatDetailsState, actions: ChatDetailsActions, b
                     }
                 }
 
-                DetailsPage.Fingerprint -> SubPage("Fingerprint", back) { FingerprintCard(state.id) }
+                DetailsPage.Fingerprint -> SubPage("Fingerprint", back) { FingerprintCard(state.fingerprint) }
 
                 DetailsPage.Invite -> InvitePeople(state, actions, back)
             }

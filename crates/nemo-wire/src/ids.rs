@@ -23,9 +23,18 @@ pub fn server_id(server_hpke_public_key: &[u8; KEY_LEN]) -> ServerId {
     sha256(server_hpke_public_key)
 }
 
-/// Fingerprint: 64 lowercase hex chars in eight groups of eight, spaces between groups.
-pub fn fingerprint(id: &IdentityId) -> String {
-    let hex = hex_encode(id);
+/// Safety-number input domain tag. v2 covers the identity id AND the revocation
+/// key, so an out-of-band comparison authenticates both (CARD-1).
+const FINGERPRINT_DOMAIN: &[u8] = b"nemo-fingerprint-v2";
+
+/// Fingerprint ("safety number") over the identity id and the revocation key:
+/// 64 lowercase hex chars in eight groups of eight, spaces between groups.
+pub fn fingerprint(id: &IdentityId, revocation_public_key: &[u8; KEY_LEN]) -> String {
+    let mut input = Vec::with_capacity(FINGERPRINT_DOMAIN.len() + ID_LEN + KEY_LEN);
+    input.extend_from_slice(FINGERPRINT_DOMAIN);
+    input.extend_from_slice(id);
+    input.extend_from_slice(revocation_public_key);
+    let hex = hex_encode(&sha256(&input));
     hex.as_bytes()
         .chunks(8)
         .map(|c| std::str::from_utf8(c).expect("hex"))
@@ -108,10 +117,17 @@ mod tests {
     #[test]
     fn fingerprint_groups() {
         let id = [0u8; 32];
-        let fp = fingerprint(&id);
+        let fp = fingerprint(&id, &[0u8; 32]);
         assert_eq!(fp.matches(' ').count(), 7);
         assert_eq!(fp.replace(' ', "").len(), 64);
         assert!(fp.chars().all(|c| c == ' ' || c.is_ascii_hexdigit()));
         assert_eq!(fp, fp.to_ascii_lowercase());
+    }
+
+    #[test]
+    fn fingerprint_covers_revocation_key() {
+        // CARD-1: the safety number must change if the revocation key changes.
+        let id = [1u8; 32];
+        assert_ne!(fingerprint(&id, &[2u8; 32]), fingerprint(&id, &[3u8; 32]));
     }
 }

@@ -203,7 +203,7 @@ impl Installation {
     }
 
     pub fn fingerprint(&self) -> String {
-        fingerprint(&self.identity_id())
+        fingerprint(&self.identity_id(), &self.revocation_public_key)
     }
 
     pub fn verifying_key(&self) -> VerifyingKey {
@@ -356,12 +356,13 @@ impl Installation {
                 signature: [0; 64],
             },
         )?;
-        Ok(ContactCard {
-            identity_public_key: self.identity_public_key(),
-            revocation_public_key: self.revocation_public_key,
+        Ok(ContactCard::signed(
+            &self.identity,
+            self.identity_public_key(),
+            self.revocation_public_key,
             share_token,
             binding,
-        })
+        )?)
     }
 
     /// First contact: resolve the current binding via discovery, then start.

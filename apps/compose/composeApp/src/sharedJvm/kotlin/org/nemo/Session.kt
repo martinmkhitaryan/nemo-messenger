@@ -1083,9 +1083,18 @@ internal fun SessionPane(label: String, vaultDir: File, modifier: Modifier = Mod
                                 }
                                 val detailsPane: @Composable (ChatTarget, Modifier) -> Unit = { target, pane ->
                                     val id = target.id
+                                    var contactFp by remember(id) { mutableStateOf("") }
+                                    if (!target.isGroup) {
+                                        LaunchedEffect(id) {
+                                            contactFp = runCatching {
+                                                withContext(Dispatchers.IO) { c?.contactFingerprint(id).orEmpty() }
+                                            }.getOrDefault("")
+                                        }
+                                    }
                                     ChatDetails(
                                         state = ChatDetailsState(
                                             id = id,
+                                            fingerprint = contactFp,
                                             title = target.title,
                                             isGroup = target.isGroup,
                                             nickname = contacts[id].orEmpty(),

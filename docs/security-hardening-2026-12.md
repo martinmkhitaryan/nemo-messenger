@@ -290,6 +290,52 @@ green (228 tests, no warnings).
   that post without an interleaved persist are test-only. Promoting the tripwire to
   a release `Err` stays the open item under #5 guard promotion.
 
+## Fourth audit round — from-scratch re-review
+
+A whole-codebase re-review (no prior findings assumed) plus a dependency-upgrade
+audit re-confirmed the properties above and surfaced one new client-side gap,
+CARD-1, fixed below on the consensus of two further reviewers.
+
+### CARD-1 — authenticate a contact's revocation key (`nemo-wire`, `nemo-core`, `nemo-ffi`)
+
+A `ContactCard` carried the contact's identity public key (self-authenticating —
+`identity_id = SHA-256(identity_pk)` is the routing address) and, unauthenticated
+beside it, their revocation public key, whose offline secret can retire a stolen
+identity. The home-server binding signs neither key, so a malicious home server or
+a card MITM could keep the identity key (routing unchanged) but swap the revocation
+key for one it controls. The victim pins the attacker's key; if the real identity
+is later stolen and its owner revokes it, the genuine `RevocationStatement` no
+longer matches the pinned key, so the victim keeps trusting the compromised
+identity. `identity_id` and the online capability-intro already bind the revocation
+key, but neither the printed fingerprint nor a card-only exchange did.
+
+Fixed on three independent paths, all landed together (none is complete alone — the
+signature does not survive identity-key compromise, and the fingerprint change only
+helps people who compare out of band):
+
+1. **Card self-signature** (`nemo-wire`): a `ContactCard` now carries `identity_sig`,
+   an Ed25519 signature by the identity key over `(identity_pk, revocation_pk)`,
+   context `"card-identity"`; `ContactCard::verify` checks it, so swapping the
+   revocation key without the identity secret fails verification. (Card cap 400 →
+   480 for the 64-byte signature; a worst-case card is ~401 bytes.)
+2. **Fingerprint fold** (`nemo-wire`, `nemo-ffi`): the safety number is now
+   `SHA-256("nemo-fingerprint-v2" || identity_id || revocation_pk)`, grouped as
+   before, so an out-of-band comparison authenticates the revocation key even under
+   identity-key compromise. A new `contact_fingerprint` FFI method derives a
+   contact's number from the key pinned for them, so chat-details matches their own
+   number only when the pin is genuine. Taken at 0.10.0's clean-database reset — the
+   one moment the number can change with no forced re-verification.
+3. **Intro cross-check** (`nemo-core`): `apply_contact_capability` now rejects
+   (`IdentityMismatch`) a verified capability-intro whose revocation key disagrees
+   with the pinned one (there is no rotation) — defense-in-depth against a pin
+   poisoned on a path that skipped card verification.
+
+`identity_id` and the MLS group credential (derived from the identity key alone)
+are unchanged: the revocation key is folded only into the human-compared
+fingerprint. This closes the contact-card half of the deferred #3 gap (carry the
+revocation key in identity-signed material); discovery-response binding for
+*non-contact* revocations remains the open part.
+
 ## Test/CI coverage gap closed
 
 The `postgres_incremental_persist` driver (the only test gated on

@@ -7,7 +7,9 @@ use crate::ids::{self, copy_fixed, IdentityId, ServerId, KEY_LEN, SIG_LEN};
 use crate::sign;
 use crate::PROTOCOL_VERSION;
 
-pub const CARD_MAX_BYTES: usize = 400;
+// Headroom for the 64-byte identity self-signature (CARD-1): a worst-case card
+// (64-byte host, max-width seq/expiry uints) is ~401 bytes, just over the old 400.
+pub const CARD_MAX_BYTES: usize = 480;
 pub const HOST_MAX_BYTES: usize = 64;
 pub const CLOCK_SKEW_SECS: u64 = 300;
 pub const URI_PREFIX: &str = "nemo:1:";
@@ -88,11 +90,47 @@ pub struct ContactCard {
     pub revocation_public_key: [u8; KEY_LEN],
     pub share_token: [u8; KEY_LEN],
     pub binding: HomeServerBinding,
+    /// Identity-key signature over `(identity_public_key, revocation_public_key)`
+    /// (context [`sign::CARD_IDENTITY`]), so the revocation key cannot be swapped
+    /// without the identity private key (CARD-1).
+    pub identity_sig: [u8; SIG_LEN],
 }
 
 impl ContactCard {
     pub fn identity_id(&self) -> IdentityId {
         ids::identity_id(&self.identity_public_key)
+    }
+
+    /// Bytes the identity key signs to bind its two public keys together (CARD-1).
+    fn identity_signed_payload(
+        identity_public_key: &[u8; KEY_LEN],
+        revocation_public_key: &[u8; KEY_LEN],
+    ) -> Vec<u8> {
+        cbor::encode(&Value::Map(vec![
+            (0, Value::Bytes(identity_public_key.to_vec())),
+            (1, Value::Bytes(revocation_public_key.to_vec())),
+        ]))
+    }
+
+    /// Build a card and sign `(identity_public_key, revocation_public_key)` with
+    /// the identity key, so a swapped revocation key fails [`verify`](Self::verify)
+    /// (CARD-1).
+    pub fn signed(
+        sk: &SigningKey,
+        identity_public_key: [u8; KEY_LEN],
+        revocation_public_key: [u8; KEY_LEN],
+        share_token: [u8; KEY_LEN],
+        binding: HomeServerBinding,
+    ) -> Result<Self> {
+        let payload = Self::identity_signed_payload(&identity_public_key, &revocation_public_key);
+        let identity_sig = sign::sign(sk, sign::CARD_IDENTITY, &payload)?;
+        Ok(Self {
+            identity_public_key,
+            revocation_public_key,
+            share_token,
+            binding,
+            identity_sig,
+        })
     }
 
     pub fn encode(&self) -> Result<Vec<u8>> {
@@ -102,6 +140,7 @@ impl ContactCard {
             (2, Value::Bytes(self.revocation_public_key.to_vec())),
             (3, Value::Bytes(self.share_token.to_vec())),
             (4, self.binding.to_cbor_value()),
+            (5, Value::Bytes(self.identity_sig.to_vec())),
         ]));
         if bytes.len() > CARD_MAX_BYTES {
             return Err(WireError::CardTooLarge);
@@ -125,6 +164,7 @@ impl ContactCard {
             revocation_public_key: copy_fixed(cbor::expect_bytes(cbor::map_get(&m, 2)?)?)?,
             share_token: copy_fixed(cbor::expect_bytes(cbor::map_get(&m, 3)?)?)?,
             binding: HomeServerBinding::from_cbor_value(cbor::map_get(&m, 4)?)?,
+            identity_sig: copy_fixed(cbor::expect_bytes(cbor::map_get(&m, 5)?)?)?,
         })
     }
 
@@ -145,11 +185,18 @@ impl ContactCard {
         Self::decode(&bytes)
     }
 
-    /// Verify binding signature, server_id, host, and expiry. Does not consume the share token.
+    /// Verify the binding signature and the identity self-signature, plus
+    /// server_id, host, and expiry. Does not consume the share token.
     pub fn verify(&self, now_unix: u64) -> Result<()> {
         let pk = VerifyingKey::from_bytes(&self.identity_public_key)
             .map_err(|_| WireError::Signature)?;
-        self.binding.verify(&pk, now_unix)
+        self.binding.verify(&pk, now_unix)?;
+        // CARD-1: the identity key also signs (identity_public_key,
+        // revocation_public_key), so a card MITM cannot swap the revocation key
+        // without the identity private key.
+        let payload =
+            Self::identity_signed_payload(&self.identity_public_key, &self.revocation_public_key);
+        sign::verify(&pk, sign::CARD_IDENTITY, &payload, &self.identity_sig)
     }
 }
 
@@ -184,12 +231,14 @@ mod tests {
             },
         )
         .unwrap();
-        let card = ContactCard {
-            identity_public_key: sk.verifying_key().to_bytes(),
-            revocation_public_key: rev.verifying_key().to_bytes(),
-            share_token: [3u8; 32],
+        let card = ContactCard::signed(
+            &sk,
+            sk.verifying_key().to_bytes(),
+            rev.verifying_key().to_bytes(),
+            [3u8; 32],
             binding,
-        };
+        )
+        .unwrap();
         (sk, card)
     }
 
@@ -231,5 +280,46 @@ mod tests {
         let now = 1_700_000_000;
         let (_sk, card) = sample_card(now);
         assert!(card.verify(now + 3600 + CLOCK_SKEW_SECS + 1).is_err());
+    }
+
+    #[test]
+    fn rejects_tampered_revocation_key() {
+        // CARD-1: a card MITM swaps the revocation key but keeps identity_pk (so
+        // identity_id is unchanged and the add would otherwise succeed). The
+        // identity self-signature no longer matches, so verify fails.
+        let now = 1_700_000_000;
+        let (_sk, mut card) = sample_card(now);
+        card.verify(now).unwrap();
+        card.revocation_public_key = [0xAAu8; 32];
+        assert!(card.verify(now).is_err());
+    }
+
+    #[test]
+    fn card_with_max_host_fits() {
+        // Worst case: a full-length host and max-width seq/expiry uints, plus the
+        // 64-byte identity self-signature, must still fit under CARD_MAX_BYTES.
+        let sk = SigningKey::generate(&mut rand::rng());
+        let hpke = [9u8; 32];
+        let binding = HomeServerBinding::sign(
+            &sk,
+            HomeServerBinding {
+                server_id: ids::server_id(&hpke),
+                server_hpke_public_key: hpke,
+                host: "a".repeat(HOST_MAX_BYTES),
+                seq: u64::MAX,
+                expires_at: u64::MAX,
+                signature: [0; 64],
+            },
+        )
+        .unwrap();
+        let card = ContactCard::signed(
+            &sk,
+            sk.verifying_key().to_bytes(),
+            [7u8; 32],
+            [3u8; 32],
+            binding,
+        )
+        .unwrap();
+        assert!(card.encode().unwrap().len() <= CARD_MAX_BYTES);
     }
 }
