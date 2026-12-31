@@ -26,6 +26,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.test.fail
 
 @RunWith(AndroidJUnit4::class)
 class CallNotificationTest {
@@ -112,10 +113,21 @@ class CallNotificationTest {
             compose.waitUntil(10_000) { store.call.value == null && !shows("Hang up") }
             assertTrue(keyguard.isDeviceLocked)
         } finally {
-            shell("locksettings clear --old $PIN")
+            unlock(keyguard)
+        }
+    }
+
+    /** The tests after this one need an open phone. */
+    private fun unlock(keyguard: KeyguardManager) {
+        val said = listOf("locksettings clear --old $PIN", "locksettings set-disabled true").map(::shell)
+        repeat(40) {
             shell("input keyevent KEYCODE_WAKEUP")
             shell("wm dismiss-keyguard")
+            Thread.sleep(500)
+            if (!keyguard.isKeyguardLocked) return
+            shell("input keyevent KEYCODE_MENU")
         }
+        fail("The phone stays locked: $said")
     }
 
     private fun shows(label: String): Boolean =

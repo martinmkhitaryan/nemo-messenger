@@ -3,8 +3,8 @@ package org.nemo
 import android.os.ParcelFileDescriptor
 import androidx.test.platform.app.InstrumentationRegistry
 
-/** Runs [command] on the phone and waits for its end. */
-internal fun shell(command: String) {
+/** Runs [command] on the phone, waits for its end and returns what it says. */
+internal fun shell(command: String): String {
     val out = InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand(command)
-    ParcelFileDescriptor.AutoCloseInputStream(out).use { it.readBytes() }
+    return ParcelFileDescriptor.AutoCloseInputStream(out).use { it.readBytes().decodeToString().trim() }
 }
