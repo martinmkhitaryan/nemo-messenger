@@ -18,7 +18,9 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -76,7 +78,6 @@ import androidx.compose.ui.unit.toSize
 import androidx.compose.ui.util.lerp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
-import androidx.compose.ui.window.PopupProperties
 import uniffi.nemo.DisplayRow
 import kotlin.math.ceil
 import kotlin.math.roundToInt
@@ -261,12 +262,14 @@ internal fun MessageBubble(
                     }
                     if (menu) {
                         val pillSpot = with(LocalDensity.current) { Offset(28.dp.toPx(), 5.dp.toPx()) }
+                        // The keyboard stays open, and there is no room for the menu behind it.
+                        val keyboard = WindowInsets.ime.getBottom(LocalDensity.current)
                         BubbleMenu(
                             row = row,
                             mine = mine,
                             pills = pills,
                             spaceAbove = windowY,
-                            spaceBelow = (rootHeight - windowY - bubbleHeight).coerceAtLeast(0f),
+                            spaceBelow = (rootHeight - keyboard - windowY - bubbleHeight).coerceAtLeast(0f),
                             onDismiss = { menu = false },
                             onQuickReact = { emoji, from ->
                                 val near = Offset(windowX, windowY + bubbleHeight) + pillSpot
@@ -424,7 +427,7 @@ private fun BubbleMenu(
     Popup(
         popupPositionProvider = place,
         onDismissRequest = onDismiss,
-        properties = PopupProperties(focusable = true, dismissOnBackPress = true, dismissOnClickOutside = true),
+        properties = menuOverKeyboard(),
     ) {
         var shown by remember { mutableStateOf(false) }
         var root by remember { mutableStateOf<LayoutCoordinates?>(null) }

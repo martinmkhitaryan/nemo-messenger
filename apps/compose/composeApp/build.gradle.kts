@@ -12,7 +12,7 @@ plugins {
 }
 
 group = "org.nemo"
-version = "0.10.0"
+version = "0.11.0"
 
 val repoRoot = rootProject.projectDir.parentFile.parentFile
 val ffiDebugDir = repoRoot.resolve("target/debug")
@@ -78,6 +78,9 @@ kotlin {
             dependencies {
                 implementation("net.java.dev.jna:jna:${libs.versions.jna.get()}@aar")
                 implementation(libs.androidx.activity.compose)
+                implementation(libs.androidx.camera.camera2)
+                implementation(libs.androidx.camera.lifecycle)
+                implementation(libs.androidx.camera.view)
                 implementation(libs.androidx.core.ktx)
                 implementation(libs.androidx.work.runtime)
                 implementation(libs.stream.webrtc.android)
@@ -125,7 +128,7 @@ compose.desktop {
             // From `./gradlew suggestRuntimeModules`.
             modules("java.instrument", "jdk.unsupported")
             packageName = if (onMac) "Nemo" else "nemo-messenger"
-            packageVersion = "0.10.0"
+            packageVersion = "0.11.0"
             description = "Nemo Messenger"
             vendor = "Nemo"
             copyright = "Copyright (c) 2026 Martin Mkhitaryan. AGPL-3.0-only."
@@ -136,7 +139,7 @@ compose.desktop {
             }
             macOS {
                 bundleID = "org.nemo.messenger"
-                // macOS does not accept a version that starts with 0: 0.10.0 becomes 1.10.0.
+                // macOS does not accept a version that starts with 0: 0.11.0 becomes 1.11.0.
                 packageVersion = version.toString().replaceFirst(Regex("^0\\."), "1.")
                 minimumSystemVersion = minMacVersion
                 appCategory = "public.app-category.social-networking"

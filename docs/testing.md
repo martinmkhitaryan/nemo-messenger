@@ -131,7 +131,7 @@ On **each** pane:
 1. **Create identity** — passphrase at least 8 characters. Copy says the identity cannot be recovered or exported.
 2. Write down the revocation phrase, then **I wrote it down**.
 3. **Connect to a server** comes next: `https://localhost:8443` → **Connect**. **Not now** skips it; the bar above the chat list and Settings lead back to it.
-4. **+** → **New chat** → **Copy my link** (or show the QR). Settings has the same button.
+4. **+** → **New chat** → **Copy one-time link** (or show the QR). Settings has the same button.
 
 Add the other pane: **+** → **New chat** → **Add by link** → **Paste** with the copied `nemo:1:…` URI (or **Scan QR** and pick a screenshot of the QR). Compare the fingerprint, set a name, **Add**.
 
@@ -178,9 +178,10 @@ source scripts/dev-env.sh
 
 Create / unlock / **Connect** like desktop. Pair with the desktop **Right** pane (or a second emulator).
 
-- **+** → **New chat** → **Add by link** → **Paste**, or **Scan QR**: allow camera, photograph the desktop QR.
+- **+** → **New chat** → **Add by link** → **Paste**, or **Scan QR**: allow camera, point the phone at the desktop QR. It is read without a photo.
 - Compare the fingerprint before **Add**.
 - Allow **Microphone** when calling.
+- In the call, **Speaker** switches between the earpiece and the loudspeaker.
 
 Wipe the vault: uninstall the app, or `adb uninstall org.nemo`.
 

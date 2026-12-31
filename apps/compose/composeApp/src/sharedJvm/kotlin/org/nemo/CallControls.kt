@@ -33,6 +33,8 @@ internal data class CallScreen(
     val sound: CallSound,
     val onAnswer: () -> Unit,
     val onHangUp: () -> Unit,
+    /** A phone is held to the ear, or its loudspeaker is on. */
+    val hasEarpiece: Boolean = isPhone(),
 ) {
     /** Both sides got through. */
     val isOn: Boolean get() = phase == "live"

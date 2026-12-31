@@ -38,15 +38,19 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CallEnd
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
+import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButtonDefaults
@@ -65,6 +69,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -102,6 +107,7 @@ private const val SHRINK_MS = 460
 private val PAGE_FACE = 136.dp
 private val CARD_FACE = 52.dp
 private val CARD_WIDTH = 390.dp
+private val CARD_BUTTON = 48.dp
 
 /** Where the call is on screen: over everything, or a bar above the chats. A wide window has a card instead. */
 @Stable
@@ -305,45 +311,51 @@ private fun PageButtons(call: CallScreen, arrive: Arrival, modifier: Modifier) {
         translationY = (1f - at.value) * 130.dp.toPx()
     }
     AnimatedContent(
-        targetState = call.phase,
+        targetState = call.phase == "ringing",
         modifier = modifier,
         transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(180)) },
         contentAlignment = Alignment.Center,
         label = "call-buttons",
-    ) { phase ->
-        val size = 72.dp
+    ) { ringing ->
+        val size = if (ringing) 72.dp else 64.dp
+        val width = if (ringing) 300.dp else size * 4 + 84.dp
         Row(
-            Modifier.widthIn(max = 300.dp).fillMaxWidth(),
-            horizontalArrangement = if (phase == "calling") Arrangement.Center else Arrangement.SpaceBetween,
+            Modifier.widthIn(max = width).fillMaxWidth(),
+            horizontalArrangement = if (ringing || call.hasEarpiece) Arrangement.SpaceBetween else Arrangement.SpaceEvenly,
         ) {
-            when (phase) {
-                "ringing" -> {
-                    Labeled("Decline", rising(arrive.left)) { HangUpButton(size, "Decline", call) }
-                    Labeled("Answer", rising(arrive.right)) { AnswerButton(size, call) }
-                }
-
-                "calling" -> Labeled("Cancel", rising(arrive.left)) { HangUpButton(size, "Cancel", call) }
-
-                else -> {
-                    val muted by call.sound.muted.collectAsState()
-                    Labeled(if (muted) "Unmute" else "Mute", rising(arrive.left)) { MuteButton(size, call) }
-                    Labeled("Hang up", rising(arrive.right)) { HangUpButton(size, "Hang up", call) }
-                }
+            if (ringing) {
+                Labeled("Decline", size, rising(arrive.left)) { HangUpButton(size, "Decline", call) }
+                Labeled("Answer", size, rising(arrive.right)) { AnswerButton(size, call) }
+            } else {
+                val muted by call.sound.muted.collectAsState()
+                if (call.hasEarpiece) Labeled("Speaker", size, rising(arrive.left)) { SpeakerButton(size, call) }
+                Labeled("Camera", size, rising(arrive.left), Modifier.alpha(0.5f)) { CameraButton(size) }
+                Labeled(if (muted) "Unmute" else "Mute", size, rising(arrive.right)) { MuteButton(size, call) }
+                Labeled(call.endWord, size, rising(arrive.right)) { HangUpButton(size, call.endWord, call) }
             }
         }
     }
 }
 
+/** Nothing to hang up before the other side answers. */
+private val CallScreen.endWord: String get() = if (isOn) "Hang up" else "Cancel"
+
+/** The word may be wider than the button, and does not move its neighbours then. */
 @Composable
-private fun Labeled(label: String, modifier: Modifier, button: @Composable () -> Unit) {
+private fun Labeled(label: String, size: Dp, modifier: Modifier, word: Modifier = Modifier, button: @Composable () -> Unit) {
     Column(
-        modifier.widthIn(min = 72.dp),
+        modifier.width(size),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         button()
         // A screen reader already hears it from the button.
-        Text(label, Modifier.clearAndSetSemantics {}, style = MaterialTheme.typography.labelLarge)
+        Text(
+            label,
+            word.wrapContentWidth(unbounded = true).clearAndSetSemantics {},
+            style = MaterialTheme.typography.labelLarge,
+            maxLines = 1,
+        )
     }
 }
 
@@ -353,15 +365,33 @@ private fun HangUpButton(size: Dp, label: String, call: CallScreen) =
 
 @Composable
 private fun MuteButton(size: Dp, call: CallScreen) {
-    val scheme = MaterialTheme.colorScheme
     val muted by call.sound.muted.collectAsState()
-    RoundCallButton(
-        size,
-        if (muted) "Unmute" else "Mute",
-        if (muted) Icons.Filled.MicOff else Icons.Filled.Mic,
-        if (muted) scheme.primary else scheme.surfaceVariant,
-        if (muted) scheme.onPrimary else scheme.onSurface,
-    ) { call.sound.muted.value = !muted }
+    SwitchButton(size, if (muted) "Unmute" else "Mute", if (muted) Icons.Filled.MicOff else Icons.Filled.Mic, muted) {
+        call.sound.muted.value = !muted
+    }
+}
+
+@Composable
+private fun SpeakerButton(size: Dp, call: CallScreen) {
+    val on by call.sound.speaker.collectAsState()
+    SwitchButton(size, if (on) "Turn the speaker off" else "Turn the speaker on", Icons.AutoMirrored.Filled.VolumeUp, on) {
+        call.sound.speaker.value = !on
+    }
+}
+
+/** Calls have no picture yet, so it cannot be pressed. */
+@Composable
+private fun CameraButton(size: Dp) {
+    val scheme = MaterialTheme.colorScheme
+    RoundCallButton(size, "Camera", Icons.Filled.Videocam, scheme.surfaceVariant, scheme.onSurface, enabled = false) {}
+}
+
+/** Stands out while it is [on]. */
+@Composable
+private fun SwitchButton(size: Dp, label: String, icon: ImageVector, on: Boolean, onClick: () -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    val color = if (on) scheme.primary else scheme.surfaceVariant
+    RoundCallButton(size, label, icon, color, if (on) scheme.onPrimary else scheme.onSurface, onClick = onClick)
 }
 
 /** Its receiver shakes now and then. */
@@ -467,7 +497,7 @@ private fun BoxScope.Rings(glow: () -> Float) {
 @Composable
 internal fun CallCard(call: CallScreen, modifier: Modifier = Modifier, onOpen: (() -> Unit)? = null) {
     Surface(
-        modifier.widthIn(max = CARD_WIDTH).fillMaxWidth(),
+        modifier.widthIn(max = if (call.hasEarpiece) CARD_WIDTH + CARD_BUTTON else CARD_WIDTH).fillMaxWidth(),
         shape = RoundedCornerShape(28.dp),
         color = MaterialTheme.colorScheme.surface,
         contentColor = MaterialTheme.colorScheme.onSurface,
@@ -489,18 +519,16 @@ internal fun CallCard(call: CallScreen, modifier: Modifier = Modifier, onOpen: (
                 )
                 Text(callStatus(call), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            val size = 50.dp
-            when (call.phase) {
-                "ringing" -> {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                val size = CARD_BUTTON
+                if (call.phase == "ringing") {
                     HangUpButton(size, "Decline", call)
                     AnswerButton(size, call)
-                }
-
-                "calling" -> HangUpButton(size, "Cancel", call)
-
-                else -> {
+                } else {
+                    if (call.hasEarpiece) SpeakerButton(size, call)
+                    CameraButton(size)
                     MuteButton(size, call)
-                    HangUpButton(size, "Hang up", call)
+                    HangUpButton(size, call.endWord, call)
                 }
             }
         }

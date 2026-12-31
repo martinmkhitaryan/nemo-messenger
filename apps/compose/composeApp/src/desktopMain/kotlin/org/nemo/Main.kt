@@ -13,6 +13,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.PopupProperties
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
@@ -148,6 +149,8 @@ actual fun NemoBackHandler(enabled: Boolean, onBack: () -> Unit) {
 }
 
 internal actual fun isPhone(): Boolean = false
+
+internal actual fun menuOverKeyboard() = PopupProperties(focusable = true)
 
 internal actual fun onCallChanged(client: NemoClient, previous: CallView?, next: CallView?) {
     if (next?.phase == "ringing") Ringtone.start(client, next.remainingMillis()) else Ringtone.stop(client)

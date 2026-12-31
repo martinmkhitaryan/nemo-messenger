@@ -64,6 +64,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
@@ -74,6 +75,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
@@ -259,7 +261,7 @@ internal fun ShareQr(uri: String, failed: Boolean, beside: Boolean, onRetry: () 
 @Composable
 private fun ShareCard(state: SettingsState, actions: SettingsActions, beside: Boolean, onFingerprint: () -> Unit) {
     ShareQr(state.shareUri, state.shareFailed, beside, actions.onRetryLink)
-    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+    CardButtons {
         CopyLinkButton(!state.busy, actions.onCopyLink)
         OutlinedButton(
             onClick = onFingerprint,
@@ -271,8 +273,30 @@ private fun ShareCard(state: SettingsState, actions: SettingsActions, beside: Bo
     }
 }
 
+/** Beside each other where the words fit on one line, else below each other and equally wide. */
 @Composable
-internal fun CopyLinkButton(enabled: Boolean, onClick: () -> Unit) = CardButton("Copy my link", enabled, onClick = onClick)
+internal fun CardButtons(buttons: @Composable () -> Unit) = Layout(buttons) { all, room ->
+    val gap = 10.dp.roundToPx()
+    val natural = all.map { it.maxIntrinsicWidth(Constraints.Infinity) }
+    val row = natural.sum() + gap * (all.size - 1)
+    val beside = row <= room.maxWidth
+    val width = if (beside) row else natural.max().coerceAtMost(room.maxWidth)
+    val placed = all.mapIndexed { i, button ->
+        val own = if (beside) natural[i] else width
+        button.measure(Constraints(minWidth = own, maxWidth = own))
+    }
+    val height = if (beside) placed.maxOf { it.height } else placed.sumOf { it.height } + gap * (all.size - 1)
+    layout(width, height) {
+        var at = 0
+        placed.forEach { button ->
+            if (beside) button.placeRelative(at, 0) else button.placeRelative(0, at)
+            at += gap + if (beside) button.width else button.height
+        }
+    }
+}
+
+@Composable
+internal fun CopyLinkButton(enabled: Boolean, onClick: () -> Unit) = CardButton("Copy one-time link", enabled, onClick = onClick)
 
 @Composable
 private fun CardButton(text: String, enabled: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {

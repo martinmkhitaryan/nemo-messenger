@@ -76,6 +76,9 @@ private val LINK = Regex("""nemo(-[gj])?:1:\S+""")
 /** The link in a copied text, which may be a whole message around it. */
 internal fun findLink(text: String?): String = text?.let { LINK.find(it)?.value ?: it.trim() }.orEmpty()
 
+/** A scanner keeps looking until this is true: other codes may be in view as well. */
+internal fun hasLink(text: String): Boolean = LINK.containsMatchIn(text)
+
 internal fun readLink(text: String?, ownFingerprint: String, preview: (String) -> ContactPreview): NemoLink {
     val uri = findLink(text)
     if (uri.isEmpty()) return NemoLink.Unusable("Copy a Nemo link first.")
