@@ -2,6 +2,7 @@
 //! Signaling and DTLS fingerprint binding stay in this crate; TURN is coturn.
 
 use std::env;
+use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -39,18 +40,51 @@ pub struct TurnConfig {
     pub url: String,
     pub username: String,
     pub credential: String,
-    pub bind: String,
+    /// Address to send from. `None` uses the one this machine reaches the relay with.
+    pub bind: Option<String>,
 }
 
 impl TurnConfig {
-    pub fn ice_bind() -> String {
-        env::var("NEMO_ICE_BIND").unwrap_or_else(|_| {
-            if cfg!(target_os = "android") {
-                "0.0.0.0:0".into()
-            } else {
-                "127.0.0.1:0".into()
+    pub fn ice_bind() -> Option<String> {
+        env::var("NEMO_ICE_BIND")
+            .ok()
+            .or_else(|| cfg!(target_os = "android").then(|| "0.0.0.0:0".into()))
+    }
+
+    fn ice_servers(&self) -> Vec<RTCIceServer> {
+        vec![RTCIceServer {
+            urls: vec![self.url.clone()],
+            username: self.username.clone(),
+            credential: self.credential.clone(),
+            ..Default::default()
+        }]
+    }
+
+    /// A loopback socket reaches only a relay on this machine, and any other
+    /// socket does not reach a relay on loopback. The route to the relay decides.
+    async fn local_addrs(&self) -> Result<Vec<String>> {
+        if let Some(bind) = &self.bind {
+            return Ok(vec![bind.clone()]);
+        }
+        let mut addrs = Vec::new();
+        for url in self.ice_servers()[0].urls().map_err(call_err)? {
+            let relays = tokio::net::lookup_host((url.host.as_str(), url.port))
+                .await
+                .map_err(call_err)?;
+            for relay in relays {
+                let Some(addr) = route_to(relay).await else {
+                    continue;
+                };
+                let addr = SocketAddr::new(addr.ip(), 0).to_string();
+                if !addrs.contains(&addr) {
+                    addrs.push(addr);
+                }
             }
-        })
+        }
+        if addrs.is_empty() {
+            return Err(CoreError::Call("no route to the relay".into()));
+        }
+        Ok(addrs)
     }
 
     pub fn from_env() -> Self {
@@ -61,6 +95,14 @@ impl TurnConfig {
             bind: Self::ice_bind(),
         }
     }
+}
+
+/// The local address the system sends from to reach `relay`. Sends nothing.
+async fn route_to(relay: SocketAddr) -> Option<SocketAddr> {
+    let any = if relay.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" };
+    let socket = tokio::net::UdpSocket::bind(any).await.ok()?;
+    socket.connect(relay).await.ok()?;
+    socket.local_addr().ok()
 }
 
 #[derive(Clone, Debug)]
@@ -96,7 +138,7 @@ impl PeerConnectionEventHandler for Handler {
             RTCIceCandidateType::Relay => {
                 if let Ok(init) = event.candidate.to_json() {
                     if let Ok(mut ice) = self.events.ice.lock() {
-                        ice.push(init.candidate);
+                        ice.push(hide_local_addr(&init.candidate));
                     }
                 }
             }
@@ -188,12 +230,7 @@ impl Call {
         let registry =
             register_default_interceptors(Registry::new(), &mut media_engine).map_err(call_err)?;
         let config = RTCConfigurationBuilder::new()
-            .with_ice_servers(vec![RTCIceServer {
-                urls: vec![turn.url.clone()],
-                username: turn.username.clone(),
-                credential: turn.credential.clone(),
-                ..Default::default()
-            }])
+            .with_ice_servers(turn.ice_servers())
             .with_ice_transport_policy(RTCIceTransportPolicy::Relay)
             .build();
         let audio = AudioEngine::new(cbr)?;
@@ -214,7 +251,7 @@ impl Call {
             .with_media_engine(media_engine)
             .with_interceptor_registry(registry)
             .with_handler(handler)
-            .with_udp_addrs(vec![turn.bind.clone()])
+            .with_udp_addrs(turn.local_addrs().await?)
             .build()
             .await
             .map_err(call_err)?;
@@ -289,6 +326,7 @@ impl Call {
             .await
             .ok_or_else(|| CoreError::Call("missing local SDP".into()))?
             .sdp;
+        let sdp = hide_local_addr(&sdp);
         let dtls_fp = fingerprint_from_sdp(&sdp)?;
         let ice_len = ice.len();
         Ok(Self {
@@ -449,6 +487,29 @@ impl Call {
     }
 }
 
+/// A relay candidate also names the local address it was made from. The other
+/// side does not need it (RFC 8839 allows zeros), so it stays here.
+fn hide_local_addr(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut prev = "";
+    for piece in text.split_inclusive([' ', '\r', '\n']) {
+        let word = piece.trim_end();
+        match prev {
+            "raddr" => {
+                out.push_str(if word.contains(':') { "::" } else { "0.0.0.0" });
+                out.push_str(&piece[word.len()..]);
+            }
+            "rport" => {
+                out.push('0');
+                out.push_str(&piece[word.len()..]);
+            }
+            _ => out.push_str(piece),
+        }
+        prev = word;
+    }
+    out
+}
+
 async fn add_ice(pc: &dyn PeerConnection, ice: &[String]) -> Result<()> {
     reject_direct_ice(ice)?;
     for candidate in ice {
@@ -594,18 +655,56 @@ mod tests {
         assert!(matches!(encode(&msg), Err(CoreError::DirectIceForbidden)));
     }
 
-    fn docker_coturn() -> Option<(String, String)> {
-        let name = format!("nemo-turn-{}", std::process::id());
+    fn turn_at(url: &str) -> TurnConfig {
+        TurnConfig {
+            url: url.into(),
+            username: "nemo".into(),
+            credential: "nemo".into(),
+            bind: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn sends_from_the_address_that_reaches_the_relay() {
+        for url in ["turn:127.0.0.1:3478", "turn:127.0.0.1:3478?transport=udp"] {
+            assert_eq!(turn_at(url).local_addrs().await.unwrap(), ["127.0.0.1:0"]);
+        }
+        // Documentation address (RFC 5737). Without a network there is no route.
+        if let Ok(addrs) = turn_at("turn:192.0.2.1:3478").local_addrs().await {
+            assert_eq!(addrs.len(), 1);
+            let addr: SocketAddr = addrs[0].parse().unwrap();
+            assert!(!addr.ip().is_loopback() && !addr.ip().is_unspecified());
+        }
+        let mut fixed = turn_at("turn:192.0.2.1:3478");
+        fixed.bind = Some("127.0.0.1:0".into());
+        assert_eq!(fixed.local_addrs().await.unwrap(), ["127.0.0.1:0"]);
+    }
+
+    #[test]
+    fn the_local_address_stays_out_of_the_signal() {
+        let line = |raddr: &str, rport: &str| {
+            let relay = "a=candidate:1 1 udp 9 192.0.2.7 49160 typ relay";
+            format!("{relay} raddr {raddr} rport {rport}\r\na=mid:0\r\n")
+        };
+        assert_eq!(hide_local_addr(&line("10.1.2.3", "50123")), line("0.0.0.0", "0"));
+        assert_eq!(hide_local_addr(&line("2001:db8::5", "50123")), line("::", "0"));
+        let candidate = "candidate:1 1 udp 9 192.0.2.7 49160 typ relay raddr 10.1.2.3 rport 50123";
+        assert!(hide_local_addr(candidate).ends_with("raddr 0.0.0.0 rport 0"));
+        assert_eq!(hide_local_addr("v=0\r\ns=- 1 2\r\n"), "v=0\r\ns=- 1 2\r\n");
+    }
+
+    /// A coturn on this machine's loopback (`host`), or on an address of its own (`bridge`).
+    fn docker_coturn(network: &str) -> Option<(String, String)> {
+        let name = format!("nemo-turn-{network}-{}", std::process::id());
         let port = 13_478u16;
+        let listen: &[&str] = if network == "host" {
+            &["--listening-ip=127.0.0.1", "--relay-ip=127.0.0.1", "--external-ip=127.0.0.1"]
+        } else {
+            &["--listening-ip=0.0.0.0"]
+        };
         let ok = std::process::Command::new("docker")
+            .args(["run", "-d", "--rm", "--network", network, "--name", &name])
             .args([
-                "run",
-                "-d",
-                "--rm",
-                "--network",
-                "host",
-                "--name",
-                &name,
                 "coturn/coturn:4.6-alpine",
                 "-n",
                 "--log-file=stdout",
@@ -617,14 +716,12 @@ mod tests {
                 "--no-cli",
                 "--no-tls",
                 "--no-dtls",
-                "--listening-ip=127.0.0.1",
-                "--relay-ip=127.0.0.1",
-                "--external-ip=127.0.0.1",
                 "--min-port=49152",
                 "--max-port=49160",
                 "--fingerprint",
                 "--allow-loopback-peers",
             ])
+            .args(listen)
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .status()
@@ -634,42 +731,61 @@ mod tests {
             return None;
         }
         std::thread::sleep(Duration::from_secs(2));
-        // Host networking ends at Docker's virtual machine on macOS and Windows.
-        if !cfg!(target_os = "linux") && !answers_stun(port) {
+        let host = if network == "host" {
+            "127.0.0.1".into()
+        } else {
+            container_ip(&name)
+        };
+        // Docker's networks end at its virtual machine on macOS and Windows.
+        if !cfg!(target_os = "linux") && !answers_stun(&host, port) {
             let _ = std::process::Command::new("docker")
                 .args(["rm", "-f", &name])
                 .status();
             return None;
         }
-        Some((format!("turn:127.0.0.1:{port}"), name))
+        Some((format!("turn:{host}:{port}"), name))
     }
 
-    fn answers_stun(port: u16) -> bool {
+    fn container_ip(name: &str) -> String {
+        let format = "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}";
+        let out = std::process::Command::new("docker")
+            .args(["inspect", "-f", format, name])
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    }
+
+    fn answers_stun(host: &str, port: u16) -> bool {
         let binding_request = [
             0x00, 0x01, 0x00, 0x00, 0x21, 0x12, 0xA4, 0x42, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12,
         ];
-        let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let socket = std::net::UdpSocket::bind("0.0.0.0:0").unwrap();
         socket
             .set_read_timeout(Some(Duration::from_secs(1)))
             .unwrap();
         socket
-            .send_to(&binding_request, ("127.0.0.1", port))
+            .send_to(&binding_request, (host, port))
             .is_ok()
             && socket.recv(&mut [0u8; 512]).is_ok()
     }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn relayed_audio_through_local_coturn() {
-        let Some((url, name)) = docker_coturn() else {
-            eprintln!("skip I9 relay test: docker/coturn unavailable");
+        relayed_audio("host").await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn relayed_audio_through_a_relay_on_another_address() {
+        relayed_audio("bridge").await;
+    }
+
+    async fn relayed_audio(network: &str) {
+        let Some((url, name)) = docker_coturn(network) else {
+            eprintln!("skip I9 relay test ({network}): docker/coturn unavailable");
             return;
         };
-        let turn = TurnConfig {
-            url,
-            username: "nemo".into(),
-            credential: "nemo".into(),
-            bind: "127.0.0.1:0".into(),
-        };
+        let mut turn = turn_at(&url);
+        turn.bind = TurnConfig::ice_bind();
         let result = async {
             let caller = Call::offer(&turn).await?;
             let callee = Call::answer(&turn, caller.local()).await?;

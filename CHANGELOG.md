@@ -42,6 +42,8 @@ versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   back and moved up again.
 - In a chat that was scrolled up a little, a new message made everything jump. The
   "Unread messages" line jumped as well.
+- Calls did not connect in the Mac, Linux and Windows apps when the server was on
+  another computer.
 - The server could not save any more when more than about 10,000 messages were
   waiting for other servers.
 - A server at `[::1]` was treated as a remote one, and needed Tor in High and
@@ -57,6 +59,8 @@ Privacy:
   requests went out without Tor until the mode was chosen again.
 - Changing to High or Maximum privacy during a call ends the call. Answering checks
   the mode once more before any sound is sent.
+- A call told the other person the address your device has in its own network, on
+  Android. It does not leave the device any more.
 
 Messages and groups:
 

@@ -199,7 +199,7 @@ adb devices   # must show 'device'
 
 On the phone, Settings → **Server address** `https://<LAN-IP>:8443` → **Connect**. Do not leave `10.0.2.2` (that is emulator-only).
 
-ICE UDP on Android binds `0.0.0.0`. TURN must be the same LAN address you set in `NEMO_TURN_URL` before compose up.
+ICE UDP on Android binds `0.0.0.0`; desktop binds the address it reaches the relay from (`NEMO_ICE_BIND` overrides both). TURN must be the same LAN address you set in `NEMO_TURN_URL` before compose up.
 
 Walk the same checklist as desktop: register, 1:1 text, group invite→accept→admit, then a live call with the mic.
 

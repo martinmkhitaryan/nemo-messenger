@@ -5780,8 +5780,8 @@ mod tests {
         let _ = fs::remove_dir_all(&bob_dir);
     }
 
-    /// Needs a relay. Run with `NEMO_TEST_TURN=1` and the `NEMO_TURN_URL`,
-    /// `NEMO_TURN_SECRET`, and `NEMO_ICE_BIND` of a coturn.
+    /// Needs a relay. Run with `NEMO_TEST_TURN=1` and the `NEMO_TURN_URL` and
+    /// `NEMO_TURN_SECRET` of a coturn.
     #[test]
     fn call_answered_late_has_audio_and_ends_when_the_peer_dies() {
         if std::env::var("NEMO_TEST_TURN").is_err() {
