@@ -78,6 +78,9 @@ kotlin {
             dependencies {
                 implementation("net.java.dev.jna:jna:${libs.versions.jna.get()}@aar")
                 implementation(libs.androidx.activity.compose)
+                implementation(libs.androidx.camera.camera2)
+                implementation(libs.androidx.camera.lifecycle)
+                implementation(libs.androidx.camera.view)
                 implementation(libs.androidx.core.ktx)
                 implementation(libs.androidx.work.runtime)
                 implementation(libs.stream.webrtc.android)

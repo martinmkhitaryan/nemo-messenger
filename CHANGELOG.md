@@ -8,6 +8,21 @@ versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 > All code in this project was written by AI, using
 > Fable 5.1, Sol 5.6, Muse Spark 1.3, Grok 4.6 / 4.7 and Composer 2.5.
 
+## [Unreleased]
+
+### Added
+
+- **Speaker** in a call on the phone, to switch from the earpiece to the loudspeaker.
+- **Camera** in a call. It cannot be pressed yet: calls have no picture so far.
+
+### Changed
+
+- **Scan QR** on the phone reads the code live, as soon as the camera sees it.
+  Before, a photo had to be taken first.
+- **Mute** can be pressed while the other person has not answered yet.
+- **Copy my link** is now **Copy one-time link**. Every press makes a new link, and
+  each link adds one person.
+
 ## [0.10.0] - 2026-12-31
 
 **Not compatible with 0.6.0 and earlier.**

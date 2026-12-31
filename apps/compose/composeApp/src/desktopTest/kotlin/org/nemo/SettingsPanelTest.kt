@@ -1,12 +1,17 @@
 package org.nemo
 
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.Button
+import androidx.compose.material3.Text
 import androidx.compose.ui.ImageComposeScene
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asComposeImageBitmap
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toPixelMap
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.unit.Density
 import org.jetbrains.skia.Bitmap
 import uniffi.nemo.GroupMember
@@ -81,6 +86,32 @@ class SettingsPanelTest {
         assertEquals("You", memberName(GroupMember(id, "c", "", true)))
         assertEquals("Bob", memberName(GroupMember(id, "c", "Bob", false)))
         assertEquals("ababab…", memberName(GroupMember(id, "c", "", false)))
+    }
+
+    @Test
+    fun buttonsGoBelowEachOtherBeforeTheirWordsBreak() {
+        val (link, number) = buttonsIn(400)
+        assertEquals(link.top, number.top)
+        assertTrue(link.right < number.left)
+
+        val (above, below) = buttonsIn(280)
+        assertTrue(above.bottom < below.top)
+        assertEquals(above.width, below.width)
+        assertEquals(link.height, below.height)
+    }
+
+    private fun buttonsIn(width: Int): List<Rect> {
+        val bounds = arrayOf(Rect.Zero, Rect.Zero)
+        val scene = ImageComposeScene(width, 300) {
+            CardButtons {
+                listOf("Copy one-time link", "Fingerprint").forEachIndexed { i, words ->
+                    Button({}, Modifier.onGloballyPositioned { bounds[i] = it.boundsInRoot() }) { Text(words) }
+                }
+            }
+        }
+        scene.render()
+        scene.close()
+        return bounds.toList()
     }
 
     @Test

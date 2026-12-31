@@ -10,6 +10,9 @@ internal class CallSound {
     /** Our microphone sends silence. */
     val muted = MutableStateFlow(false)
 
+    /** The other side comes from the loudspeaker of a phone, not from the earpiece. */
+    val speaker = MutableStateFlow(false)
+
     /** How loud the other side is right now, from 0 to 1. */
     val voice = MutableStateFlow(0f)
 
@@ -25,9 +28,10 @@ internal class CallSound {
         }
     }
 
-    /** The next call starts with the microphone on. */
+    /** The next call starts with the microphone on, at the ear. */
     fun reset() {
         muted.value = false
+        speaker.value = false
         voice.value = 0f
     }
 }

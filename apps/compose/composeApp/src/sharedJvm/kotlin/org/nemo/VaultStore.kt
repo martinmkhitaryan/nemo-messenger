@@ -232,7 +232,8 @@ internal class NemoVaultStore(val vaultDir: File, client: NemoClient) {
                 }
             }
             onCallChanged(c, previous, next)
-            if (previous?.callId != next?.callId) sound.reset()
+            // What was pressed while an outgoing call was set up still counts.
+            if (previous?.callId != next?.callId && next?.phase != "calling") sound.reset()
         }
     }
 
@@ -241,6 +242,7 @@ internal class NemoVaultStore(val vaultDir: File, client: NemoClient) {
         val c = client
         val mine = Dial(peerId)
         if (!currentDial.compareAndSet(null, mine)) return
+        if (call.value == null) sound.reset()
         val wanted = { currentDial.value === mine }
         try {
             // A cancelled call may still be setting up. It has to end first.

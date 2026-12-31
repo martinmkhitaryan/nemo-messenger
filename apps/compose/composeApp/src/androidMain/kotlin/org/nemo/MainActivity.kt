@@ -5,7 +5,6 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.pm.PackageManager
-import android.graphics.BitmapFactory
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -18,16 +17,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
-import androidx.core.content.FileProvider
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.io.File
 
 internal var appContext: Context? = null
@@ -125,55 +119,23 @@ actual fun rememberSaveFile(onResult: (Boolean) -> Unit): (fileName: String, byt
 @Composable
 actual fun rememberScanQr(onText: (String) -> Unit): () -> Unit {
     val ctx = LocalContext.current
-    val scope = rememberCoroutineScope()
     val latest = rememberUpdatedState(onText)
-    // A full picture: the preview thumbnail is too small for a contact card.
-    val file = remember(ctx) { File(ctx.cacheDir, "scan/qr.jpg") }
-    val photo = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { taken ->
-        if (!taken) return@rememberLauncherForActivityResult
-        scope.launch {
-            val text = withContext(Dispatchers.Default) { decodeQrPhoto(file) }
-            file.delete()
-            if (text != null) {
-                latest.value.invoke(text)
-            } else {
-                Toast.makeText(ctx, "No QR code found in the picture", Toast.LENGTH_SHORT).show()
-            }
+    val scan = rememberLauncherForActivityResult(ScanLink) { text -> if (text != null) latest.value(text) }
+    val camera = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) {
+            scan.launch(Unit)
+        } else {
+            Toast.makeText(ctx, "Camera permission is required to scan a code", Toast.LENGTH_SHORT).show()
         }
     }
-    val takePhoto = {
-        file.parentFile?.mkdirs()
-        photo.launch(FileProvider.getUriForFile(ctx, "${ctx.packageName}.scan", file))
-    }
-    val camera = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) takePhoto()
-    }
-    return remember(photo, camera) {
+    return remember(scan, camera) {
         {
             when (ContextCompat.checkSelfPermission(ctx, Manifest.permission.CAMERA)) {
-                PackageManager.PERMISSION_GRANTED -> takePhoto()
+                PackageManager.PERMISSION_GRANTED -> scan.launch(Unit)
                 else -> camera.launch(Manifest.permission.CAMERA)
             }
         }
     }
-}
-
-private const val SCAN_MAX_PX = 2_000
-
-private fun decodeQrPhoto(file: File): String? {
-    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    BitmapFactory.decodeFile(file.path, bounds)
-    val options = BitmapFactory.Options()
-    options.inSampleSize = 1
-    while (maxOf(bounds.outWidth, bounds.outHeight) / options.inSampleSize > SCAN_MAX_PX) {
-        options.inSampleSize *= 2
-    }
-    val bitmap = BitmapFactory.decodeFile(file.path, options) ?: return null
-    val w = bitmap.width
-    val h = bitmap.height
-    val pixels = IntArray(w * h)
-    bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
-    return decodeQrArgb(pixels, w, h)
 }
 
 actual fun defaultHomeUrl(): String = "https://10.0.2.2:8443"

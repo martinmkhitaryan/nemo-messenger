@@ -12,7 +12,9 @@ import uniffi.nemo.ContactPreview
 import java.awt.Canvas
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertTrue
 
 class AddPanelTest {
     private val bob = "nemo:1:aZ09-_#0f0f"
@@ -39,6 +41,14 @@ class AddPanelTest {
         assertEquals(NemoLink.Person(bob, "b0b", "bob"), read("Hi, this is my Nemo:\n$bob\nSee you!"))
         assertEquals(NemoLink.Invite("nemo-g:1:abc"), read("Join us nemo-g:1:abc"))
         assertEquals(NemoLink.Request("nemo-j:1:xyz"), read("Let me in: nemo-j:1:xyz"))
+    }
+
+    @Test
+    fun aScannerWaitsForANemoCode() {
+        assertTrue(hasLink(bob))
+        assertTrue(hasLink("nemo-g:1:abc"))
+        assertFalse(hasLink("https://example.org"))
+        assertFalse(hasLink("WIFI:S:nemo;P:secret;;"))
     }
 
     @Test

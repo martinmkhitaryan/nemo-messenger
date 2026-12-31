@@ -2,6 +2,7 @@ package org.nemo
 
 import android.content.Context
 import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioRecord
@@ -11,6 +12,10 @@ import android.media.audiofx.AcousticEchoCanceler
 import android.media.audiofx.AutomaticGainControl
 import android.media.audiofx.NoiseSuppressor
 import android.os.Process
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import org.webrtc.audio.JavaAudioDeviceModule
 import uniffi.nemo.NemoClient
 import java.util.concurrent.atomic.AtomicBoolean
@@ -29,12 +34,15 @@ internal object CallAudio {
 
     @Volatile private var savedMode: Int = AudioManager.MODE_NORMAL
 
+    @Volatile private var routing: Job? = null
+
     fun start(context: Context, client: NemoClient, sound: CallSound) {
         if (!running.compareAndSet(false, true)) return
         val app = context.applicationContext
         val audio = app.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         savedMode = audio.mode
         audio.mode = AudioManager.MODE_IN_COMMUNICATION
+        routing = CoroutineScope(Dispatchers.Default).launch { sound.speaker.collect { audio.playOnSpeaker(it) } }
         val minRec = AudioRecord.getMinBufferSize(
             SAMPLE_RATE,
             AudioFormat.CHANNEL_IN_MONO,
@@ -161,9 +169,18 @@ internal object CallAudio {
         record = null
         effects.forEach { runCatching { it.close() } }
         effects = emptyList()
+        routing?.cancel()
+        routing = null
         appContext?.let { ctx ->
             val audio = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            audio.clearCommunicationDevice()
             audio.mode = savedMode
         }
     }
+}
+
+/** Off means what the phone picks by itself: a headset that is connected, or the earpiece. */
+private fun AudioManager.playOnSpeaker(on: Boolean) {
+    val speaker = availableCommunicationDevices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+    if (on && speaker != null) setCommunicationDevice(speaker) else clearCommunicationDevice()
 }
