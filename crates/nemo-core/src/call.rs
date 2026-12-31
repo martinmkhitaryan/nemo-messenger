@@ -23,7 +23,7 @@ use webrtc::peer_connection::{
     register_default_interceptors, MediaEngine, PeerConnection, PeerConnectionBuilder,
     PeerConnectionEventHandler, RTCConfigurationBuilder, RTCIceCandidateType,
     RTCIceConnectionState, RTCIceGatheringState, RTCIceServer, RTCIceTransportPolicy,
-    RTCPeerConnectionIceEvent, RTCPeerConnectionState, RTCSessionDescription,
+    RTCPeerConnectionIceEvent, RTCPeerConnectionState, RTCSessionDescription, SettingEngineBuilder,
 };
 
 use crate::app::{random_call_id, reject_direct_ice, CALL_ID_LEN};
@@ -32,6 +32,8 @@ use crate::error::{CoreError, Result};
 
 const OPUS_PT: u8 = 111;
 const MIME_OPUS: &str = "audio/opus";
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
+const CONNECT_INTERVAL: Duration = Duration::from_millis(50);
 /// 20 ms Opus DTX/silence TOC used so tests do not need libopus.
 const OPUS_SILENCE: &[u8] = &[0xF8, 0xFF, 0xFE];
 
@@ -179,7 +181,9 @@ impl PeerConnectionEventHandler for Handler {
                 match ev {
                     TrackRemoteEvent::OnRtpPacket(pkt) => {
                         events.received.fetch_add(1, Ordering::Relaxed);
-                        events.audio.decode_rtp(&pkt.payload);
+                        events
+                            .audio
+                            .receive(pkt.header.sequence_number, &pkt.payload);
                     }
                     TrackRemoteEvent::OnEnded => break,
                     _ => {}
@@ -233,6 +237,15 @@ impl Call {
             .with_ice_servers(turn.ice_servers())
             .with_ice_transport_policy(RTCIceTransportPolicy::Relay)
             .build();
+        // The library would wait two seconds for something better than a relay. It also
+        // tries only five times a second, and stops trying after 1.4 seconds.
+        let no_wait = Some(Duration::ZERO);
+        let tries = CONNECT_TIMEOUT.as_millis() / CONNECT_INTERVAL.as_millis();
+        let settings = SettingEngineBuilder::new()
+            .with_ice_connection_attempts(Some(CONNECT_INTERVAL), Some(tries as u16))
+            .with_relay_acceptance_min_wait(no_wait)
+            .with_prflx_acceptance_min_wait(no_wait)
+            .build();
         let audio = AudioEngine::new(cbr)?;
         let events = Arc::new(CallEvents {
             ice: std::sync::Mutex::new(Vec::new()),
@@ -248,6 +261,7 @@ impl Call {
         });
         let pc = PeerConnectionBuilder::new()
             .with_configuration(config)
+            .with_setting_engine(settings)
             .with_media_engine(media_engine)
             .with_interceptor_registry(registry)
             .with_handler(handler)
@@ -407,7 +421,7 @@ impl Call {
         }
         wait_flag(
             &self.events.connected_done,
-            Duration::from_secs(20),
+            CONNECT_TIMEOUT,
             "ICE connected",
         )
         .await
@@ -439,9 +453,9 @@ impl Call {
         Ok(())
     }
 
-    /// Start desktop cpal capture/playback when a device exists.
-    pub fn start_audio_io(&self) -> bool {
-        self.audio.start_local_io()
+    /// Drop what the microphone recorded while the call was still connecting.
+    pub fn forget_capture(&self) {
+        self.audio.forget_capture();
     }
 
     pub fn push_capture_pcm(&self, samples: &[i16], sample_rate: u32, channels: u32) {
@@ -452,13 +466,13 @@ impl Call {
         self.audio.pull_playback(max_samples as usize)
     }
 
-    /// Encode mic PCM (or zeros) to Opus and write RTP. Used when a capture path is live.
+    /// Send the next `n` frames of the microphone, each as soon as it is recorded.
     pub async fn send_capture_frames(&self, n: usize) -> Result<()> {
         for _ in 0..n {
             if self.events.closed.load(Ordering::SeqCst) {
                 break;
             }
-            let pcm = self.audio.take_capture_frame();
+            let pcm = self.audio.next_capture_frame().await;
             let payload = match self.audio.encode_frame(&pcm) {
                 Ok(bytes) if !bytes.is_empty() => Bytes::from(bytes),
                 _ => Bytes::from_static(OPUS_SILENCE),
@@ -475,7 +489,6 @@ impl Call {
                 .write_sample(self.ssrc, OPUS_PT, &sample, &[])
                 .await
                 .map_err(call_err)?;
-            tokio::time::sleep(Duration::from_millis(20)).await;
         }
         Ok(())
     }
@@ -539,7 +552,7 @@ async fn wait_first_relay(events: &CallEvents, timeout: Duration) -> Result<()> 
         if Instant::now() >= deadline {
             return Err(CoreError::Call("ICE gathering timed out".into()));
         }
-        sleep(Duration::from_millis(50)).await;
+        sleep(Duration::from_millis(10)).await;
     }
 }
 
@@ -549,7 +562,7 @@ async fn wait_flag(flag: &AtomicBool, timeout: Duration, what: &str) -> Result<(
         if Instant::now() >= deadline {
             return Err(CoreError::Call(format!("{what} timed out")));
         }
-        sleep(Duration::from_millis(50)).await;
+        sleep(Duration::from_millis(10)).await;
     }
     Ok(())
 }

@@ -14,6 +14,7 @@ pub mod group;
 pub mod home;
 pub mod identity;
 pub mod mailbox;
+mod playout;
 pub mod privacy;
 mod store;
 mod tor;

@@ -108,7 +108,7 @@ export NEMO_TURN_URL=turn:192.168.1.20:3478
 docker compose -f deploy/compose.yml --profile calls up --build
 ```
 
-Open host firewall TCP **8443**, UDP/TCP **3478**, and UDP **49152–49200**.
+Open host firewall TCP **8443**, UDP/TCP **3478**, and UDP **49152–49200**. A server for many calls uses more relay ports: [`deploy/README.md`](../deploy/README.md).
 
 ---
 

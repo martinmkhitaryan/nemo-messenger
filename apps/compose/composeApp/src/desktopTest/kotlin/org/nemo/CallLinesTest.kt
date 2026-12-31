@@ -70,29 +70,32 @@ class CallLinesTest {
     @Test
     fun muteSendsSilenceAndTheVoiceHasALevel() {
         val recorded = byteArrayOf(0x10, 0x01, 0x20, 0x02)
-        assertContentEquals(shortArrayOf(0x110, 0x220), micSamples(recorded, muted = false))
-        assertContentEquals(shortArrayOf(0, 0), micSamples(recorded, muted = true))
-        assertEquals(0f, voiceLevel(emptyList()))
-        assertEquals(0f, voiceLevel(List(960) { 0 }))
-        assertTrue(voiceLevel(List(960) { 3_000 }) in 0.4f..0.6f)
-        assertEquals(1f, voiceLevel(List(960) { 30_000 }))
+        assertContentEquals(recorded, micSound(recorded, muted = false))
+        assertContentEquals(ByteArray(4), micSound(recorded, muted = true))
+        assertContentEquals(shortArrayOf(0x110, 0x220), pcmSamples(recorded))
+        assertEquals(0f, voiceLevel(byteArrayOf()))
+        assertEquals(0f, voiceLevel(ByteArray(1920)))
+        assertTrue(voiceLevel(loud(3_000)) in 0.4f..0.6f)
+        assertEquals(1f, voiceLevel(loud(30_000)))
         val sound = CallSound()
-        sound.heard(List(960) { 30_000 }, now = 1_000_000_000L)
-        sound.heard(emptyList(), now = 1_100_000_000L)
+        sound.heard(loud(30_000), now = 1_000_000_000L)
+        sound.heard(byteArrayOf(), now = 1_100_000_000L)
         assertEquals(1f, sound.voice.value)
-        sound.heard(emptyList(), now = 1_300_000_000L)
+        sound.heard(byteArrayOf(), now = 1_300_000_000L)
         assertEquals(0f, sound.voice.value)
     }
 
     @Test
     fun theRingtoneIsALoopWithoutClicks() {
         val sound = Ringtone.round()
-        val samples = micSamples(sound, muted = false)
+        val samples = pcmSamples(sound)
         assertEquals(0, sound.size % 4)
         assertTrue(samples.max() in 7_000..9_100)
         // It starts from silence and fades back to it.
         assertTrue(samples.take(3).all { it in -400..400 } && samples.takeLast(500).all { it in -60..60 })
     }
+
+    private fun loud(level: Int) = ByteArray(1920) { i -> (if (i % 2 == 0) level else level shr 8).toByte() }
 
     private fun fold(rows: List<DisplayRow>) = foldCalls(rows, current = null, now = 100_000UL)
 

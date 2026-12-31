@@ -14,9 +14,20 @@ versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - A call shows on the locked phone, with **Answer** and **Decline**. It can be taken
   without unlocking. When it ends only the call page closes, and the phone stays locked.
+- `deploy/compose.server.yml` for a Linux server with many calls at a time. The call
+  relay has 16,384 ports there instead of 49, and a call takes two.
+
+### Changed
+
+- A lost piece of a call is restored from the next packet, or replaced by similar sound.
 
 ### Fixed
 
+- Calls were a second late after a few seconds, with short gaps all the time. The delay is
+  now about 0.15 seconds on a good network. It grows only as far as an uneven network
+  needs, and gets short again by itself. Both sides need the new version for it.
+- After **Answer** it took almost three seconds until both sides heard each other. Now it
+  is less than one.
 - Entering the passphrase while a call was ringing or on lost the call.
 
 ## [0.11.0] - 2026-12-31

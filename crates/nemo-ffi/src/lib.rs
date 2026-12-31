@@ -279,7 +279,7 @@ fn pump_call(call: Arc<Call>) {
             let _ = call.close().await;
             return;
         }
-        let _ = call.start_audio_io();
+        call.forget_capture();
         while !call.is_closed() {
             // A frame can fail while the network is switching.
             if call.send_capture_frames(5).await.is_err() {
@@ -3976,24 +3976,33 @@ impl NemoClient {
             .unwrap_or(0))
     }
 
-    /// 48 kHz PCM from the Android org.webrtc capture path (or tests).
+    /// What the microphone recorded: 16-bit samples, little-endian. Bytes and not
+    /// numbers, because Kotlin gets every number of a list as an object of its own.
     pub fn push_capture_pcm(
         &self,
-        samples: Vec<i16>,
+        pcm: Vec<u8>,
         sample_rate: u32,
         channels: u32,
     ) -> Result<(), FfiError> {
         if let Some(call) = self.audio_call()? {
+            let samples: Vec<i16> = pcm
+                .chunks_exact(2)
+                .map(|b| i16::from_le_bytes([b[0], b[1]]))
+                .collect();
             call.push_capture_pcm(&samples, sample_rate, channels);
         }
         Ok(())
     }
 
-    pub fn pull_playback_pcm(&self, max_samples: u32) -> Result<Vec<i16>, FfiError> {
+    /// What to play next, in the same form. Empty when there is nothing to play.
+    pub fn pull_playback_pcm(&self, max_samples: u32) -> Result<Vec<u8>, FfiError> {
         Ok(self
             .audio_call()?
             .map(|c| c.pull_playback_pcm(max_samples))
-            .unwrap_or_default())
+            .unwrap_or_default()
+            .into_iter()
+            .flat_map(i16::to_le_bytes)
+            .collect())
     }
 
     pub fn inbox(&self) -> Result<Vec<DisplayRow>, FfiError> {
@@ -5837,7 +5846,7 @@ mod tests {
         // Audio does not wait for the engine.
         {
             let _busy = alice.inner.lock().unwrap();
-            alice.push_capture_pcm(vec![0; 960], 48_000, 1).unwrap();
+            alice.push_capture_pcm(vec![0; 1920], 48_000, 1).unwrap();
             alice.pull_playback_pcm(960).unwrap();
         }
 

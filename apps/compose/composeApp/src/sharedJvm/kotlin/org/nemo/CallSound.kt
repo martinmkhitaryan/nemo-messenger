@@ -18,11 +18,11 @@ internal class CallSound {
 
     @Volatile private var heardAt = 0L
 
-    /** [samples] is what just came from the other side. Without any for a moment, they are quiet. */
-    fun heard(samples: List<Short>, now: Long = System.nanoTime()) {
-        if (samples.isNotEmpty()) {
+    /** [pcm] is what just came from the other side. Without any for a moment, they are quiet. */
+    fun heard(pcm: ByteArray, now: Long = System.nanoTime()) {
+        if (pcm.isNotEmpty()) {
             heardAt = now
-            voice.value = voiceLevel(samples)
+            voice.value = voiceLevel(pcm)
         } else if (now - heardAt > QUIET_NANOS) {
             voice.value = 0f
         }
@@ -42,13 +42,14 @@ private const val QUIET_NANOS = 200_000_000L
 private const val LOUD = 6_000.0
 
 /** What the microphone recorded, for the engine. Silence while [muted]: the call itself goes on. */
-internal fun micSamples(data: ByteArray, muted: Boolean): ShortArray {
-    val samples = ShortArray(data.size / 2)
-    if (!muted) ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(samples)
-    return samples
-}
+internal fun micSound(recorded: ByteArray, muted: Boolean): ByteArray = if (muted) ByteArray(recorded.size) else recorded
 
-internal fun voiceLevel(samples: List<Short>): Float {
+/** Sound is 16-bit samples, little-endian, all the way from the microphone to the loudspeaker. */
+internal fun pcmSamples(pcm: ByteArray): ShortArray =
+    ShortArray(pcm.size / 2).also { ByteBuffer.wrap(pcm).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(it) }
+
+internal fun voiceLevel(pcm: ByteArray): Float {
+    val samples = pcmSamples(pcm)
     if (samples.isEmpty()) return 0f
     val power = samples.sumOf { it.toDouble() * it } / samples.size
     return (sqrt(power) / LOUD).toFloat().coerceIn(0f, 1f)
