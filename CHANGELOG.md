@@ -24,9 +24,8 @@ Opens accounts made with 0.5.3, and works together with 0.5.3 apps and servers.
   members, and is the place to invite and remove people.
 - CI runs the PostgreSQL persistence tests. They skipped themselves before,
   because no database was available.
-- The release workflow signs Android APKs with a fixed key when the
-  `ANDROID_KEYSTORE_*` secrets are set (docs/testing.md). Until then, phones
-  refuse to update from one release to the next.
+- Android releases are signed with one permanent key (docs/testing.md), so later
+  versions install over this one and keep the account.
 
 ### Changed
 

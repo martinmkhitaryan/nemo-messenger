@@ -221,7 +221,7 @@ keytool -genkeypair -v -keystore nemo-release.jks -alias nemo -keyalg RSA -keysi
 base64 < nemo-release.jks | tr -d '\n'
 ```
 
-Without the secrets the APKs are signed with a debug key that is new for every release. The first release with the real key also needs one reinstall.
+Without the secrets the release stops. Releases up to 0.5.3 were each signed with a new debug key, so the first release with the real key needs one reinstall.
 
 For a local build, set `NEMO_ANDROID_KEYSTORE` (path), `NEMO_ANDROID_KEYSTORE_PASSWORD`, `NEMO_ANDROID_KEY_ALIAS`, and `NEMO_ANDROID_KEY_PASSWORD`.
 

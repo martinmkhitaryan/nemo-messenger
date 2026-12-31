@@ -2,8 +2,8 @@ name: release
 
 # Builds release artifacts and publishes them on the tag's GitHub Release.
 # Tags look like `v0.4.5`. Android APKs are signed with the key from the
-# ANDROID_KEYSTORE_* secrets (docs/testing.md). Without them each release gets
-# a new debug key, and phones refuse to update from the previous one.
+# ANDROID_KEYSTORE_* secrets (docs/testing.md). Without them the release stops:
+# phones refuse an update that is signed with another key.
 
 on:
   push:
@@ -48,8 +48,8 @@ jobs:
           KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
         run: |
           if [ -z "$KEYSTORE_BASE64" ]; then
-            echo "::warning::ANDROID_KEYSTORE_BASE64 is not set. These APKs cannot update an installed app."
-            exit 0
+            echo "::error::ANDROID_KEYSTORE_BASE64 is not set. These APKs could not update an installed app."
+            exit 1
           fi
           umask 077
           printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
