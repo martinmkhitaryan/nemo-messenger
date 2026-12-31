@@ -8,7 +8,9 @@ versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 > All code in this project was written by AI, using
 > Fable 5.1, Sol 5.6, Muse Spark 1.3, Grok 4.6 / 4.7 and Composer 2.5.
 
-## [Unreleased]
+## [0.11.0] - 2026-12-31
+
+Works together with 0.10.0. The server does not have to be updated.
 
 ### Added
 
@@ -22,6 +24,13 @@ versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Mute** can be pressed while the other person has not answered yet.
 - **Copy my link** is now **Copy one-time link**. Every press makes a new link, and
   each link adds one person.
+
+### Known limits
+
+- **Scan QR** on Mac, Linux and Windows still opens a picture of the code.
+- Android: installs over 0.10.0 and 0.6.0, but not over 0.5.3 and earlier.
+- macOS: the app is not notarized. On the first start, choose **Open Anyway** in
+  **System Settings → Privacy & Security**.
 
 ## [0.10.0] - 2026-12-31
 
