@@ -6,6 +6,9 @@ import java.net.URI
 import java.nio.file.Files
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFails
+import kotlin.test.assertNotSame
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 class ExchangeTest {
@@ -92,6 +95,28 @@ class ExchangeTest {
             proc.destroy()
             proc.waitFor()
         }
+    }
+
+    @Test
+    fun unlockingAgainKeepsTheConnection() {
+        System.setProperty("jna.library.path", File(repoRoot(), "target/debug").absolutePath)
+        val dir = Files.createTempDirectory("nemo-unlock").toFile()
+        val pass = "correct horse"
+        val connected = NemoClient.createAt(dir.absolutePath, pass, ByteArray(0))
+        VaultStores.getOrCreate(dir, connected)
+        try {
+            assertSame(connected, openVault(dir, pass))
+            assertFails { openVault(dir, "wrong horse") }
+            assertSame(connected, VaultStores.findByPath(dir)?.client)
+        } finally {
+            VaultStores.remove(dir)
+        }
+        // Nothing is connected any more, as after a start of the app.
+        val fresh = openVault(dir, pass)
+        assertNotSame(connected, fresh)
+        fresh.close()
+        connected.close()
+        dir.deleteRecursively()
     }
 
     @Test

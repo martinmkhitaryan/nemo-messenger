@@ -1,9 +1,14 @@
 package org.nemo
 
 import android.Manifest
+import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationManager
 import android.app.PendingIntent
+import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.performClick
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.delay
@@ -11,6 +16,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assume.assumeTrue
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import uniffi.nemo.CallView
@@ -23,6 +29,9 @@ import kotlin.test.assertTrue
 
 @RunWith(AndroidJUnit4::class)
 class CallNotificationTest {
+    @get:Rule
+    val compose = createEmptyComposeRule()
+
     private val ctx = InstrumentationRegistry.getInstrumentation().targetContext
     private val invite = CallView("first", "peer", "ringing", (System.currentTimeMillis() / 1000 + 60).toULong())
 
@@ -35,7 +44,7 @@ class CallNotificationTest {
     fun incomingHasSeparateCallSpecificActionsAndTimeout() {
         val incoming = callNotification(ctx, invite, "Ada")
         assertEquals(Notification.CATEGORY_CALL, incoming.category)
-        assertNull(incoming.fullScreenIntent)
+        assertEquals(incoming.contentIntent, incoming.fullScreenIntent)
         assertTrue(incoming.timeoutAfter in 1..60_000L)
         val answer = incoming.button("Answer")
         val decline = incoming.button("Decline")
@@ -58,7 +67,61 @@ class CallNotificationTest {
 
     /** Opt in on a disposable emulator with a TURN-enabled test home. No audible audio assertion. */
     @Test
-    fun notificationButtonsDriveTwoClients() {
+    fun notificationButtonsDriveTwoClients() = twoClients { caller, peer, store ->
+        caller.startCall(peer)
+        store.refresh()
+        val incoming = awaitNotification { it.actions.any { action -> action.title == "Decline" } }
+        incoming.button("Decline").send()
+        withTimeout(10_000) { store.call.first { it == null } }
+        assertTrue(caller.fetchNow().any { it.kind == "call_reject" })
+
+        caller.startCall(peer)
+        store.refresh()
+        val second = awaitNotification { it.contentIntent != incoming.contentIntent }
+        assertNotEquals(incoming.contentIntent, second.contentIntent)
+        second.button("Answer").send()
+        withTimeout(25_000) { store.call.first { it?.phase == "live" } }
+        assertTrue(caller.fetchNow().any { it.kind == "call_answer" })
+        val ongoing = awaitNotification {
+            it.extras.getInt(Notification.EXTRA_CALL_TYPE) == Notification.CallStyle.CALL_TYPE_ONGOING
+        }
+        ongoing.hangUp().send()
+        withTimeout(10_000) { store.call.first { it == null } }
+        assertTrue(caller.fetchNow().any { it.kind == "call_end" })
+    }
+
+    /** The page lies over the lock screen. When the call ends it closes, and the phone is as locked as before. */
+    @Test
+    fun aLockedPhoneShowsOnlyTheCall() = twoClients { caller, peer, store ->
+        val keyguard = ctx.getSystemService(KeyguardManager::class.java)
+        shell("locksettings set-pin $PIN")
+        try {
+            shell("input keyevent KEYCODE_WAKEUP")
+            shell("input keyevent KEYCODE_POWER")
+            compose.waitUntil(20_000) { keyguard.isDeviceLocked }
+            caller.startCall(peer)
+            store.refresh()
+            compose.waitUntil(30_000) { shows("Answer") }
+            assertTrue(keyguard.isDeviceLocked)
+
+            compose.onNodeWithContentDescription("Answer").performClick()
+            compose.waitUntil(25_000) { store.call.value?.phase == "live" && shows("Hang up") }
+            assertTrue(keyguard.isDeviceLocked)
+
+            compose.onNodeWithContentDescription("Hang up").performClick()
+            compose.waitUntil(10_000) { store.call.value == null && !shows("Hang up") }
+            assertTrue(keyguard.isDeviceLocked)
+        } finally {
+            shell("locksettings clear --old $PIN")
+            shell("input keyevent KEYCODE_WAKEUP")
+            shell("wm dismiss-keyguard")
+        }
+    }
+
+    private fun shows(label: String): Boolean =
+        compose.onAllNodesWithContentDescription(label).fetchSemanticsNodes(atLeastOneRootRequired = false).isNotEmpty()
+
+    private fun twoClients(test: suspend (caller: NemoClient, peer: String, callee: NemoVaultStore) -> Unit) {
         val home = InstrumentationRegistry.getArguments().getString("nemoCallHome").orEmpty()
         assumeTrue("Requires a TURN-enabled test home", home.isNotEmpty())
         val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
@@ -77,28 +140,7 @@ class CallNotificationTest {
             callee.register(home)
             val peer = caller.addContact(callee.mintShareUri(), "Callee")
             callee.addContact(caller.mintShareUri(), "Caller")
-            runBlocking {
-                caller.startCall(peer)
-                store.refresh()
-                val incoming = awaitNotification { it.actions.any { action -> action.title == "Decline" } }
-                incoming.button("Decline").send()
-                withTimeout(10_000) { store.call.first { it == null } }
-                assertTrue(caller.fetchNow().any { it.kind == "call_reject" })
-
-                caller.startCall(peer)
-                store.refresh()
-                val second = awaitNotification { it.contentIntent != incoming.contentIntent }
-                assertNotEquals(incoming.contentIntent, second.contentIntent)
-                second.button("Answer").send()
-                withTimeout(25_000) { store.call.first { it?.phase == "live" } }
-                assertTrue(caller.fetchNow().any { it.kind == "call_answer" })
-                val ongoing = awaitNotification {
-                    it.extras.getInt(Notification.EXTRA_CALL_TYPE) == Notification.CallStyle.CALL_TYPE_ONGOING
-                }
-                ongoing.hangUp().send()
-                withTimeout(10_000) { store.call.first { it == null } }
-                assertTrue(caller.fetchNow().any { it.kind == "call_end" })
-            }
+            runBlocking { test(caller, peer, store) }
         } finally {
             clearCallNotifications(ctx)
             VaultStores.remove(dir)
@@ -119,5 +161,9 @@ class CallNotificationTest {
             }
         }
         result
+    }
+
+    private companion object {
+        const val PIN = "1234"
     }
 }

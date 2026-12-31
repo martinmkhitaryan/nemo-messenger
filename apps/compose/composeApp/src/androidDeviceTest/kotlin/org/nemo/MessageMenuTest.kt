@@ -1,6 +1,5 @@
 package org.nemo
 
-import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.view.View
 import android.view.WindowInsets
@@ -20,7 +19,6 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -38,9 +36,7 @@ class MessageMenuTest {
     @Test
     fun theKeyboardStaysOpenWhileReacting() {
         // An emulator may count as having a real keyboard, and then shows none on the screen.
-        val done = InstrumentationRegistry.getInstrumentation().uiAutomation
-            .executeShellCommand("settings put secure show_ime_with_hard_keyboard 1")
-        ParcelFileDescriptor.AutoCloseInputStream(done).use { it.readBytes() }
+        shell("settings put secure show_ime_with_hard_keyboard 1")
         val reactions = mutableListOf<String>()
         compose.setContent {
             view = LocalView.current

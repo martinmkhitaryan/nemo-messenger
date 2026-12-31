@@ -23,8 +23,10 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.platform.LocalView
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -75,12 +77,12 @@ internal fun callNotification(ctx: Context, call: CallView, title: String): Noti
         .setContentIntent(open(Intent.ACTION_VIEW))
         .setOngoing(true)
     if (incoming) {
-        // Android rejects CallStyle without a foreground service or full-screen
-        // intent. Ring before microphone access, without taking over the screen.
+        // On a phone in use Android shows only the notification, otherwise the call page.
         val icon = Icon.createWithResource(ctx, R.drawable.ic_nemo_notify)
         builder.setContentTitle(title)
             .setContentText("Incoming voice call")
             .setTimeoutAfter(call.remainingMillis().coerceAtLeast(1))
+            .setFullScreenIntent(open(Intent.ACTION_VIEW), true)
             .addAction(Notification.Action.Builder(icon, "Decline", stopIntent).build())
             .addAction(Notification.Action.Builder(icon, "Answer", open(ANSWER)).build())
     } else {
@@ -134,25 +136,37 @@ private fun stopFailedCall(ctx: Context, store: NemoVaultStore, call: CallView) 
     }
 }
 
-/** Answer opens a private activity, so permission is requested visibly, not from a receiver. */
+/** Only the call, also on a locked phone. The chats stay closed, before and after it. */
 internal class CallActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        show(answer = intent.action == ANSWER && savedInstanceState == null)
+    }
+
+    /** The page is open already, and Answer was pressed in the notification. */
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        show(answer = intent.action == ANSWER)
+    }
+
+    private fun show(answer: Boolean) {
         val store = activeStore()
         val token = intent.identifier
         if (store == null || token == null || store.call.value?.token() != token) {
             Toast.makeText(this, "Call is no longer available", Toast.LENGTH_SHORT).show()
-            finish()
+            finishAndRemoveTask()
             return
         }
-        val answer = intent.action == ANSWER && savedInstanceState == null
         val theme = loadThemeMode()
         setContent {
             val call by store.call.collectAsState()
             val current = call
             if (current == null || current.token() != token) {
-                LaunchedEffect(Unit) { finish() }
+                LaunchedEffect(Unit) { finishAndRemoveTask() }
             } else {
+                val view = LocalView.current
+                SideEffect { view.keepScreenOn = current.phase == "ringing" }
                 NemoTheme(theme, {}) {
                     CallPage(
                         rememberCallScreen(store, current, autoAnswer = answer) { message ->

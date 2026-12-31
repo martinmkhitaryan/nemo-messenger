@@ -8,6 +8,17 @@ versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 > All code in this project was written by AI, using
 > Fable 5.1, Sol 5.6, Muse Spark 1.3, Grok 4.6 / 4.7 and Composer 2.5.
 
+## [Unreleased]
+
+### Added
+
+- A call shows on the locked phone, with **Answer** and **Decline**. It can be taken
+  without unlocking. When it ends only the call page closes, and the phone stays locked.
+
+### Fixed
+
+- Entering the passphrase while a call was ringing or on lost the call.
+
 ## [0.11.0] - 2026-12-31
 
 Works together with 0.10.0. The server does not have to be updated.

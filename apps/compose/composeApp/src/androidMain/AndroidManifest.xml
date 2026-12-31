@@ -3,6 +3,7 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
@@ -24,10 +25,16 @@
             android:name="org.nemo.ScanActivity"
             android:exported="false"
             android:theme="@android:style/Theme.Material.NoActionBar" />
+        <!-- Over the lock screen. A task of its own, so that the chats do not show when it closes. -->
         <activity
             android:name="org.nemo.CallActivity"
+            android:excludeFromRecents="true"
             android:exported="false"
-            android:theme="@android:style/Theme.Material.NoActionBar" />
+            android:launchMode="singleTask"
+            android:showWhenLocked="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Material.NoActionBar"
+            android:turnScreenOn="true" />
         <receiver android:name="org.nemo.CallActionReceiver" android:exported="false" />
         <service
             android:name="org.nemo.CallService"

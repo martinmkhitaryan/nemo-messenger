@@ -28,11 +28,12 @@ NEMO_LISTEN=0.0.0.0:18787 NEMO_S2S_LISTEN=127.0.0.1:19443 cargo run -p nemo-serv
 cd apps/compose && ./gradlew connectedDebugAndroidTest
 ```
 
-For the optional two-client notification test, use a disposable emulator and a
-test home configured with a working TURN relay reachable from the emulator
-(`NEMO_TURN_URL=turn:10.0.2.2:3478` for a host relay). The test grants the
-test APK notification and microphone access, then dispatches Decline, Answer
-and Hang up from posted notifications. Run from `apps/compose`:
+The two call tests need a disposable emulator and a test home configured with a
+working TURN relay reachable from the emulator (`NEMO_TURN_URL=turn:10.0.2.2:3478`
+for a host relay). CI has one. Without `nemoCallHome` they are skipped. They grant
+the test APK notification and microphone access. One dispatches Decline, Answer and
+Hang up from posted notifications. The other locks the phone with a PIN and takes a
+call over the lock screen. Run from `apps/compose`:
 
 ```sh
 ./gradlew :composeApp:connectedAndroidDeviceTest \
@@ -181,6 +182,7 @@ Create / unlock / **Connect** like desktop. Pair with the desktop **Right** pane
 - **+** → **New chat** → **Add by link** → **Paste**, or **Scan QR**: allow camera, point the phone at the desktop QR. It is read without a photo.
 - Compare the fingerprint before **Add**.
 - Allow **Microphone** when calling.
+- Call the locked phone: the call page shows over the lock screen. After **Hang up** the phone is still locked.
 - In the call, **Speaker** switches between the earpiece and the loudspeaker.
 
 Wipe the vault: uninstall the app, or `adb uninstall org.nemo`.
