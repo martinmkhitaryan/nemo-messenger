@@ -8,7 +8,9 @@ versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 > All code in this project was written by AI, using
 > Fable 5.1, Sol 5.6, Muse Spark 1.3, Grok 4.6 / 4.7 and Composer 2.5.
 
-## [Unreleased]
+## [0.12.0] - 2027-01-01
+
+Works together with 0.11.0 and 0.10.0. The server does not have to be updated.
 
 ### Added
 
@@ -30,6 +32,13 @@ versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Someone who was removed from a group can come back with a new invite. Before, they were
   shown as a member again but got no messages. The fix is needed on the side of the
   person who comes back.
+
+### Known limits
+
+- **Scan QR** on Mac, Linux and Windows still opens a picture of the code.
+- Android: installs over 0.11.0, 0.10.0 and 0.6.0, but not over 0.5.3 and earlier.
+- macOS: the app is not notarized. On the first start, choose **Open Anyway** in
+  **System Settings → Privacy & Security**.
 
 ## [0.11.0] - 2027-01-01
 
