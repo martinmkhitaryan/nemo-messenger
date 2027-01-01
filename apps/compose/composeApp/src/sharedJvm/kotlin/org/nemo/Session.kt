@@ -233,8 +233,8 @@ private fun phaseOrder(p: Phase): Int = when (p) {
     Phase.Home -> 4
 }
 
-private const val SCREEN_SLIDE_MS = 300
-private const val SCREEN_FADE_MS = 220
+internal const val SCREEN_SLIDE_MS = 300
+internal const val SCREEN_FADE_MS = 220
 private const val THREAD_FADE_MS = 180
 private const val LIST_MOVE_MS = 420
 
@@ -1200,6 +1200,7 @@ internal fun SessionPane(label: String, vaultDir: File, modifier: Modifier = Mod
                                     }
                                     FaceFlight(move, faces)
                                 }
+                                KeyboardSettings()
                             }
                         }
                     }

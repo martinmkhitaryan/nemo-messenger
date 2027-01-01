@@ -8,6 +8,34 @@ versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 > All code in this project was written by AI, using
 > Fable 5.1, Opus 4.8 / 5.6, Sol 5.6, Muse Spark 1.3, Grok 4.6 / 4.7 and Composer 2.5.
 
+## [0.16.1] - 2027-01-02
+
+Works together with 0.16.0, 0.15.0, 0.14.0, 0.13.3, 0.13.2, 0.13.1, 0.13.0, 0.12.0, 0.11.0 and
+0.10.0. The server does not have to be updated after 0.16.0.
+
+### Changed
+
+- The sound of a call is chosen with round buttons, like the ones of the call itself. The one
+  that is used stands out.
+- Android: the microphone of wireless earbuds can always be picked. It works only while the
+  call is also heard on them, so the sound moves to them, too.
+- Android: **Loudspeaker** is now called **Speaker**.
+- Android: emoji are on the comma key, as in Gboard. Hold it for them and for the settings of the
+  keyboard, which open above the chat and lead back to it.
+
+### Known limits
+
+- Android: wireless earbuds cannot be only the microphone while the sound is on the phone.
+  Sound on the earbuds with the phone's microphone works.
+- Android: a passphrase with emoji, or with letters that Nemo's keyboard does not have,
+  cannot be typed.
+- Nemo's keyboard has no suggestions, autocorrect or swipe typing.
+- Windows: no camera yet. **Scan QR** opens a picture there.
+- Android: installs over 0.16.0, 0.15.0, 0.14.0, 0.13.3, 0.13.2, 0.13.1, 0.13.0, 0.12.0, 0.11.0,
+  0.10.0 and 0.6.0, but not over 0.5.3 and earlier.
+- macOS: the app is not notarized. On the first start, choose **Open Anyway** in
+  **System Settings → Privacy & Security**.
+
 ## [0.16.0] - 2027-01-01
 
 Works together with 0.15.0, 0.14.0, 0.13.3, 0.13.2, 0.13.1, 0.13.0, 0.12.0, 0.11.0 and 0.10.0.

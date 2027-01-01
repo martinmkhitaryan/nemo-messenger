@@ -114,6 +114,25 @@ class EveryFieldTest {
         }
     }
 
+    /** Above the passphrase there is no way to anything else, and addresses and numbers have no emoji. */
+    @Test
+    fun onlyTextHasMoreOnTheComma() {
+        for (use in FieldUse.entries) {
+            val keys = listOf(KeyPage.Letters, KeyPage.Symbols).flatMap { keyRows(it, KeyboardPrefs(), Shift.Off, use) }.flatMap { it.keys }
+            val more = keys.filter { it.tools.isNotEmpty() }.map { it.text }
+            assertEquals(if (use == FieldUse.Message || use == FieldUse.Name) listOf(",", ",") else emptyList(), more, "$use")
+            assertTrue(keys.none { it.job == KeyJob.Page && it.page == KeyPage.Emoji })
+        }
+    }
+
+    @Test
+    fun holdingGivesWhatTheCornerShows() {
+        for (language in KeyLanguage.entries) {
+            val keys = keyRows(KeyPage.Letters, KeyboardPrefs(language = language), Shift.Off, FieldUse.Message).flatMap { it.keys }
+            keys.filter { it.hint.isNotEmpty() }.forEach { assertEquals(it.hint, it.held.first(), it.text) }
+        }
+    }
+
     /** As wide as on Gboard, whatever is around it. */
     @Test
     fun theSpaceBarIsAsWideAsFourLetters() {

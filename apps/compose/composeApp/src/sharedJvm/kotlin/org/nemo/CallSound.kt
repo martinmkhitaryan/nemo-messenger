@@ -13,7 +13,7 @@ internal class CallSound {
     /** What the other side is heard on. */
     val output = SoundSide()
 
-    val microphone = SoundSide()
+    val microphone = SoundSide(output)
 
     /** How loud the other side is right now, from 0 to 1. */
     val voice = MutableStateFlow(0f)

@@ -46,6 +46,7 @@ class KeyboardOnDeviceTest {
                 CompositionLocalProvider(LocalNemoKeyboard provides keyboard) {
                     KeyboardSurface(Modifier.fillMaxSize()) {
                         NemoKeys(FieldUse.Message) { BasicTextField(text, { text = it }, Modifier.testTag("field")) }
+                        KeyboardSettings()
                     }
                 }
             }
@@ -66,6 +67,14 @@ class KeyboardOnDeviceTest {
             keyboard.typist?.erase()
         }
         compose.runOnIdle { assertEquals("Hi \na", text) }
+
+        // The settings of the keyboard lie above the field, which is still in use after them.
+        compose.runOnIdle { keyboard.press(Key(KeyJob.Settings)) }
+        compose.waitUntil(40_000) { keyboard.covered == 0 }
+        compose.onNodeWithContentDescription("Back").performClick()
+        waitForKeys()
+        press("b")
+        compose.runOnIdle { assertEquals("Hi \nab", text) }
 
         compose.runOnIdle { keyboard.phone = true }
         compose.waitUntil(40_000) { keys().isEmpty() }

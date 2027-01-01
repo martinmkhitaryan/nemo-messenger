@@ -2,12 +2,13 @@ package org.nemo
 
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
-import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -38,7 +39,8 @@ class CreateScreenTest {
         compose.onNodeWithText(CREATE_FOOTNOTE, substring = true).assertIsDisplayed()
         compose.onNodeWithTag("Passphrase (min 8)").performTextInput("short")
         compose.onNodeWithTag("Confirm").performTextInput("short")
-        compose.onNodeWithTag("create-identity").performClick()
+        // Not with a finger: here the phone's own keyboard opens, at any moment, and can move the button away.
+        compose.onNodeWithTag("create-identity").performSemanticsAction(SemanticsActions.OnClick)
         // Cold CI emulators (full boot, software rendering) can take well over
         // 5 s to dispatch the click, run validation and animate the snackbar.
         compose.waitUntil(40_000) {

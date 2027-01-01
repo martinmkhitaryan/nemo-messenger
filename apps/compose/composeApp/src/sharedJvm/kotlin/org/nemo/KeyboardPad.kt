@@ -105,6 +105,9 @@ internal class NemoKeyboard(
     /** The phone's own keyboard was asked for. It stays until the field is left. */
     var phone by mutableStateOf(false)
 
+    /** The keyboard settings are open above the field. It is still in use, and the keyboard comes back after them. */
+    var settings by mutableStateOf(false)
+
     /** Leaves the field, and so closes the keyboard. */
     var hide: () -> Unit = {}
 
@@ -163,6 +166,8 @@ internal class NemoKeyboard(
 
             KeyJob.Hide -> hide()
 
+            KeyJob.Settings -> settings = true
+
             KeyJob.Group -> Unit
         }
     }
@@ -216,7 +221,7 @@ internal fun List<KeySpot>.nearest(x: Float, y: Float): KeySpot? {
 
 /** What a held key offers. [items] are from left to right, or from top to bottom when it is a [list]. */
 internal class KeyMenu(
-    val items: List<String>,
+    val items: List<Key>,
     val left: Float,
     val top: Float,
     val itemWidth: Float,
@@ -272,14 +277,15 @@ internal class KeyTouches(private val scope: CoroutineScope, private val keyboar
 
             key.job == KeyJob.Language -> {
                 val languages = keyboard.shown.languages.sorted().map { it.label }
-                open(touch, if (keyboard.secret) languages else languages + PHONE_KEYBOARD, list = true)
+                val names = if (keyboard.secret) languages else languages + PHONE_KEYBOARD
+                open(touch, names.map { Key(KeyJob.Language, it) }, list = true)
             }
 
-            key.held.isNotEmpty() && !touch.moved -> open(touch, key.held, list = false)
+            key.offers.isNotEmpty() && !touch.moved -> open(touch, key.offers, list = false)
         }
     }
 
-    private fun open(touch: Touch, offers: List<String>, list: Boolean) {
+    private fun open(touch: Touch, offers: List<Key>, list: Boolean) {
         val spot = touch.spot
         val itemWidth = if (list) 190 * unit else maxOf(spot.width, 34 * unit)
         val itemHeight = if (list) 48 * unit else 50 * unit
@@ -289,7 +295,7 @@ internal class KeyTouches(private val scope: CoroutineScope, private val keyboar
         val turned = !list && spot.left + wide > width
         val left = (if (turned) spot.right - wide else spot.left).coerceIn(0f, maxOf(0f, width - wide))
         touch.choice = if (list) {
-            offers.indexOf(keyboard.shown.language.label)
+            offers.indexOfFirst { it.text == keyboard.shown.language.label }
         } else if (turned) {
             offers.lastIndex
         } else {
@@ -335,8 +341,8 @@ internal class KeyTouches(private val scope: CoroutineScope, private val keyboar
         val key = touch.spot.key
         val menu = touch.menu
         when {
-            menu != null && key.job == KeyJob.Language -> choose(menu.items[touch.choice])
-            menu != null -> keyboard.type(menu.items[touch.choice])
+            menu != null && key.job == KeyJob.Language -> choose(menu.items[touch.choice].text)
+            menu != null -> keyboard.press(menu.items[touch.choice])
             key.job == KeyJob.Delete -> Unit
             key.job == KeyJob.Space && touch.steps != 0 -> Unit
             key.job == KeyJob.Group -> onGroup(key.text)

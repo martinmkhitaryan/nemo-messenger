@@ -61,6 +61,13 @@ Where this differs from the decision above, this part counts.
 - **The room below the keys is that of Gboard**, with an arrow that closes the keyboard and a globe for the language. It is left out where the phone has its own three buttons there, and on a low screen. The space bar is as wide as four letters in every field.
 - **The switch for vibration shows the truth.** It is off while the phone does not vibrate at all, and then opens the setting of the phone.
 
+## Amendment 6: emoji on the comma key
+
+- **No key of its own for emoji.** They are on the comma key, where Gboard has them: a small sign above the comma, and holding the key offers them. The last row has the widths of Gboard again in every field.
+- **The settings of the keyboard are offered there too.** They open above the page with the field, which stays as it is, and the keyboard comes back after them.
+- **Only where text is written:** messages and names. The passphrase has no way to the settings, and links and numbers have no emoji.
+- **For TalkBack** both are actions of the comma key, because holding and sliding is not possible with it.
+
 ## Pros
 
 - Removes one exposure vector: Gboard (or any third-party IME) no longer sees plaintext when the built-in is enabled.
@@ -108,3 +115,5 @@ Rejected as the long-term-only answer by the proposer, but retained as the defau
 - 2027-01-01 — Amendment 2: the passphrase has no other keyboard, and its keys light up.
 - 2027-01-01 — Amendment 3: the vibration is a switch.
 - 2027-01-01 — Amendment 4: one setting for the number row.
+- 2027-01-01 — Amendment 5: every text field.
+- 2027-01-02 — Amendment 6: emoji on the comma key.

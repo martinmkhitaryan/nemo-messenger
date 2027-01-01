@@ -108,11 +108,12 @@ internal enum class KeyPage { Letters, Symbols, MoreSymbols, Emoji }
 
 internal enum class Shift { Off, Once, Locked }
 
-internal enum class KeyJob { Type, Space, Shift, Delete, Page, Group, Language, Enter, Hide }
+internal enum class KeyJob { Type, Space, Shift, Delete, Page, Group, Language, Enter, Hide, Settings }
 
 /**
  * One key. [text] is what it types, [held] what it offers when it is held, [hint] the small sign
- * in its corner, and [width] is 1 for a letter.
+ * in its corner, and [width] is 1 for a letter. [tools] are offered too, and the first one is
+ * shown above the text.
  */
 internal data class Key(
     val job: KeyJob,
@@ -121,7 +122,10 @@ internal data class Key(
     val held: List<String> = emptyList(),
     val hint: String = "",
     val page: KeyPage = KeyPage.Letters,
-)
+    val tools: List<Key> = emptyList(),
+) {
+    val offers: List<Key> get() = held.map { Key(KeyJob.Type, it) } + tools
+}
 
 /** [indent] is the free room on each side, in letters. */
 internal class KeyRow(val keys: List<Key>, val indent: Float = 0f, val digits: Boolean = false)
@@ -130,6 +134,9 @@ private const val DIGITS = "1234567890"
 private const val STOP_HELD = "?!:;-'\"()/"
 private const val LINK_STOP_HELD = ":-_/?=&#@"
 private const val ARMENIAN_STOP_HELD = "՞՜՛՝.…?!-"
+
+/** As on Gboard, holding the comma leads to these. */
+private val COMMA_TOOLS = listOf(Key(KeyJob.Page, page = KeyPage.Emoji), Key(KeyJob.Settings))
 
 private val SYMBOLS = listOf(DIGITS, "@#\$_&-+()/", "*\"':;!?")
 private val MORE_SYMBOLS = listOf("~`|•√π÷×§∆", "£¢€¥^°={}\\", "%©®™✓[]")
@@ -186,7 +193,7 @@ private fun symbolRows(rows: List<String>, other: KeyPage): List<KeyRow> = listO
     KeyRow(listOf(Key(KeyJob.Page, width = 1.5f, page = other)) + typing(rows[2]) + Key(KeyJob.Delete, width = 1.5f)),
 )
 
-/** The space bar is as wide as four letters, also with a key for emoji, which takes its room from the others. */
+/** As wide as on Gboard: the space bar is four letters. */
 private fun lastRow(page: KeyPage, language: KeyLanguage, use: FieldUse): List<Key> {
     val link = use == FieldUse.Link
     val stop = if (page == KeyPage.Letters && !link) language.stop else "."
@@ -201,16 +208,14 @@ private fun lastRow(page: KeyPage, language: KeyLanguage, use: FieldUse): List<K
         link && page == KeyPage.Letters -> "/"
         else -> ","
     }
-    val emoji = use == FieldUse.Message || use == FieldUse.Name
-    val small = if (emoji) 0.9f else 1f
-    return listOfNotNull(
-        Key(KeyJob.Page, width = if (emoji) 1.25f else 1.5f, page = if (page == KeyPage.Letters) KeyPage.Symbols else KeyPage.Letters),
-        Key(KeyJob.Type, first, small),
-        if (emoji) Key(KeyJob.Page, width = small, page = KeyPage.Emoji) else null,
-        Key(KeyJob.Language, width = small),
+    val tools = if (first == "," && (use == FieldUse.Message || use == FieldUse.Name)) COMMA_TOOLS else emptyList()
+    return listOf(
+        Key(KeyJob.Page, width = 1.5f, page = if (page == KeyPage.Letters) KeyPage.Symbols else KeyPage.Letters),
+        Key(KeyJob.Type, first, tools = tools),
+        Key(KeyJob.Language),
         Key(KeyJob.Space, " ", width = 4f),
-        if (more) Key(KeyJob.Type, ">", small) else Key(KeyJob.Type, stop, small, held = held.map { it.toString() }),
-        Key(KeyJob.Enter, width = if (emoji) 1.15f else 1.5f),
+        if (more) Key(KeyJob.Type, ">") else Key(KeyJob.Type, stop, held = held.map { it.toString() }),
+        Key(KeyJob.Enter, width = 1.5f),
     )
 }
 

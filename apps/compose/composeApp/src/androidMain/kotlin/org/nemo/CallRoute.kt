@@ -50,21 +50,14 @@ internal class CallRoute(context: Context, private val sound: CallSound, private
 
     private fun look() {
         sound.output.update(outputs().map { (info, id) -> info.toDevice(id) })
-        lookForMicrophones(justConnected = true)
-    }
-
-    /** What was picked stays when the call only moves to other earbuds and back. */
-    private fun lookForMicrophones(justConnected: Boolean) {
-        val heardOn = sound.output.usedNow
         val own = SoundDevice(PHONE_MICROPHONE, PHONE, SoundPlace.Ear)
-        val others = inputs().filter { (info, id) -> info.type !in WIRELESS || id == heardOn?.id }
-        sound.microphone.update(listOf(own) + others.map { (info, id) -> info.toDevice(id) }, justConnected)
+        val others = inputs().map { (info, id) -> info.toDevice(id).copy(onlyIfHeard = info.type in WIRELESS) }
+        sound.microphone.update(listOf(own) + others)
     }
 
     private fun hearOn(device: SoundDevice?) {
         val info = outputs().find { (_, id) -> id == device?.id }?.first
         if (info == null || !audio.setCommunicationDevice(info)) audio.clearCommunicationDevice()
-        lookForMicrophones(justConnected = false)
     }
 
     private fun speakInto(device: SoundDevice?) {
@@ -94,7 +87,7 @@ internal class CallRoute(context: Context, private val sound: CallSound, private
 
     private fun AudioDeviceInfo.toDevice(id: String): SoundDevice = when (type) {
         AudioDeviceInfo.TYPE_BUILTIN_EARPIECE -> SoundDevice(id, PHONE, SoundPlace.Ear)
-        AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> SoundDevice(id, "Loudspeaker", SoundPlace.Loud)
+        AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> SoundDevice(id, "Speaker", SoundPlace.Loud)
         // Android gives a headset without a name the one of the phone.
         else -> SoundDevice(id, productName.toString().takeUnless { it.isBlank() || it == Build.MODEL } ?: "Headset", SoundPlace.Headset)
     }
@@ -107,7 +100,6 @@ internal class CallRoute(context: Context, private val sound: CallSound, private
         /** In the order in which they are shown. */
         val PLACES = mapOf(
             AudioDeviceInfo.TYPE_BUILTIN_EARPIECE to SoundPlace.Ear,
-            AudioDeviceInfo.TYPE_BUILTIN_SPEAKER to SoundPlace.Loud,
             AudioDeviceInfo.TYPE_BLE_HEADSET to SoundPlace.Headset,
             AudioDeviceInfo.TYPE_BLUETOOTH_SCO to SoundPlace.Headset,
             AudioDeviceInfo.TYPE_HEARING_AID to SoundPlace.Headset,
@@ -115,6 +107,7 @@ internal class CallRoute(context: Context, private val sound: CallSound, private
             AudioDeviceInfo.TYPE_WIRED_HEADPHONES to SoundPlace.Headset,
             AudioDeviceInfo.TYPE_USB_HEADSET to SoundPlace.Headset,
             AudioDeviceInfo.TYPE_USB_DEVICE to SoundPlace.Headset,
+            AudioDeviceInfo.TYPE_BUILTIN_SPEAKER to SoundPlace.Loud,
         )
     }
 }
