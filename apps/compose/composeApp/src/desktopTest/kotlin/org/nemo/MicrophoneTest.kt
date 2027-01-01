@@ -1,7 +1,6 @@
 package org.nemo
 
 import java.lang.reflect.Proxy
-import java.util.concurrent.atomic.AtomicBoolean
 import javax.sound.sampled.TargetDataLine
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -31,7 +30,7 @@ class MicrophoneTest {
     private fun record(line: TargetDataLine): List<Long> {
         val start = System.nanoTime()
         val times = mutableListOf<Long>()
-        DesktopCallAudio.eachFrame(line, AtomicBoolean(true)) {
+        eachFrame(line, goesOn = { true }) {
             times += (System.nanoTime() - start) / 1_000_000
             times.size < 50
         }

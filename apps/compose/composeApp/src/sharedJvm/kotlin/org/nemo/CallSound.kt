@@ -10,8 +10,10 @@ internal class CallSound {
     /** Our microphone sends silence. */
     val muted = MutableStateFlow(false)
 
-    /** The other side comes from the loudspeaker of a phone, not from the earpiece. */
-    val speaker = MutableStateFlow(false)
+    /** What the other side is heard on. */
+    val output = SoundSide()
+
+    val microphone = SoundSide()
 
     /** How loud the other side is right now, from 0 to 1. */
     val voice = MutableStateFlow(0f)
@@ -28,10 +30,12 @@ internal class CallSound {
         }
     }
 
-    /** The next call starts with the microphone on, at the ear. */
+    /** The next call starts with the microphone on, and where Nemo thinks best. */
     fun reset() {
         muted.value = false
-        speaker.value = false
+        // What there is stays: the sound of the call may be on already.
+        output.wanted.value = null
+        microphone.wanted.value = null
         voice.value = 0f
     }
 }

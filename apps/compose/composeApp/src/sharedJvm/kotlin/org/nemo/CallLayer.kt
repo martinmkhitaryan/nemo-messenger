@@ -321,14 +321,14 @@ private fun PageButtons(call: CallScreen, arrive: Arrival, modifier: Modifier) {
         val width = if (ringing) 300.dp else size * 4 + 84.dp
         Row(
             Modifier.widthIn(max = width).fillMaxWidth(),
-            horizontalArrangement = if (ringing || call.hasEarpiece) Arrangement.SpaceBetween else Arrangement.SpaceEvenly,
+            horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             if (ringing) {
                 Labeled("Decline", size, rising(arrive.left)) { HangUpButton(size, "Decline", call) }
                 Labeled("Answer", size, rising(arrive.right)) { AnswerButton(size, call) }
             } else {
                 val muted by call.sound.muted.collectAsState()
-                if (call.hasEarpiece) Labeled("Speaker", size, rising(arrive.left)) { SpeakerButton(size, call) }
+                Labeled(if (hasDevices(call)) "Audio" else "Speaker", size, rising(arrive.left)) { SoundButton(size, call) }
                 Labeled("Camera", size, rising(arrive.left), Modifier.alpha(0.5f)) { CameraButton(size) }
                 Labeled(if (muted) "Unmute" else "Mute", size, rising(arrive.right)) { MuteButton(size, call) }
                 Labeled(call.endWord, size, rising(arrive.right)) { HangUpButton(size, call.endWord, call) }
@@ -371,11 +371,30 @@ private fun MuteButton(size: Dp, call: CallScreen) {
     }
 }
 
+/** More to choose from than the earpiece and the loudspeaker of a phone. */
 @Composable
-private fun SpeakerButton(size: Dp, call: CallScreen) {
-    val on by call.sound.speaker.collectAsState()
-    SwitchButton(size, if (on) "Turn the speaker off" else "Turn the speaker on", Icons.AutoMirrored.Filled.VolumeUp, on) {
-        call.sound.speaker.value = !on
+private fun hasDevices(call: CallScreen): Boolean {
+    val outputs by call.sound.output.devices.collectAsState()
+    return !call.hasEarpiece || outputs.any { it.place == SoundPlace.Headset }
+}
+
+@Composable
+private fun SoundButton(size: Dp, call: CallScreen) {
+    val output = call.sound.output
+    val used by output.used.collectAsState(output.usedNow)
+    val wanted by output.wanted.collectAsState()
+    val speaker = Icons.AutoMirrored.Filled.VolumeUp
+    if (hasDevices(call)) {
+        var open by remember { mutableStateOf(false) }
+        val scheme = MaterialTheme.colorScheme
+        RoundCallButton(size, "Audio", used?.icon(speaker) ?: speaker, scheme.surfaceVariant, scheme.onSurface) { open = true }
+        if (open) SoundSheet(call.sound) { open = false }
+    } else {
+        // Before the call has sound it is not known yet what there is.
+        val on = (used?.id ?: wanted) == LOUDSPEAKER
+        SwitchButton(size, if (on) "Turn the speaker off" else "Turn the speaker on", speaker, on) {
+            output.wanted.value = if (on) null else LOUDSPEAKER
+        }
     }
 }
 
@@ -496,7 +515,7 @@ private fun BoxScope.Rings(glow: () -> Float) {
 /** A call in a wide window: the chats stay in view and in use. */
 @Composable
 internal fun CallCard(call: CallScreen, modifier: Modifier = Modifier, onOpen: (() -> Unit)? = null) {
-    val width = if (call.hasEarpiece) CARD_WIDTH + CARD_BUTTON else CARD_WIDTH
+    val width = CARD_WIDTH + CARD_BUTTON
     FloatingCard(call.name, callStatus(call), modifier.widthIn(max = width), onOpen, face = { CallFace(call, CARD_FACE) }) {
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             val size = CARD_BUTTON
@@ -504,7 +523,7 @@ internal fun CallCard(call: CallScreen, modifier: Modifier = Modifier, onOpen: (
                 HangUpButton(size, "Decline", call)
                 AnswerButton(size, call)
             } else {
-                if (call.hasEarpiece) SpeakerButton(size, call)
+                SoundButton(size, call)
                 CameraButton(size)
                 MuteButton(size, call)
                 HangUpButton(size, call.endWord, call)
