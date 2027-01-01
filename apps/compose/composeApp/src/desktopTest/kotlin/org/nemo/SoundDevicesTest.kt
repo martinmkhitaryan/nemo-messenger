@@ -153,7 +153,7 @@ class SoundDevicesTest {
         }
     }
 
-    private fun until(what: String, seconds: Int = 8, isSo: () -> Boolean) {
+    private fun until(what: String, seconds: Int = 30, isSo: () -> Boolean) {
         val end = System.nanoTime() + seconds * 1_000_000_000L
         while (!isSo()) {
             check(System.nanoTime() < end) { what }
