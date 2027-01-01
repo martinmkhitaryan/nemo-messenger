@@ -16,6 +16,9 @@ versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Android: the keyboard for the passphrase has a number row only when **Number row** is on in
+  Settings → Keyboard. It is off at first. Digits are also behind **?123**, or hold a key of
+  the first row.
 - Android: **Vibration** of Nemo's keyboard is a switch. The levels felt the same on some
   phones. Whoever had it off keeps it off.
 

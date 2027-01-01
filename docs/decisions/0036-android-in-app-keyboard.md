@@ -50,6 +50,10 @@ Where this differs from the decision above, this part counts.
 - **A switch in place of the levels.** Phones without the effects that Android names got the same strength for all of them, only 15, 25 or 40 ms long, and that is hard to feel. On is the former Medium.
 - **Off stays off.** All other levels that a phone has stored count as on.
 
+## Amendment 4: one setting for the number row
+
+- **The passphrase follows the setting**, which is off at first. English and Russian always had the row there before. Without it, digits are behind `?123`, or a key of the first row is held.
+
 ## Pros
 
 - Removes one exposure vector: Gboard (or any third-party IME) no longer sees plaintext when the built-in is enabled.
@@ -96,3 +100,4 @@ Rejected as the long-term-only answer by the proposer, but retained as the defau
 - 2027-01-01 — Accepted with Amendment 1.
 - 2027-01-01 — Amendment 2: the passphrase has no other keyboard, and its keys light up.
 - 2027-01-01 — Amendment 3: the vibration is a switch.
+- 2027-01-01 — Amendment 4: one setting for the number row.

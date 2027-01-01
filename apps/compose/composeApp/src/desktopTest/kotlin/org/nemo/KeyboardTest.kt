@@ -80,6 +80,17 @@ class KeyboardTest {
     }
 
     @Test
+    fun theNumberRowIsOffUntilItIsTurnedOn() {
+        for (language in KeyLanguage.entries) {
+            for (secret in listOf(false, true)) {
+                val plain = KeyboardPrefs(language = language)
+                fun rows(prefs: KeyboardPrefs) = keyRows(KeyPage.Letters, prefs, Shift.Off, secret).count { it.digits }
+                assertEquals(listOf(0, 1), listOf(rows(plain), rows(plain.copy(numberRow = true))), "${language.label} $secret")
+            }
+        }
+    }
+
+    @Test
     fun holdingGivesWhatTheCornerShows() {
         for (language in KeyLanguage.entries) {
             val keys = keyRows(KeyPage.Letters, KeyboardPrefs(language = language), Shift.Off, secret = false).flatMap { it.keys }
@@ -252,10 +263,10 @@ class KeyboardTest {
 
     @Test
     fun aPassphraseIsSentWithTheArrow() = bench(secret = true) {
-        type("1", "a")
+        type("b", "a")
         tap(KeyJob.Enter)
         assertEquals(1, done)
-        text("1a")
+        text("ba")
     }
 
     @Test

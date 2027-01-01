@@ -135,7 +135,7 @@ internal fun emojiRow(): KeyRow = KeyRow(
 
 internal fun keyRows(page: KeyPage, prefs: KeyboardPrefs, shift: Shift, secret: Boolean): List<KeyRow> {
     val language = prefs.language
-    val digits = page == KeyPage.Letters && (prefs.numberRow || (secret && language.rows.size < 4))
+    val digits = page == KeyPage.Letters && prefs.numberRow
     val letters = when (page) {
         KeyPage.Symbols -> symbolRows(SYMBOLS, KeyPage.MoreSymbols)
         KeyPage.MoreSymbols -> symbolRows(MORE_SYMBOLS, KeyPage.Symbols)
