@@ -2532,8 +2532,8 @@ private fun ActiveChatThread(
             change(action, onFail = { leaving.remove(key) }) { faded.join() }
         }
         DeleteSheet(
-            onEveryone = { delete { it.deleteMessage(target.id, row.convSeq) } },
-            onMe = { delete { it.deleteMessageForMe(target.id, row.convSeq) } },
+            onEveryone = { delete { it.deleteMessage(target.id, row.convSeq, row.outgoing, row.senderId) } },
+            onMe = { delete { it.deleteMessageForMe(target.id, row.convSeq, row.outgoing, row.senderId) } },
             onClose = { deleteTarget = null },
         )
     }
@@ -2855,23 +2855,7 @@ internal fun applyIncoming(
     for (row in rows) {
         when (row.kind) {
             "removed" -> {
-                messages.removeAll {
-                    it.convId == row.convId &&
-                        (
-                            (it.convSeq == row.target && it.kind != "reaction") ||
-                                (it.kind == "reaction" && it.target == row.target)
-                            )
-                }
-                messages.removeAll {
-                    it.convId == row.convId && it.kind == "deleted" && it.target == row.target
-                }
-                for (i in messages.indices) {
-                    val m = messages[i]
-                    if (m.convId == row.convId && m.replyTo == row.target && row.target != 0UL) {
-                        messages[i] = m.copy(replyTo = 0UL)
-                    }
-                }
-                // Drop any optimistic pending rows for the deleted seq.
+                messages.removeMessage(row)
                 continue
             }
             "reaction_removed" -> {

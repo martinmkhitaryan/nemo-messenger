@@ -26,6 +26,7 @@ import uniffi.nemo.DisplayRow
 import uniffi.nemo.FfiException
 import uniffi.nemo.GroupView
 import uniffi.nemo.NemoClient
+import uniffi.nemo.checkPassphrase
 import java.io.File
 import java.util.IdentityHashMap
 import kotlin.coroutines.cancellation.CancellationException
@@ -55,30 +56,31 @@ internal fun expiredSeq(row: DisplayRow): ULong = if (row.target != 0UL) row.tar
  * Everything else is deduped by `convId + convSeq + kind (+ emoji/target
  * for reactions so multi-emoji per user coexists)`.
  */
+/**
+ * Takes out the message that [marker] names. Everyone numbers their own messages, so another one can have the same
+ * number. Reactions and quotes name only the number: they stay while there is another one.
+ */
+internal fun MutableList<DisplayRow>.removeMessage(marker: DisplayRow) {
+    fun isIt(row: DisplayRow) = row.convId == marker.convId && row.convSeq == marker.target && row.kind != "reaction"
+
+    fun sameAuthor(row: DisplayRow) = row.outgoing == marker.outgoing && (row.outgoing || row.senderId == marker.senderId)
+
+    removeAll { isIt(it) && sameAuthor(it) || it.convId == marker.convId && it.kind == "deleted" && it.target == marker.target }
+    if (any { isIt(it) && (it.kind.isEmpty() || it.kind == "file") }) return
+    removeAll { it.convId == marker.convId && it.kind == "reaction" && it.target == marker.target }
+    for (i in indices) {
+        val row = this[i]
+        if (row.convId == marker.convId && row.replyTo == marker.target && marker.target != 0UL) this[i] = row.copy(replyTo = 0UL)
+    }
+}
+
 internal fun mergeDisplayRows(current: List<DisplayRow>, incoming: List<DisplayRow>): List<DisplayRow> {
     if (incoming.isEmpty()) return current
     val merged = current.toMutableList()
     for (row in incoming) {
         when (row.kind) {
             "removed" -> {
-                merged.removeAll {
-                    it.convId == row.convId &&
-                        (
-                            (it.convSeq == row.target && it.kind != "reaction") ||
-                                (it.kind == "reaction" && it.target == row.target)
-                            )
-                }
-                // Legacy tombstone for the same target, if present.
-                merged.removeAll {
-                    it.convId == row.convId && it.kind == "deleted" && it.target == row.target
-                }
-                // Hide quotes: clear replyTo pointing at the deleted message.
-                for (i in merged.indices) {
-                    val m = merged[i]
-                    if (m.convId == row.convId && m.replyTo == row.target && row.target != 0UL) {
-                        merged[i] = m.copy(replyTo = 0UL)
-                    }
-                }
+                merged.removeMessage(row)
                 continue
             }
             "reaction_removed" -> {
@@ -415,9 +417,8 @@ internal class NemoVaultStore(val vaultDir: File, client: NemoClient) {
  * know the call that rings or is on.
  */
 internal fun openVault(vaultDir: File, passphrase: String, secret: ByteArray = deviceVaultSecret(vaultDir.absolutePath)): NemoClient {
-    val opened = NemoClient.openAt(vaultDir.absolutePath, passphrase, secret)
-    val connected = VaultStores.findByPath(vaultDir)?.client ?: return opened
-    opened.close()
+    val connected = VaultStores.findByPath(vaultDir)?.client ?: return NemoClient.openAt(vaultDir.absolutePath, passphrase, secret)
+    checkPassphrase(vaultDir.absolutePath, passphrase, secret)
     return connected
 }
 

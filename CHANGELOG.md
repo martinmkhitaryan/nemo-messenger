@@ -8,6 +8,28 @@ versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 > All code in this project was written by AI, using
 > Fable 5.1, Opus 4.8 / 5.6, Sol 5.6, Muse Spark 1.3, Grok 4.6 / 4.7 and Composer 2.5.
 
+## [Unreleased]
+
+### Fixed
+
+- **Create a new identity** cannot be tapped any more while Nemo unlocks. Doing so deleted the
+  account, and after that no account could be created on the device. Devices that are stuck
+  like this can create one again.
+- Messages sent quickly one after the other arrive in the order they were sent.
+- Deleting a message no longer deletes another person's message as well when both have the
+  same number.
+- A deleted message does not come back.
+- Hanging up turns the microphone off at once, also on a bad network.
+- Calls: connection data that arrives while the phone still rings is used.
+- A draft stays in the chat it was written in.
+- A second reaction or deletion right after the first one is no longer lost.
+- Writing many messages no longer uses up the places for new contacts on the server.
+- A message that was sent is in the chat also when Nemo is closed right after it.
+- Mac and Linux: two starts at the same moment open one Nemo.
+- Android: a call that ends right after it started no longer closes Nemo.
+- Android: unlocking again after Nemo was swiped away no longer connects a second time.
+- Server: changes are saved also when a client disconnects while they are written.
+
 ## [0.13.2] - 2027-01-01
 
 Works together with 0.13.1, 0.13.0, 0.12.0, 0.11.0 and 0.10.0. The server does not have to be

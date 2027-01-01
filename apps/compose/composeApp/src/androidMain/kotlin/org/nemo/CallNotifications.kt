@@ -37,7 +37,7 @@ import java.util.concurrent.atomic.AtomicInteger
 private const val INCOMING_CHANNEL = "nemo_incoming_calls"
 private const val ACTIVE_CHANNEL = "nemo_active_calls"
 private const val INCOMING_ID = 2
-private const val ACTIVE_ID = 3
+internal const val ACTIVE_ID = 3
 private const val ANSWER = "org.nemo.ANSWER"
 private const val DECLINE = "org.nemo.DECLINE"
 private const val END = "org.nemo.END"
@@ -49,7 +49,7 @@ private fun CallView.token() = "${LocalClient.generation}:$peerId:$callId"
 /** Until the service of a call is in the foreground. Android ends an app that stops its service before that. */
 private val starting = AtomicInteger()
 
-private fun startCallService(ctx: Context, call: CallView) {
+internal fun startCallService(ctx: Context, call: CallView) {
     starting.incrementAndGet()
     try {
         ctx.startForegroundService(Intent(ctx, CallService::class.java).setIdentifier(call.token()))

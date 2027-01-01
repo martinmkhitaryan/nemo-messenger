@@ -17,6 +17,23 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class VaultStoreTest {
+    /** Both wrote their fifth message before they heard from each other. */
+    @Test
+    fun onlyTheMeantMessageIsDeleted() {
+        val mine = row(convSeq = 5UL).copy(outgoing = true, senderId = "")
+        val theirs = row(convSeq = 5UL).copy(outgoing = false, senderId = "")
+        val reaction = row(convSeq = 6UL).copy(kind = "reaction", target = 5UL)
+        val marker = row(convSeq = 0UL).copy(kind = "removed", target = 5UL, senderId = "")
+        val all = listOf(mine, theirs, reaction)
+        val kept = mergeDisplayRows(all, listOf(marker.copy(outgoing = false)))
+        assertEquals(listOf(mine, reaction), kept)
+        assertEquals(emptyList(), mergeDisplayRows(kept, listOf(marker.copy(outgoing = true))))
+
+        val shown = all.toMutableList()
+        applyIncoming(shown, listOf(marker.copy(outgoing = true)))
+        assertEquals(listOf(theirs, reaction), shown)
+    }
+
     @Test
     fun mergeDedupsByConvSeqKind() {
         val base = listOf(row(convSeq = 1UL), row(convSeq = 2UL))

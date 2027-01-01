@@ -108,6 +108,8 @@ pub enum AppBody {
     },
     Delete {
         target: u64,
+        /// Who wrote the target: two people can use the same `conv_seq`. Not sent up to 0.13.2.
+        author: Option<IdentityId>,
     },
     ProtocolAck {
         upto: u64,
@@ -298,7 +300,12 @@ fn extra_fields(body: &AppBody, pairs: &mut Vec<(u64, Value)>) {
             pairs.push((5, Value::Uint(*target)));
             pairs.push((6, Value::Text(emoji.clone())));
         }
-        AppBody::Delete { target } => pairs.push((5, Value::Uint(*target))),
+        AppBody::Delete { target, author } => {
+            pairs.push((5, Value::Uint(*target)));
+            if let Some(author) = author {
+                pairs.push((6, Value::Bytes(author.to_vec())));
+            }
+        }
         AppBody::ProtocolAck { upto } => pairs.push((5, Value::Uint(*upto))),
         AppBody::Read { upto } => pairs.push((5, Value::Uint(*upto))),
         AppBody::Capability {
@@ -389,6 +396,10 @@ fn parse_body(msg_type: &str, m: &[(u64, Value)]) -> Result<AppBody> {
         },
         "delete" => AppBody::Delete {
             target: cbor::expect_uint(cbor::map_get(m, 5)?)?,
+            author: match cbor::map_get_opt(m, 6) {
+                Some(v) => Some(fixed(cbor::expect_bytes(v)?)?),
+                None => None,
+            },
         },
         "protocol_ack" => AppBody::ProtocolAck {
             upto: cbor::expect_uint(cbor::map_get(m, 5)?)?,
@@ -698,8 +709,17 @@ mod tests {
             Err(CoreError::EmojiTooLong)
         ));
         assert_eq!(
-            roundtrip(AppBody::Delete { target: 9 }).body,
-            AppBody::Delete { target: 9 }
+            roundtrip(AppBody::Delete { target: 9, author: None }).body,
+            AppBody::Delete { target: 9, author: None }
+        );
+        let whose = AppBody::Delete {
+            target: 9,
+            author: Some([7u8; KEY_LEN]),
+        };
+        assert_eq!(roundtrip(whose.clone()).body, whose);
+        assert_eq!(
+            roundtrip(AppBody::Delete { target: 1, author: None }).body,
+            AppBody::Delete { target: 1, author: None }
         );
         assert_eq!(
             roundtrip(AppBody::ProtocolAck { upto: 12 }).body,

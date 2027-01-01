@@ -675,6 +675,8 @@ internal object IntegrityCheckingUniffiLib {
     }
 
     internal fun ensureInitialized() = Unit
+    external fun uniffi_nemo_ffi_checksum_func_check_passphrase(
+    ): Int
     external fun uniffi_nemo_ffi_checksum_method_nemoclient_accept_group_invite(
     ): Int
     external fun uniffi_nemo_ffi_checksum_method_nemoclient_acked_upto(
@@ -843,9 +845,9 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_nemo_ffi_fn_method_nemoclient_create_group(`ptr`: Long,`nickname`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
-    external fun uniffi_nemo_ffi_fn_method_nemoclient_delete_message(`ptr`: Long,`convId`: RustBuffer.ByValue,`target`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_nemo_ffi_fn_method_nemoclient_delete_message(`ptr`: Long,`convId`: RustBuffer.ByValue,`target`: Long,`outgoing`: Byte,`senderId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
-    external fun uniffi_nemo_ffi_fn_method_nemoclient_delete_message_for_me(`ptr`: Long,`convId`: RustBuffer.ByValue,`target`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_nemo_ffi_fn_method_nemoclient_delete_message_for_me(`ptr`: Long,`convId`: RustBuffer.ByValue,`target`: Long,`outgoing`: Byte,`senderId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_nemo_ffi_fn_method_nemoclient_disappear_secs(`ptr`: Long,`convId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
@@ -938,6 +940,8 @@ internal object UniffiLib {
     external fun uniffi_nemo_ffi_fn_method_nemoclient_try_read_upto(`ptr`: Long,`convId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_nemo_ffi_fn_method_nemoclient_wait_wakeup(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    external fun uniffi_nemo_ffi_fn_func_check_passphrase(`dir`: RustBuffer.ByValue,`passphrase`: RustBuffer.ByValue,`deviceSecret`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     external fun ffi_nemo_ffi_rustbuffer_alloc(`size`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
@@ -1058,6 +1062,9 @@ private fun uniffiCheckContractApiVersion(lib: IntegrityCheckingUniffiLib) {
 }
 @Suppress("UNUSED_PARAMETER")
 private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
+    if ((lib.uniffi_nemo_ffi_checksum_func_check_passphrase() and 0xFFFF) != 4538) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_nemo_ffi_checksum_method_nemoclient_accept_group_invite() and 0xFFFF) != 39264) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1085,10 +1092,10 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_nemo_ffi_checksum_method_nemoclient_create_group() and 0xFFFF) != 7352) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_nemo_ffi_checksum_method_nemoclient_delete_message() and 0xFFFF) != 8519) {
+    if ((lib.uniffi_nemo_ffi_checksum_method_nemoclient_delete_message() and 0xFFFF) != 17253) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_nemo_ffi_checksum_method_nemoclient_delete_message_for_me() and 0xFFFF) != 4220) {
+    if ((lib.uniffi_nemo_ffi_checksum_method_nemoclient_delete_message_for_me() and 0xFFFF) != 7810) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nemo_ffi_checksum_method_nemoclient_disappear_secs() and 0xFFFF) != 42334) {
@@ -1673,13 +1680,15 @@ public interface NemoClientInterface {
     /**
      * Delete for everyone: hard-remove locally, broadcast `Delete`, return a
      * transient `removed` marker (never stored, never fetched back).
+     *
+     * `outgoing` and `sender_id` are those of the row: `target` alone can mean two messages.
      */
-    fun `deleteMessage`(`convId`: kotlin.String, `target`: kotlin.ULong): DisplayRow
+    fun `deleteMessage`(`convId`: kotlin.String, `target`: kotlin.ULong, `outgoing`: kotlin.Boolean, `senderId`: kotlin.String): DisplayRow
     
     /**
      * Delete for me: hard-remove locally only, no network broadcast.
      */
-    fun `deleteMessageForMe`(`convId`: kotlin.String, `target`: kotlin.ULong): DisplayRow
+    fun `deleteMessageForMe`(`convId`: kotlin.String, `target`: kotlin.ULong, `outgoing`: kotlin.Boolean, `senderId`: kotlin.String): DisplayRow
     
     fun `disappearSecs`(`convId`: kotlin.String): kotlin.ULong
     
@@ -2073,8 +2082,10 @@ open class NemoClient: Disposable, AutoCloseable, NemoClientInterface
     /**
      * Delete for everyone: hard-remove locally, broadcast `Delete`, return a
      * transient `removed` marker (never stored, never fetched back).
+     *
+     * `outgoing` and `sender_id` are those of the row: `target` alone can mean two messages.
      */
-    @Throws(FfiException::class)override fun `deleteMessage`(`convId`: kotlin.String, `target`: kotlin.ULong): DisplayRow {
+    @Throws(FfiException::class)override fun `deleteMessage`(`convId`: kotlin.String, `target`: kotlin.ULong, `outgoing`: kotlin.Boolean, `senderId`: kotlin.String): DisplayRow {
             return FfiConverterTypeDisplayRow.lift(
     callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
@@ -2082,7 +2093,9 @@ open class NemoClient: Disposable, AutoCloseable, NemoClientInterface
         it,
         
         FfiConverterString.lower(`convId`),
-        FfiConverterULong.lower(`target`),_status)
+        FfiConverterULong.lower(`target`),
+        FfiConverterBoolean.lower(`outgoing`),
+        FfiConverterString.lower(`senderId`),_status)
 }
     }
     )
@@ -2093,7 +2106,7 @@ open class NemoClient: Disposable, AutoCloseable, NemoClientInterface
     /**
      * Delete for me: hard-remove locally only, no network broadcast.
      */
-    @Throws(FfiException::class)override fun `deleteMessageForMe`(`convId`: kotlin.String, `target`: kotlin.ULong): DisplayRow {
+    @Throws(FfiException::class)override fun `deleteMessageForMe`(`convId`: kotlin.String, `target`: kotlin.ULong, `outgoing`: kotlin.Boolean, `senderId`: kotlin.String): DisplayRow {
             return FfiConverterTypeDisplayRow.lift(
     callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
@@ -2101,7 +2114,9 @@ open class NemoClient: Disposable, AutoCloseable, NemoClientInterface
         it,
         
         FfiConverterString.lower(`convId`),
-        FfiConverterULong.lower(`target`),_status)
+        FfiConverterULong.lower(`target`),
+        FfiConverterBoolean.lower(`outgoing`),
+        FfiConverterString.lower(`senderId`),_status)
 }
     }
     )
@@ -3695,4 +3710,21 @@ public object FfiConverterSequenceTypeGroupViewer: FfiConverterRustBuffer<List<G
         }
     }
 }
+        /**
+         * Whether this passphrase unlocks the vault, for a shell that is connected already. A second
+         * [`NemoClient`] would publish prekeys that the first one overwrites in the vault.
+         */
+    @Throws(FfiException::class) fun `checkPassphrase`(`dir`: kotlin.String, `passphrase`: kotlin.String, `deviceSecret`: kotlin.ByteArray)
+        = 
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_nemo_ffi_fn_func_check_passphrase(
+    
+        
+        FfiConverterString.lower(`dir`),
+        FfiConverterString.lower(`passphrase`),
+        FfiConverterByteArray.lower(`deviceSecret`),_status)
+}
+    
+    
+
 

@@ -173,6 +173,9 @@ pub struct CallView {
     pub expires_at: u64,
 }
 
+/// Far more than a caller has.
+const LATE_ICE_MAX: usize = 64;
+
 #[derive(Clone)]
 struct PendingInvite {
     peer: String,
@@ -300,8 +303,10 @@ fn release_dead_call(inner: &mut Inner) {
     }
 }
 
+/// On a thread of its own. It waits for `inner`, which whoever holds it may keep until a reply
+/// has come in over the two threads of the runtime.
 fn pump_trickle(inner: Arc<Mutex<Inner>>, call: Arc<Call>, peer_hex: String) {
-    runtime().spawn(async move {
+    std::thread::spawn(move || {
         loop {
             if call.is_closed() {
                 break;
@@ -312,7 +317,7 @@ fn pump_trickle(inner: Arc<Mutex<Inner>>, call: Arc<Call>, peer_hex: String) {
                     if call.ice_gathering_done() {
                         break;
                     }
-                    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                    std::thread::sleep(std::time::Duration::from_millis(200));
                     continue;
                 }
                 Err(_) => break,
@@ -799,6 +804,19 @@ fn persist_home(vault: Option<&Vault>, session: &HomeSession<HttpHome>) -> Resul
 }
 
 /// 1:1 send that persists the advanced ratchet before the ciphertext leaves.
+/// What a contact needs to write back, once. After the message itself is saved: these are
+/// requests of their own, and a message must not be gone when the app is closed meanwhile.
+fn introduce(inner: &mut Inner, peer: ids::IdentityId, now: u64) {
+    let Inner {
+        state, intro_sent, gossip_sent, vault, ..
+    } = inner;
+    let Some(ClientState::Registered(session)) = state else {
+        return;
+    };
+    let _ = ensure_intro_sent(session, intro_sent, peer, now, vault.as_ref());
+    let _ = send_cached_binding_gossip(session, gossip_sent, peer, now, vault.as_ref());
+}
+
 fn send_to_safe(
     session: &mut HomeSession<HttpHome>,
     peer: &nemo_wire::ids::IdentityId,
@@ -1300,11 +1318,8 @@ fn apply_group_mailbox_row(
                     );
                     out.sender_id = sender_hex.clone();
                     out.sender_name = sender_name.clone();
-                    if let Some(stored) = inbox.iter_mut().find(|r| {
-                        r.conv_id == out.conv_id
-                            && r.conv_seq == out.conv_seq
-                            && r.kind == "reaction"
-                    }) {
+                    // The last one: another member's reaction can have the same number.
+                    if let Some(stored) = inbox.last_mut() {
                         stored.sender_id = out.sender_id.clone();
                         stored.sender_name = out.sender_name.clone();
                     }
@@ -1313,16 +1328,22 @@ fn apply_group_mailbox_row(
             }
             Ok(AppMessage {
                 header,
-                body: AppBody::Delete { target },
+                body: AppBody::Delete { target, author },
             }) => {
                 let conv = ids::to_hex(&host.group_id);
-                files.retain(|f| f.group_id != host.group_id || f.conv_seq != target);
-                remove_target(inbox, &conv, target);
+                let own = session.install.identity_id();
+                let author = Author::meant(author, &own, inbox, &conv, target, &sender_hex);
+                files.retain(|f| {
+                    f.group_id != host.group_id
+                        || f.conv_seq != target
+                        || Author::Other(f.sender_id.clone()) != author
+                });
+                remove_target(inbox, &conv, target, &author);
                 let seq = *next_seq.get(&conv).unwrap_or(&0);
                 if header.conv_seq > seq {
                     next_seq.insert(conv.clone(), header.conv_seq);
                 }
-                new_rows.push(removed_marker(conv, target, header.sent_at, false));
+                new_rows.push(removed_marker(conv, target, header.sent_at, &author));
             }
             Ok(AppMessage {
                 header,
@@ -1914,10 +1935,13 @@ fn fetch_mailbox_rows(inner: &mut Inner) -> Result<(Vec<DisplayRow>, bool), FfiE
                         }
                         Ok(AppMessage {
                             header,
-                            body: AppBody::Delete { target },
+                            body: AppBody::Delete { target, author },
                         }) => {
                             let peer_hex = ids::to_hex(&peer);
-                            remove_target(inbox, &peer_hex, target);
+                            let own = session.install.identity_id();
+                            let author =
+                                Author::meant(author, &own, inbox, &peer_hex, target, &peer_hex);
+                            remove_target(inbox, &peer_hex, target, &author);
                             // Advance cursor without storing a bubble: the
                             // deleted message is gone and must not be
                             // fetched back.
@@ -1929,7 +1953,7 @@ fn fetch_mailbox_rows(inner: &mut Inner) -> Result<(Vec<DisplayRow>, bool), FfiE
                                 peer_hex,
                                 target,
                                 header.sent_at,
-                                false,
+                                &author,
                             ));
                         }
                         Ok(AppMessage {
@@ -2081,10 +2105,16 @@ fn fetch_mailbox_rows(inner: &mut Inner) -> Result<(Vec<DisplayRow>, bool), FfiE
                             body: AppBody::CallIce { call_id, ice },
                             ..
                         }) => {
-                            if let Some(call) = live_call.as_ref() {
-                                if call.call_id() == call_id {
-                                    let _ = block_on(call.add_remote_ice(&ice));
-                                }
+                            let live = live_call.as_ref().filter(|c| c.call_id() == call_id);
+                            let ringing = pending_invites
+                                .get_mut(&ids::to_hex(&call_id))
+                                .filter(|invite| invite.peer == ids::to_hex(&peer));
+                            if let Some(call) = live {
+                                let _ = block_on(call.add_remote_ice(&ice));
+                            } else if let Some(invite) = ringing {
+                                // Nobody has answered yet. `answer_call` needs them.
+                                let room = LATE_ICE_MAX.saturating_sub(invite.signal.ice.len());
+                                invite.signal.ice.extend(ice.into_iter().take(room));
                             }
                         }
                         Ok(AppMessage {
@@ -2223,6 +2253,7 @@ fn send_acks_and_gossip(
 ) {
     let Inner {
         state,
+        intro_sent,
         gossip_sent,
         vault,
         inbox,
@@ -2268,7 +2299,9 @@ fn send_acks_and_gossip(
         if !session.contacts.contains_key(&peer) {
             continue;
         }
-        let _ = send_own_contact_capability(session, peer, now, vault.as_ref());
+        // Once, not for every message: each capability is a token on the server, and it keeps
+        // only 256 for a mailbox. Without room for one more nobody could be added.
+        let _ = ensure_intro_sent(session, intro_sent, peer, now, vault.as_ref());
         let _ = send_cached_binding_gossip(session, gossip_sent, peer, now, vault.as_ref());
     }
 }
@@ -2543,6 +2576,19 @@ impl NemoClient {
         }
         Ok(())
     }
+}
+
+/// Whether this passphrase unlocks the vault, for a shell that is connected already. A second
+/// [`NemoClient`] would publish prekeys that the first one overwrites in the vault.
+#[uniffi::export]
+pub fn check_passphrase(
+    dir: String,
+    passphrase: String,
+    device_secret: Vec<u8>,
+) -> Result<(), FfiError> {
+    let injected = (!device_secret.is_empty()).then_some(device_secret);
+    Vault::open_bound(&dir, &passphrase, injected.as_deref())?;
+    Ok(())
 }
 
 #[uniffi::export]
@@ -2947,17 +2993,12 @@ impl NemoClient {
         // step (message-key / nonce reuse).
         persist(&inner)?;
         {
-            let Inner {
-                state, intro_sent, gossip_sent, vault, ..
-            } = &mut *inner;
-            let session = match state {
+            let session = match &mut inner.state {
                 Some(ClientState::Registered(session)) => session,
                 Some(ClientState::Local(_)) => return Err(CoreError::NotRegistered.into()),
                 None => return Err(FfiError::Core("busy".into())),
             };
             block_on(session.post_envelope(&outer))?;
-            let _ = ensure_intro_sent(session, intro_sent, peer, now, vault.as_ref());
-            let _ = send_cached_binding_gossip(session, gossip_sent, peer, now, vault.as_ref());
         }
         let row = DisplayRow {
             conv_id: peer_id_hex,
@@ -2980,6 +3021,7 @@ impl NemoClient {
         };
         inner.inbox.push(row.clone());
         persist(&inner)?;
+        introduce(&mut inner, peer, now);
         Ok(row)
     }
 
@@ -3053,9 +3095,10 @@ impl NemoClient {
                 Some(ClientState::Local(_)) => return Err(CoreError::NotRegistered.into()),
                 None => return Err(FfiError::Core("busy".into())),
             };
+            // First what may fail: an invite can be accepted only once.
+            let cap = block_on(session.mint_contact())?;
             let acc = block_on(session.accept_invite(invite.group_id, invite.nonce))?;
             let pending_join = session.install.prepare_join(acc.cred.credential_id)?;
-            let cap = block_on(session.mint_contact())?;
             let hpke = session.hpke_public();
             let signing_pk = pending_join.group_signing_public();
             // Always prove control of our identity key, bound to this group and
@@ -3375,17 +3418,13 @@ impl NemoClient {
             },
         })?;
         {
-            let Inner {
-                state, intro_sent, gossip_sent, vault, ..
-            } = &mut *inner;
+            let Inner { state, vault, .. } = &mut *inner;
             let session = match state {
                 Some(ClientState::Registered(session)) => session,
                 Some(ClientState::Local(_)) => return Err(CoreError::NotRegistered.into()),
                 None => return Err(FfiError::Core("busy".into())),
             };
             send_attachment_safe(session, &peer, TtlBucket::DEFAULT, &ptext, now, vault.as_ref())?;
-            let _ = ensure_intro_sent(session, intro_sent, peer, now, vault.as_ref());
-            let _ = send_cached_binding_gossip(session, gossip_sent, peer, now, vault.as_ref());
         }
         let Inner {
             inbox, next_seq, ..
@@ -3404,6 +3443,7 @@ impl NemoClient {
             Sender::default(),
         );
         persist(&inner)?;
+        introduce(&mut inner, peer, now);
         Ok(row)
     }
 
@@ -3681,16 +3721,32 @@ impl NemoClient {
 
     /// Delete for everyone: hard-remove locally, broadcast `Delete`, return a
     /// transient `removed` marker (never stored, never fetched back).
-    pub fn delete_message(&self, conv_id: String, target: u64) -> Result<DisplayRow, FfiError> {
+    ///
+    /// `outgoing` and `sender_id` are those of the row: `target` alone can mean two messages.
+    pub fn delete_message(
+        &self,
+        conv_id: String,
+        target: u64,
+        outgoing: bool,
+        sender_id: String,
+    ) -> Result<DisplayRow, FfiError> {
         let mut inner = self.inner.lock().map_err(|_| lock_err())?;
         let now = now_unix();
-        remove_target(&mut inner.inbox, &conv_id, target);
+        let author = Author::new(&conv_id, outgoing, &sender_id);
+        let body = AppBody::Delete {
+            target,
+            author: Some(match &author {
+                Author::Me => inner.install()?.identity_id(),
+                Author::Other(id) => parse_identity_id(id)?,
+            }),
+        };
+        remove_target(&mut inner.inbox, &conv_id, target, &author);
         let seq = bump_seq(&mut inner.next_seq, &conv_id);
         // Best-effort broadcast; local removal stands even if offline send fails.
-        let res = transmit_app(&mut inner, &conv_id, AppBody::Delete { target }, now, seq);
+        let res = transmit_app(&mut inner, &conv_id, body, now, seq);
         persist(&inner)?;
         res?;
-        Ok(removed_marker(conv_id, target, now, true))
+        Ok(removed_marker(conv_id, target, now, &author))
     }
 
     /// Delete for me: hard-remove locally only, no network broadcast.
@@ -3698,12 +3754,15 @@ impl NemoClient {
         &self,
         conv_id: String,
         target: u64,
+        outgoing: bool,
+        sender_id: String,
     ) -> Result<DisplayRow, FfiError> {
         let mut inner = self.inner.lock().map_err(|_| lock_err())?;
         let now = now_unix();
-        remove_target(&mut inner.inbox, &conv_id, target);
+        let author = Author::new(&conv_id, outgoing, &sender_id);
+        remove_target(&mut inner.inbox, &conv_id, target, &author);
         persist(&inner)?;
-        Ok(removed_marker(conv_id, target, now, true))
+        Ok(removed_marker(conv_id, target, now, &author))
     }
 
     pub fn set_disappear(&self, conv_id: String, seconds: u64) -> Result<DisplayRow, FfiError> {
@@ -3869,6 +3928,10 @@ impl NemoClient {
             let _ = block_on(call.close());
             return Err(FfiError::Core("call no longer ringing".into()));
         }
+        // What came in while ours was set up.
+        if let Some(invite) = inner.pending_invites.get(&call_id_hex) {
+            let _ = block_on(call.add_remote_ice(&invite.signal.ice[pending.signal.ice.len()..]));
+        }
         let seq = bump_seq(&mut inner.next_seq, &pending.peer);
         let ptext = encode(&AppMessage {
             header: AppHeader {
@@ -3943,13 +4006,22 @@ impl NemoClient {
     }
 
     pub fn end_call_by_id(&self, call_id_hex: String) -> Result<DisplayRow, FfiError> {
+        let ours = |call: &Arc<Call>| ids::to_hex(&call.call_id()) == call_id_hex;
+        // At once. On a bad network `inner` can stay locked for many seconds, and the other
+        // side must not hear us that long.
+        let hung_up = self.audio_call()?.filter(ours);
+        if let Some(call) = &hung_up {
+            let _ = block_on(call.close());
+        }
         let mut inner = self.inner.lock().map_err(|_| lock_err())?;
-        if !inner
-            .live_call
-            .as_ref()
-            .is_some_and(|call| ids::to_hex(&call.call_id()) == call_id_hex)
-        {
-            return Err(FfiError::Core("no matching live call".into()));
+        if !inner.live_call.as_ref().is_some_and(ours) {
+            // Whoever had the lock saw that the call is over, and has told the other side.
+            let ended = inner.inbox.iter().rev().find(|r| {
+                r.emoji == call_id_hex && matches!(r.kind.as_str(), "call_end" | "call_cancel")
+            });
+            return hung_up
+                .and(ended.cloned())
+                .ok_or_else(|| FfiError::Core("no matching live call".into()));
         }
         end_active_call(&mut inner, now_unix())
     }
@@ -4296,29 +4368,88 @@ fn ttl_for(disappear: &HashMap<String, TimerLog>, conv: &str) -> TtlBucket {
     }
 }
 
-/// Hard delete: completely remove the target message plus any reactions
-/// pointing at it. Quotes referencing it are hidden (`reply_to` cleared),
-/// never tombstoned. Returns true when anything changed.
-fn remove_target(inbox: &mut Vec<DisplayRow>, conv_id: &str, target: u64) -> bool {
+/// Who wrote a message. Everyone numbers their own, so two people can use the same `conv_seq`
+/// (protocol/07 §3).
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Author {
+    Me,
+    /// Identity id, also in a 1:1 chat.
+    Other(String),
+}
+
+impl Author {
+    /// From a row. The rows of a 1:1 chat leave `sender_id` empty.
+    fn new(conv_id: &str, outgoing: bool, sender_id: &str) -> Self {
+        match (outgoing, sender_id) {
+            (true, _) => Self::Me,
+            (false, "") => Self::Other(conv_id.to_owned()),
+            (false, id) => Self::Other(id.to_owned()),
+        }
+    }
+
+    fn of(row: &DisplayRow) -> Self {
+        Self::new(&row.conv_id, row.outgoing, &row.sender_id)
+    }
+
+    /// Whose message a [`AppBody::Delete`] means. Up to 0.13.2 it did not say so. Then it is the
+    /// one of `by`, who sent the request, or if they have none with that number, the one there is.
+    fn meant(
+        named: Option<ids::IdentityId>,
+        own: &ids::IdentityId,
+        inbox: &[DisplayRow],
+        conv_id: &str,
+        target: u64,
+        by: &str,
+    ) -> Self {
+        let by = Self::Other(by.to_owned());
+        match named {
+            Some(id) if id == *own => Self::Me,
+            Some(id) => Self::Other(ids::to_hex(&id)),
+            None => {
+                let authors: Vec<Self> = inbox
+                    .iter()
+                    .filter(|r| is_message(r, conv_id, target))
+                    .map(Self::of)
+                    .collect();
+                match authors.first() {
+                    Some(first) if !authors.contains(&by) => first.clone(),
+                    _ => by,
+                }
+            }
+        }
+    }
+}
+
+fn is_message(row: &DisplayRow, conv_id: &str, conv_seq: u64) -> bool {
+    row.conv_id == conv_id && row.conv_seq == conv_seq && row.kind != "reaction"
+}
+
+/// Hard delete: completely remove the message of `author`, and with it any
+/// reactions pointing at it. Quotes referencing it are hidden (`reply_to`
+/// cleared), never tombstoned. Reactions and quotes name only the number: they
+/// stay while another message still has it. Returns true when anything changed.
+fn remove_target(
+    inbox: &mut Vec<DisplayRow>,
+    conv_id: &str,
+    target: u64,
+    author: &Author,
+) -> bool {
     let before = inbox.len();
     inbox.retain(|r| {
         if r.conv_id != conv_id {
             return true;
         }
-        // Drop the message itself (any non-reaction row with this seq).
-        if r.conv_seq == target && r.kind != "reaction" {
-            return false;
-        }
-        // Drop reactions anchored to the deleted message.
-        if r.kind == "reaction" && r.target == target {
-            return false;
-        }
-        // Drop legacy soft-delete tombstones for this target.
-        if (r.kind == "deleted" || r.kind == "expired" && false) && r.target == target {
-            return false;
-        }
-        true
+        // Drop the message itself, and legacy soft-delete tombstones for it.
+        !(is_message(r, conv_id, target) && Author::of(r) == *author
+            || r.kind == "deleted" && r.target == target)
     });
+    let twin = |r: &DisplayRow| {
+        is_message(r, conv_id, target) && matches!(r.kind.as_str(), "" | "file")
+    };
+    if inbox.iter().any(twin) {
+        return inbox.len() != before;
+    }
+    inbox.retain(|r| !(r.conv_id == conv_id && r.kind == "reaction" && r.target == target));
     let mut cleared_quote = false;
     for row in inbox.iter_mut() {
         if row.conv_id == conv_id && row.reply_to == target && target != 0 {
@@ -4377,7 +4508,11 @@ fn take_matching_reaction(
 /// Transient marker for the shell: tells Kotlin to drop `target` (and its
 /// reaction pills / quotes) without adding a bubble. Never stored in
 /// `inbox`, so `fetch_now()` never fetches a deleted message back.
-fn removed_marker(conv_id: String, target: u64, sent_at: u64, outgoing: bool) -> DisplayRow {
+fn removed_marker(conv_id: String, target: u64, sent_at: u64, author: &Author) -> DisplayRow {
+    let sender_id = match author {
+        Author::Other(id) if *id != conv_id => id.clone(),
+        _ => String::new(),
+    };
     DisplayRow {
         conv_id,
         conv_seq: target,
@@ -4392,8 +4527,8 @@ fn removed_marker(conv_id: String, target: u64, sent_at: u64, outgoing: bool) ->
         target,
         hidden: false,
         displayed_at: sent_at,
-        outgoing,
-        sender_id: String::new(),
+        outgoing: *author == Author::Me,
+        sender_id,
         sender_name: String::new(),
         reply_to: 0,
     }
@@ -5805,7 +5940,9 @@ mod tests {
         let got_reply = alice.fetch_now().unwrap();
         assert!(got_reply.iter().any(|r| r.reply_to == sent.conv_seq));
 
-        alice.delete_message(bob_id.clone(), sent.conv_seq).unwrap();
+        alice
+            .delete_message(bob_id.clone(), sent.conv_seq, false, String::new())
+            .unwrap();
         let deleted = bob.fetch_now().unwrap();
         // Hard delete: transient `removed` marker, never a `deleted` bubble.
         assert!(deleted.iter().any(|r| r.kind == "removed"));
@@ -6089,6 +6226,210 @@ mod tests {
         drop(bob);
         let _ = fs::remove_dir_all(&alice_dir);
         let _ = fs::remove_dir_all(&bob_dir);
+    }
+
+    /// Two clients of one server that are contacts.
+    #[allow(clippy::type_complexity)]
+    fn friends(
+        name: &str,
+    ) -> (
+        nemo_server::AppState,
+        [Arc<NemoClient>; 2],
+        [String; 2],
+        [std::path::PathBuf; 2],
+    ) {
+        let (base, server) = serve_home_state();
+        let dirs = ["a", "b"].map(|side| temp_dir(&format!("nemo-ffi-{name}-{side}")));
+        let (alice, bob) = (client_at(&dirs[0]), client_at(&dirs[1]));
+        alice.register(base.clone()).unwrap();
+        bob.register(base).unwrap();
+        bob.add_contact(alice.mint_share_uri().unwrap(), "A".into())
+            .unwrap();
+        alice
+            .add_contact(bob.mint_share_uri().unwrap(), "B".into())
+            .unwrap();
+        let ids = [&alice, &bob].map(|c| c.identity_id_hex().unwrap());
+        (server, [alice, bob], ids, dirs)
+    }
+
+    fn texts(client: &NemoClient) -> Vec<String> {
+        let rows = client.inbox().unwrap();
+        rows.into_iter()
+            .map(|r| r.text)
+            .filter(|t| !t.is_empty())
+            .collect()
+    }
+
+    #[test]
+    fn only_the_meant_message_is_deleted() {
+        let (_server, [alice, bob], [alice_id, bob_id], dirs) = friends("del");
+        // Both write before they hear from each other, so both messages have the same number.
+        let hers = alice.send_text(bob_id.clone(), "from alice".into()).unwrap();
+        let his = bob.send_text(alice_id.clone(), "from bob".into()).unwrap();
+        assert_eq!(hers.conv_seq, his.conv_seq);
+        alice.fetch_now().unwrap();
+        bob.fetch_now().unwrap();
+        let removed = alice
+            .delete_message(bob_id.clone(), his.conv_seq, false, String::new())
+            .unwrap();
+        assert!(!removed.outgoing);
+        bob.fetch_now().unwrap();
+        for client in [&alice, &bob] {
+            assert_eq!(texts(client), ["from alice"]);
+        }
+
+        // Up to 0.13.2 a request did not say whose message it means.
+        let old = |target| {
+            let mut inner = alice.inner.lock().unwrap();
+            let seq = bump_seq(&mut inner.next_seq, &bob_id);
+            let body = AppBody::Delete {
+                target,
+                author: None,
+            };
+            transmit_app(&mut inner, &bob_id, body, now_unix(), seq).unwrap();
+        };
+        let second = bob.send_text(alice_id, "second".into()).unwrap();
+        old(hers.conv_seq);
+        bob.fetch_now().unwrap();
+        assert_eq!(texts(&bob), ["second"]);
+        old(second.conv_seq);
+        bob.fetch_now().unwrap();
+        assert!(texts(&bob).is_empty());
+        drop((alice, bob));
+        cleanup(dirs);
+    }
+
+    #[test]
+    fn only_the_meant_message_is_deleted_in_a_group() {
+        let (_server, [alice, bob], [alice_id, _], dirs) = friends("del-group");
+        let group = alice.create_group("g".into()).unwrap();
+        let invite = alice.mint_group_invite(group.clone()).unwrap();
+        alice
+            .admit_join(bob.accept_group_invite(invite).unwrap())
+            .unwrap();
+        bob.fetch_now().unwrap();
+        alice.fetch_now().unwrap();
+        let hers = alice
+            .send_group_text(group.clone(), "from alice".into())
+            .unwrap();
+        let his = bob.send_group_text(group.clone(), "from bob".into()).unwrap();
+        assert_eq!(hers.conv_seq, his.conv_seq);
+        alice.fetch_now().unwrap();
+        bob.fetch_now().unwrap();
+        bob.delete_message(group.clone(), his.conv_seq, true, String::new())
+            .unwrap();
+        alice.fetch_now().unwrap();
+        for client in [&alice, &bob] {
+            assert_eq!(texts(client), ["from alice"]);
+        }
+        let removed = bob
+            .delete_message_for_me(group, hers.conv_seq, false, alice_id.clone())
+            .unwrap();
+        assert_eq!((removed.outgoing, removed.sender_id), (false, alice_id));
+        assert!(texts(&bob).is_empty());
+        assert_eq!(texts(&alice), ["from alice"]);
+        drop((alice, bob));
+        cleanup(dirs);
+    }
+
+    #[test]
+    fn messages_use_up_no_contact_tokens() {
+        let (server, [alice, bob], [alice_id, bob_id], dirs) = friends("tokens");
+        let talk = |times: usize| {
+            for _ in 0..times {
+                alice.send_text(bob_id.clone(), "hi".into()).unwrap();
+                bob.fetch_now().unwrap();
+                bob.send_text(alice_id.clone(), "hi".into()).unwrap();
+                alice.fetch_now().unwrap();
+            }
+            runtime().block_on(async { server.home.lock().await.token_count() })
+        };
+        let first = talk(2);
+        assert_eq!(talk(5), first);
+        drop((alice, bob));
+        cleanup(dirs);
+    }
+
+    #[test]
+    fn candidates_that_come_while_it_rings_are_kept() {
+        let (_server, [alice, bob], [alice_id, bob_id], dirs) = friends("late-ice");
+        let call_id = [7u8; 16];
+        let hex = ids::to_hex(&call_id);
+        bob.inner.lock().unwrap().pending_invites.insert(
+            hex.clone(),
+            PendingInvite {
+                peer: alice_id,
+                signal: LocalSignal {
+                    call_id,
+                    sdp: String::new(),
+                    dtls_fp: String::new(),
+                    ice: vec![],
+                },
+                expires_at: now_unix() + 60,
+            },
+        );
+        let relay = "candidate:1 1 udp 1 203.0.113.1 9 typ relay raddr 0.0.0.0 rport 0";
+        {
+            let mut inner = alice.inner.lock().unwrap();
+            let body = AppBody::CallIce {
+                call_id,
+                ice: vec![relay.into()],
+            };
+            transmit_app(&mut inner, &bob_id, body, now_unix(), 0).unwrap();
+        }
+        bob.fetch_now().unwrap();
+        assert_eq!(
+            bob.inner.lock().unwrap().pending_invites[&hex].signal.ice,
+            [relay]
+        );
+        drop((alice, bob));
+        cleanup(dirs);
+    }
+
+    #[test]
+    fn hanging_up_does_not_wait_for_the_network() {
+        let (_server, [alice, bob], [_, bob_id], dirs) = friends("hang-up");
+        if let Err(e) = alice.start_call(bob_id.clone()) {
+            eprintln!("skip hanging up: {e}");
+            return;
+        }
+        for noticed in [false, true] {
+            if noticed {
+                alice.start_call(bob_id.clone()).unwrap();
+            }
+            let id = alice.call_view().unwrap().unwrap().call_id;
+            let call = alice.audio_call().unwrap().unwrap();
+            // Another request holds the client, as on a bad network.
+            let mut busy = alice.inner.lock().unwrap();
+            let other = Arc::clone(&alice);
+            let hang_up = std::thread::spawn(move || other.end_call_by_id(id));
+            let start = std::time::Instant::now();
+            while !call.is_closed() && start.elapsed().as_secs() < 5 {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            assert!(call.is_closed(), "the microphone stayed on");
+            if noticed {
+                release_dead_call(&mut busy);
+            }
+            drop(busy);
+            assert_eq!(hang_up.join().unwrap().unwrap().kind, "call_cancel");
+            assert_eq!(alice.call_state().unwrap(), "idle");
+        }
+        drop((alice, bob));
+        cleanup(dirs);
+    }
+
+    #[test]
+    fn a_passphrase_is_checked_without_a_second_client() {
+        let dir = temp_dir("nemo-ffi-check");
+        let client = client_at(&dir);
+        let check = |words: &str| {
+            check_passphrase(dir.to_string_lossy().into_owned(), words.into(), Vec::new())
+        };
+        check("correct horse").unwrap();
+        assert!(check("wrong horse").is_err());
+        drop(client);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
