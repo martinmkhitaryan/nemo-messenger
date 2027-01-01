@@ -1,5 +1,7 @@
 package org.nemo
 
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import javax.sound.sampled.AudioFormat
 import javax.sound.sampled.AudioSystem
@@ -63,8 +65,10 @@ internal class JavaSound : ComputerSound {
 internal class PulseSound(
     private val pid: Long = ProcessHandle.current().pid(),
     private val java: ComputerSound = JavaSound(),
-    private val pactl: (List<String>) -> String? = ::runPactl,
+    private val pactl: (List<String>) -> String? = { runPactl(it) },
 ) : ComputerSound {
+    private val known = ConcurrentHashMap<String, List<SoundDevice>>()
+
     fun works(): Boolean = pactl(listOf("info")) != null
 
     override fun outputs() = devices("sinks")
@@ -78,12 +82,14 @@ internal class PulseSound(
         java.record(SYSTEM, format)?.also { moveSoon("source-output", if (device.id == DEFAULT) "@DEFAULT_SOURCE@" else device.id) }
 
     private fun devices(kind: String): List<SoundDevice> {
-        val found = entries(pactl(listOf("list", kind)).orEmpty()).mapNotNull { entry ->
+        // Without an answer everything is as it was: the call must not stop for that.
+        val said = pactl(listOf("list", kind)) ?: return known[kind].orEmpty()
+        val found = entries(said).mapNotNull { entry ->
             val id = entry.field("Name")
             // What a loudspeaker plays can be recorded too. That is no microphone.
             if (id == null || id.endsWith(".monitor")) null else SoundDevice(id, entry.field("Description") ?: id, SoundPlace.Computer)
         }
-        return if (found.isEmpty()) emptyList() else listOf(SYSTEM) + found
+        return (if (found.isEmpty()) emptyList() else listOf(SYSTEM) + found).also { known[kind] = it }
     }
 
     /**
@@ -120,13 +126,19 @@ internal class PulseSound(
     }
 }
 
-/** What it says, or nothing when it is not there or fails. */
-private fun runPactl(args: List<String>): String? = runCatching {
-    val process = ProcessBuilder(listOf("pactl") + args).redirectError(ProcessBuilder.Redirect.DISCARD).apply {
+/** What it says, or nothing when it is not there, fails or takes too long. */
+internal fun runPactl(args: List<String>, program: String = "pactl"): String? = runCatching {
+    val process = ProcessBuilder(listOf(program) + args).redirectError(ProcessBuilder.Redirect.DISCARD).apply {
         // The names of the fields are translated otherwise.
         environment()["LC_ALL"] = "C.UTF-8"
     }.start()
-    process.outputStream.close()
-    val said = process.inputStream.bufferedReader().readText()
-    said.takeIf { process.waitFor(2, TimeUnit.SECONDS) && process.exitValue() == 0 }
+    try {
+        process.outputStream.close()
+        val said = CompletableFuture.supplyAsync { process.inputStream.bufferedReader().readText() }.get(PACTL_SECONDS, TimeUnit.SECONDS)
+        said.takeIf { process.waitFor(1, TimeUnit.SECONDS) && process.exitValue() == 0 }
+    } finally {
+        process.destroyForcibly()
+    }
 }.getOrNull()
+
+private const val PACTL_SECONDS = 2L

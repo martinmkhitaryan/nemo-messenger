@@ -388,7 +388,8 @@ private fun SoundButton(size: Dp, call: CallScreen) {
         var open by remember { mutableStateOf(false) }
         val scheme = MaterialTheme.colorScheme
         RoundCallButton(size, "Audio", used?.icon(speaker) ?: speaker, scheme.surfaceVariant, scheme.onSurface) { open = true }
-        if (open) SoundSheet(call.sound) { open = false }
+        // A computer looks for its devices when the call starts, which can be a moment after the press.
+        if (open && used != null) SoundSheet(call.sound) { open = false }
     } else {
         // Before the call has sound it is not known yet what there is.
         val on = (used?.id ?: wanted) == LOUDSPEAKER

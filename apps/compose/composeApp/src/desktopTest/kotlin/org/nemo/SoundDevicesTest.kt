@@ -89,6 +89,26 @@ class SoundDevicesTest {
     }
 
     @Test
+    fun aSoundServerThatDoesNotAnswerChangesNothing() {
+        var answers = true
+        val linux = PulseSound(1234, FakeComputer()) { asked -> lists[asked.last()].takeIf { answers } }
+        val before = linux.outputs()
+        answers = false
+        assertEquals(before, linux.outputs())
+        assertEquals(3, before.size)
+    }
+
+    @Test
+    fun aProgramThatHangsIsNotWaitedFor() {
+        assertEquals("hello\n", runPactl(listOf("hello"), program = "echo"))
+        assertNull(runPactl(emptyList(), program = "false"))
+        assertNull(runPactl(emptyList(), program = "nemo-no-such-program"))
+        val start = System.nanoTime()
+        assertNull(runPactl(listOf("30"), program = "sleep"))
+        assertTrue(System.nanoTime() - start < 10_000_000_000)
+    }
+
+    @Test
     fun linuxMovesOnlyOurSound() {
         val asked = mutableListOf<List<String>>()
         val linux = PulseSound(1234, FakeComputer()) {

@@ -35,6 +35,8 @@ class CallRouteTest {
         )
         val sound = CallSound()
         val route = CallRoute(ctx, sound, record)
+        val mode = audio.mode
+        audio.mode = AudioManager.MODE_IN_COMMUNICATION
         instrumentation.runOnMainSync { route.start() }
         try {
             until { sound.output.devices.value.any { it.id == LOUDSPEAKER } }
@@ -44,6 +46,7 @@ class CallRouteTest {
         } finally {
             instrumentation.runOnMainSync { route.stop() }
             record.release()
+            audio.mode = mode
         }
         assertTrue(sound.output.devices.value.isEmpty())
     }
