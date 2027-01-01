@@ -28,12 +28,12 @@ NEMO_LISTEN=0.0.0.0:18787 NEMO_S2S_LISTEN=127.0.0.1:19443 cargo run -p nemo-serv
 cd apps/compose && ./gradlew connectedDebugAndroidTest
 ```
 
-The two call tests need a disposable emulator and a test home configured with a
+The three call tests need a disposable emulator and a test home configured with a
 working TURN relay reachable from the emulator (`NEMO_TURN_URL=turn:10.0.2.2:3478`
 for a host relay). CI has one. Without `nemoCallHome` they are skipped. They grant
-the test APK notification and microphone access. One dispatches Decline, Answer and
+the test APK notification, microphone and camera access. One dispatches Decline, Answer and
 Hang up from posted notifications. The other locks the phone with a PIN and takes a
-call over the lock screen. Run from `apps/compose`:
+call over the lock screen. The third turns the camera on and off. Run from `apps/compose`:
 
 ```sh
 ./gradlew :composeApp:connectedAndroidDeviceTest \

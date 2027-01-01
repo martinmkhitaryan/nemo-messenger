@@ -22,6 +22,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import uniffi.nemo.CallView
 import uniffi.nemo.NemoClient
+import uniffi.nemo.VideoPicture
 import java.io.File
 import kotlin.test.assertEquals
 import kotlin.test.assertNotEquals
@@ -134,6 +135,42 @@ class CallNotificationTest {
         } finally {
             unlock(keyguard)
         }
+    }
+
+    /** The emulator has a camera of its own. The other side sees what it films, upright, and only while it is on. */
+    @Test
+    fun theCameraShowsTheOtherSideAPicture() = twoClients { caller, peer, store ->
+        InstrumentationRegistry.getInstrumentation().uiAutomation.grantRuntimePermission(ctx.packageName, Manifest.permission.CAMERA)
+        caller.startCall(peer)
+        store.refresh()
+        awaitNotification { it.actions.any { action -> action.title == "Answer" } }.button("Answer").send()
+        compose.waitUntil(25_000) { store.call.value?.video == true && shows("Turn the camera on") }
+        caller.fetchNow()
+
+        var seen = 0UL
+        fun theySee(what: String, matches: (VideoPicture) -> Boolean) {
+            val end = System.nanoTime() + 40_000_000_000
+            while (System.nanoTime() < end) {
+                val next = caller.waitPicture(false, seen, 250u) ?: continue
+                seen = next.number
+                if (matches(next)) return
+            }
+            fail("The other side does not see $what")
+        }
+        compose.onNodeWithContentDescription("Turn the camera on").performClick()
+        theySee("a picture") { it.rgba.isNotEmpty() && it.height > it.width }
+        compose.waitUntil(10_000) { shows("You") }
+
+        compose.onNodeWithContentDescription("Turn the camera off").performClick()
+        theySee("that the camera is off") { it.rgba.isEmpty() }
+
+        compose.onNodeWithContentDescription("Turn the camera on").performClick()
+        theySee("a second picture") { it.rgba.isNotEmpty() }
+        shell("input keyevent KEYCODE_HOME")
+        theySee("that Nemo is not in view") { it.rgba.isEmpty() }
+        caller.endCall()
+        store.refresh()
+        withTimeout(10_000) { store.call.first { it == null } }
     }
 
     /** The tests after this one need an open phone. */
