@@ -1,5 +1,9 @@
 package org.nemo
 
+import android.os.Process
+import android.os.VibrationAttributes
+import android.os.VibrationEffect
+import android.os.VibratorManager
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.runtime.CompositionLocalProvider
@@ -16,11 +20,13 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 
 /** Nemo's keyboard with the text fields of Android, which are not the ones of a computer. */
 @RunWith(AndroidJUnit4::class)
@@ -92,6 +98,50 @@ class KeyboardOnDeviceTest {
         press("c")
         compose.onNodeWithTag("Confirm").assertTextContains("bc")
     }
+
+    @Test
+    fun keysVibrateWhenThePhoneDropsTouchVibration() {
+        val ctx = InstrumentationRegistry.getInstrumentation().targetContext
+        assumeTrue(ctx.getSystemService(VibratorManager::class.java).defaultVibrator.hasVibrator())
+        compose.setContent { }
+        val previous = appContext
+        val setting = "system haptic_feedback_enabled"
+        val touch = shell("settings get $setting")
+        appContext = ctx.applicationContext
+        try {
+            shell("settings put $setting 0")
+            keysVibrateWhereATouchIs("ignored_for_settings")
+            shell("settings put $setting 1")
+            shell("dumpsys battery unplug")
+            shell("cmd power set-mode 1")
+            keysVibrateWhereATouchIs("ignored_for_power")
+        } finally {
+            shell("cmd power set-mode 0")
+            shell("dumpsys battery reset")
+            shell(if (touch == "null") "settings delete $setting" else "settings put $setting $touch")
+            appContext = previous
+        }
+    }
+
+    private fun keysVibrateWhereATouchIs(dropped: String) {
+        val vibrator = checkNotNull(appContext).getSystemService(VibratorManager::class.java).defaultVibrator
+        val touch = VibrationAttributes.createForUsage(VibrationAttributes.USAGE_TOUCH)
+        compose.waitUntil(40_000) {
+            vibrator.vibrate(VibrationEffect.createOneShot(20, VibrationEffect.DEFAULT_AMPLITUDE), touch)
+            dropped in lastVibration("TOUCH")
+        }
+        for (level in KeyVibration.entries - KeyVibration.Off) {
+            val before = lastVibration("HARDWARE_FEEDBACK")
+            vibrateKey(level)
+            compose.waitUntil(40_000) { lastVibration("HARDWARE_FEEDBACK") != before }
+            val now = lastVibration("HARDWARE_FEEDBACK")
+            assertFalse("ignored" in now, "$level where a touch is $dropped: $now")
+        }
+    }
+
+    /** The newest line about this app in the phone's own log. Each starts with its time. */
+    private fun lastVibration(usage: String): String = shell("dumpsys vibrator_manager").lines().map { it.trim() }
+        .filter { "usage: $usage " in it && "uid=${Process.myUid()}," in it }.maxOrNull().orEmpty()
 
     private fun keys() = compose.onAllNodesWithContentDescription("Delete").fetchSemanticsNodes()
 
