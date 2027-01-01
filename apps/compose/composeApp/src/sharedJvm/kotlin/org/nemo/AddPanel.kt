@@ -133,6 +133,7 @@ internal class NewChatActions(
 internal fun NewChatPanel(state: AddState, actions: NewChatActions, beside: Boolean, modifier: Modifier = Modifier) {
     // The page with the link field is open. A scanned link comes without it.
     var byLink by remember { mutableStateOf(false) }
+    var scanning by remember { mutableStateOf(false) }
     var link by remember { mutableStateOf("") }
     val found = remember(link) { if (link.isEmpty()) null else actions.onRead(link) }
     // An invite becomes a join request while it is answered: still the same page.
@@ -140,11 +141,13 @@ internal fun NewChatPanel(state: AddState, actions: NewChatActions, beside: Bool
         state.invite.isNotEmpty() -> AddPage.Invite
         found is NemoLink.Person -> AddPage.Person(found)
         byLink || found != null -> AddPage.Link
+        scanning -> AddPage.Scan
         else -> AddPage.Start
     }
     val onBack = {
         // From a person back to the empty link field, for another link.
         if (page !is AddPage.Person) byLink = false
+        scanning = false
         link = ""
         actions.onInvite("")
     }
@@ -153,17 +156,20 @@ internal fun NewChatPanel(state: AddState, actions: NewChatActions, beside: Bool
         if (isGroupInviteUri(uri)) actions.onInvite(uri) else link = uri
     }
     val onFound: (String?) -> Unit = { text ->
+        scanning = false
         when (val read = actions.onRead(text)) {
             is NemoLink.Unusable -> actions.onUnusable(read.why)
             else -> onLink(text.orEmpty())
         }
     }
+    val scan = rememberScanQr(onFound)
+    val onScan = { if (isPhone()) scan() else scanning = true }
     NemoBackHandler(enabled = page != AddPage.Start) { onBack() }
 
     Surface(modifier, color = LocalNemoPalette.current.list, contentColor = MaterialTheme.colorScheme.onSurface) {
         Crossfade(page, animationSpec = tween(180), label = "new-chat") { now ->
             when (now) {
-                AddPage.Start -> StartPage(state, actions, beside, onByLink = { byLink = true }, onFound)
+                AddPage.Start -> StartPage(state, actions, beside, onByLink = { byLink = true }, onScan)
 
                 AddPage.Link -> SubPage("New chat", onBack) {
                     LinkField(link, (found as? NemoLink.Unusable)?.why, { onFound(pasteFromClipboard()) }, onLink)
@@ -171,6 +177,8 @@ internal fun NewChatPanel(state: AddState, actions: NewChatActions, beside: Bool
                 }
 
                 is AddPage.Person -> PersonPage(now.link, state, onBack, actions.onPerson)
+
+                AddPage.Scan -> ScanByComputer(onBack, onPicture = scan, onText = onFound)
 
                 AddPage.Invite -> InvitePage(state, onBack, actions.onJoin)
             }
@@ -187,12 +195,13 @@ private sealed interface AddPage {
 
     data class Person(val link: NemoLink.Person) : AddPage
 
+    data object Scan : AddPage
+
     data object Invite : AddPage
 }
 
 @Composable
-private fun StartPage(state: AddState, actions: NewChatActions, beside: Boolean, onByLink: () -> Unit, onScanned: (String) -> Unit) {
-    val scan = rememberScanQr(onScanned)
+private fun StartPage(state: AddState, actions: NewChatActions, beside: Boolean, onByLink: () -> Unit, onScan: () -> Unit) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).navigationBarsPadding()) {
         TopCard("New chat", actions.onBack) {
             ShareQr(state.shareUri, state.shareFailed, beside, actions.onRetryLink)
@@ -200,7 +209,7 @@ private fun StartPage(state: AddState, actions: NewChatActions, beside: Boolean,
         }
         Row(Modifier.padding(16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Tile(Icons.Outlined.Link, "Add by link", "", Modifier.weight(1f), onByLink)
-            Tile(Icons.Outlined.QrCodeScanner, "Scan QR", "", Modifier.weight(1f), scan)
+            Tile(Icons.Outlined.QrCodeScanner, "Scan QR", "", Modifier.weight(1f), onScan)
         }
     }
 }

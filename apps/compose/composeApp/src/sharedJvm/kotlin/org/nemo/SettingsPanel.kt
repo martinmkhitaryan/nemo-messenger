@@ -302,7 +302,7 @@ internal fun CardButtons(buttons: @Composable () -> Unit) = Layout(buttons) { al
 internal fun CopyLinkButton(enabled: Boolean, onClick: () -> Unit) = CardButton("Copy one-time link", enabled, onClick = onClick)
 
 @Composable
-private fun CardButton(text: String, enabled: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
+internal fun CardButton(text: String, enabled: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
     val ink = LocalNemoPalette.current.cardInk
     Button(
         onClick = onClick,

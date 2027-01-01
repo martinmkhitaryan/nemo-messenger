@@ -150,7 +150,7 @@ compose.desktop {
                         <key>NSMicrophoneUsageDescription</key>
                         <string>Nemo uses the microphone for calls.</string>
                         <key>NSCameraUsageDescription</key>
-                        <string>Nemo uses the camera for video calls.</string>
+                        <string>Nemo uses the camera for video calls and to scan codes.</string>
                     """.trimIndent()
                 }
             }
@@ -335,6 +335,10 @@ afterEvaluate {
         // Without this, a change to the engine alone packages the old one again.
         inputs.dir(engineResources).withPropertyName("nemoEngine")
     }
+    // `pactl` lists the wireless devices and moves the sound of a call to them.
+    tasks.withType<org.jetbrains.compose.desktop.application.tasks.AbstractJPackageTask>()
+        .matching { it.name == "packageDeb" || it.name == "packageReleaseDeb" }
+        .configureEach { freeArgs.addAll("--linux-package-deps", "pulseaudio-utils") }
     // `run` needs this task too, but not a release build of the engine.
     tasks.named("prepareAppResources") { mustRunAfter(stageEngine) }
     tasks.matching { it.name.contains("AndroidTest") && it.name.startsWith("connected") }.configureEach {

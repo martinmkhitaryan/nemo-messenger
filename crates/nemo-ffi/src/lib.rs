@@ -4,12 +4,13 @@
 uniffi::setup_scaffolding!("nemo");
 
 mod camera;
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
+mod jpeg;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use camera::NoCamera;
 use nemo_core::video::CameraFrame;
 use nemo_core::{
     classify_binding_gossip, decode, encode, invite_ttl_bucket, mailbox,
@@ -4309,18 +4310,9 @@ impl NemoClient {
             return Ok(());
         };
         let _one = self.filming.lock().map_err(|_| lock_err())?;
-        camera::film(&call).map_err(|why| {
+        camera::film(&*call).map_err(|why| {
             call.set_camera(false);
-            FfiError::Core(
-                match why {
-                    NoCamera::Missing => "No camera was found.",
-                    NoCamera::NotAllowed => {
-                        "Nemo may not use the camera. Allow it in the system settings."
-                    }
-                    NoCamera::Failed => "The camera does not work. Another app may be using it.",
-                }
-                .into(),
-            )
+            why.into()
         })
     }
 

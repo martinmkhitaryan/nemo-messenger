@@ -46,6 +46,7 @@ expect fun rememberPickFile(onPicked: (String) -> Unit): () -> Unit
 @Composable
 expect fun rememberSaveFile(onResult: (Boolean) -> Unit): (fileName: String, bytes: ByteArray) -> Unit
 
+/** Looks through the camera of a phone. On a computer it opens a picture with a code. */
 @Composable
 expect fun rememberScanQr(onText: (String) -> Unit): () -> Unit
 
