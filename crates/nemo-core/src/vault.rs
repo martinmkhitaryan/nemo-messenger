@@ -11,7 +11,7 @@ use nemo_wire::cbor::{self, Value};
 use nemo_wire::envelope::InnerEnvelope;
 use nemo_wire::ids;
 use rand::Rng;
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OpenFlags};
 
 use crate::app::FileMeta;
 use crate::error::{CoreError, Result};
@@ -164,9 +164,10 @@ impl Vault {
         fs::create_dir_all(dir).map_err(vault_io)?;
         let kdf_path = dir.join(KDF_FILE);
         let db_path = dir.join(STORE_FILE);
-        if kdf_path.exists() || db_path.exists() {
+        if kdf_path.exists() {
             return Err(CoreError::VaultExists);
         }
+        remove_orphan(&db_path)?;
 
         let mut salt = [0u8; SALT_LEN];
         rand::rng().fill_bytes(&mut salt);
@@ -175,7 +176,7 @@ impl Vault {
         let mut device = crate::device_bind::resolve(device_secret, &salt, true)?;
         mix_device_key(&mut key, &device);
         zero(&mut device);
-        let conn = open_cipher(&db_path, &key)?;
+        let conn = open_cipher(&db_path, &key, OpenFlags::default())?;
         zero(&mut key);
         conn.execute_batch("CREATE TABLE kv (k TEXT PRIMARY KEY NOT NULL, v BLOB NOT NULL);")
             .map_err(map_sql)?;
@@ -210,7 +211,16 @@ impl Vault {
             mix_device_key(&mut key, &device);
             zero(&mut device);
         }
-        let conn = open_cipher(&db_path, &key)?;
+        // The vault can be deleted while the key is derived, which takes a second. Never make an
+        // empty store in its place.
+        let existing = OpenFlags::default().difference(OpenFlags::SQLITE_OPEN_CREATE);
+        let conn = open_cipher(&db_path, &key, existing).map_err(|e| {
+            if db_path.is_file() {
+                e
+            } else {
+                CoreError::VaultMissing
+            }
+        })?;
         zero(&mut key);
         let vault = Self {
             dir: dir.to_path_buf(),
@@ -993,8 +1003,22 @@ fn derive(
     Ok(key)
 }
 
-fn open_cipher(path: &Path, key: &[u8; KEY_LEN]) -> Result<Connection> {
-    let conn = Connection::open(path).map_err(map_sql)?;
+/// A store without its key file can never be opened again: the salt is gone. It is what is left
+/// of a deleted vault, and must not stand in the way of a new one.
+fn remove_orphan(store: &Path) -> Result<()> {
+    for suffix in ["", "-journal", "-wal", "-shm"] {
+        let mut name = store.as_os_str().to_owned();
+        name.push(suffix);
+        match fs::remove_file(&name) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(vault_io(e)),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn open_cipher(path: &Path, key: &[u8; KEY_LEN], flags: OpenFlags) -> Result<Connection> {
+    let conn = Connection::open_with_flags(path, flags).map_err(map_sql)?;
     let pragma = format!("x'{}'", ids::to_hex(key));
     conn.pragma_update(None, "key", &pragma).map_err(map_sql)?;
     conn.query_row("SELECT count(*) FROM sqlite_master", [], |row| {

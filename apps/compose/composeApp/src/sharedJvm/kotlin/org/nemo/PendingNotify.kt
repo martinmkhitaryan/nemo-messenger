@@ -193,9 +193,7 @@ internal fun loadUnreadSeen(vaultDir: File): Map<String, ULong>? {
 
 internal fun saveUnreadSeen(vaultDir: File, seen: Map<String, ULong>) {
     runCatching {
-        vaultDir.mkdirs()
-        val text = seen.entries.joinToString("\n") { (id, seq) -> "$id $seq" }
-        File(vaultDir, UNREAD_SEEN_FILE).writeText(text)
+        replaceFile(File(vaultDir, UNREAD_SEEN_FILE), seen.entries.joinToString("\n") { (id, seq) -> "$id $seq" })
     }
 }
 

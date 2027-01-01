@@ -20,6 +20,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import uniffi.nemo.CallView
 import uniffi.nemo.DisplayRow
 import uniffi.nemo.FfiException
@@ -28,6 +29,7 @@ import uniffi.nemo.NemoClient
 import java.io.File
 import java.util.IdentityHashMap
 import kotlin.coroutines.cancellation.CancellationException
+import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TimeMark
 import kotlin.time.TimeSource
 
@@ -164,6 +166,7 @@ internal class Dial(val peerId: String)
 internal class NemoVaultStore(val vaultDir: File, client: NemoClient) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val fetchMutex = Mutex()
+    private val changes = Mutex()
     private val callMutex = Mutex()
     private val currentCall = MutableStateFlow<CallView?>(null)
     val call = currentCall.asStateFlow()
@@ -295,9 +298,20 @@ internal class NemoVaultStore(val vaultDir: File, client: NemoClient) {
         }.await()
     }
 
-    fun seed(inbox: List<DisplayRow>, contacts: Map<String, String>, groups: Map<String, String>, left: Set<String>) {
+    /** One after the other, as they were tapped: the engine lets those who wait for it in, in any order. */
+    suspend fun <T> inTurn(action: (NemoClient) -> T): T {
+        val c = client
+        return changes.withLock { withContext(Dispatchers.IO) { action(c) } }
+    }
+
+    /** [inTurn], for a reaction or a deletion. The store has it too, even if the page closes meanwhile. */
+    suspend fun change(action: (NemoClient) -> DisplayRow): DisplayRow = inTurn { c -> action(c).also(::changed) }
+
+    /** Something was changed on this device. Without it a deleted message would be back with the next [messagesFlow]. */
+    fun changed(row: DisplayRow) = messagesFlow.update { mergeDisplayRows(it, listOf(row)) }
+
+    fun seed(contacts: Map<String, String>, groups: Map<String, String>, left: Set<String>) {
         leftGroups.value = left
-        messagesFlow.value = mergeDisplayRows(messagesFlow.value, inbox)
         if (contacts.isNotEmpty()) contactsFlow.value = contacts
         if (groups.isNotEmpty()) groupsFlow.value = groups
     }
@@ -335,11 +349,17 @@ internal class NemoVaultStore(val vaultDir: File, client: NemoClient) {
         }
     }
 
-    /** Full heal from persisted inbox (unlock, Home enter). Cheap deltas stay in [refresh]. */
-    suspend fun reconcile() {
-        val c = client
-        val inbox = withContext(Dispatchers.IO) { runCatching { c.inbox() }.getOrDefault(emptyList()) }
-        if (inbox.isNotEmpty()) messagesFlow.update { mergeDisplayRows(it, inbox) }
+    /**
+     * Full heal from persisted inbox (unlock, Home enter). Cheap deltas stay in [refresh].
+     * Nothing may be deleted between reading the inbox and merging it: the merge would bring it back.
+     */
+    suspend fun reconcile(): List<DisplayRow> = changes.withLock {
+        fetchMutex.withLock {
+            val c = client
+            val inbox = withContext(Dispatchers.IO) { c.inbox() }
+            messagesFlow.update { mergeDisplayRows(it, inbox) }
+            inbox
+        }
     }
 
     fun start() {
@@ -377,6 +397,15 @@ internal class NemoVaultStore(val vaultDir: File, client: NemoClient) {
     fun close() {
         jobs.forEach { it.cancel() }
         scope.cancel()
+    }
+
+    /** After [close]: waits for what is still on its way to the server, as it is written to the vault afterwards. */
+    suspend fun settle() {
+        withTimeoutOrNull(SETTLE) { changes.withLock { fetchMutex.withLock { } } }
+    }
+
+    private companion object {
+        val SETTLE = 15.seconds
     }
 }
 
@@ -441,15 +470,16 @@ internal object VaultStores {
         }
     }
 
-    fun remove(vaultDir: File) {
+    fun remove(vaultDir: File): NemoVaultStore? {
         synchronized(lock) {
-            val store = byPath.remove(vaultDir.absolutePath) ?: return
+            val store = byPath.remove(vaultDir.absolutePath) ?: return null
             all.value = byPath.values.toList()
             val stale = byClient.entries.iterator()
             while (stale.hasNext()) {
                 if (stale.next().value === store) stale.remove()
             }
             runCatching { store.close() }
+            return store
         }
     }
 }
@@ -523,6 +553,9 @@ internal fun BindVaultStore(
         groups.putAll(s.groupsFlow.value)
         try {
             s.reconcile()
+            // What was deleted while nobody listened here, as between unlocking and the chats.
+            val stored = s.messagesFlow.value.mapTo(HashSet(), ::messageListKey)
+            messages.removeAll { !it.fetchToken.startsWith("local:") && messageListKey(it) !in stored }
         } catch (_: Throwable) {
         }
     }

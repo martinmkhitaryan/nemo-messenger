@@ -6,8 +6,6 @@ import kotlinx.coroutines.withContext
 import uniffi.nemo.DisplayRow
 import uniffi.nemo.GroupRow
 import java.io.File
-import java.nio.file.Files
-import java.nio.file.StandardCopyOption
 
 internal const val CARD_MARKS_FILE = "card_marks"
 
@@ -67,19 +65,10 @@ internal fun loadCardMarks(vaultDir: File): Pair<Set<String>, Set<String>> {
 
 internal fun saveCardMarks(vaultDir: File, accepted: Set<String>, admitted: Set<String>) {
     runCatching {
-        vaultDir.mkdirs()
         val text = buildString {
             for (k in accepted) append("a ").append(k).append('\n')
             for (k in admitted) append("j ").append(k).append('\n')
         }
-        // Swapped in as a whole: the marks are never half written.
-        val new = File(vaultDir, "$CARD_MARKS_FILE.new")
-        new.writeText(text)
-        Files.move(
-            new.toPath(),
-            File(vaultDir, CARD_MARKS_FILE).toPath(),
-            StandardCopyOption.ATOMIC_MOVE,
-            StandardCopyOption.REPLACE_EXISTING,
-        )
+        replaceFile(File(vaultDir, CARD_MARKS_FILE), text)
     }
 }

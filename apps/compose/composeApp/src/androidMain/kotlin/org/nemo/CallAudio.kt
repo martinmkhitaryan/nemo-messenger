@@ -22,7 +22,9 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 internal object CallAudio {
     private const val SAMPLE_RATE = 48_000
-    private val running = AtomicBoolean(false)
+
+    /** Each call has its own. The threads of the last one may still be ending when the next one starts. */
+    private var current: AtomicBoolean? = null
 
     @Volatile private var record: AudioRecord? = null
 
@@ -36,8 +38,11 @@ internal object CallAudio {
 
     @Volatile private var routing: Job? = null
 
+    @Synchronized
     fun start(context: Context, client: NemoClient, sound: CallSound) {
-        if (!running.compareAndSet(false, true)) return
+        if (current != null) return
+        val running = AtomicBoolean(true)
+        current = running
         val app = context.applicationContext
         val audio = app.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         savedMode = audio.mode
@@ -155,8 +160,11 @@ internal object CallAudio {
         }
     }
 
+    @Synchronized
     fun stop() {
-        if (!running.compareAndSet(true, false)) return
+        val running = current ?: return
+        running.set(false)
+        current = null
         captureThread?.interrupt()
         playThread?.interrupt()
         captureThread = null

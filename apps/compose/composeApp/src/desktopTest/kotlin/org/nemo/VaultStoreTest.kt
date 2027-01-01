@@ -1,9 +1,19 @@
 package org.nemo
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import uniffi.nemo.DisplayRow
+import uniffi.nemo.NemoClient
+import java.io.File
+import java.util.Collections
+import kotlin.io.path.createTempDirectory
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class VaultStoreTest {
@@ -124,6 +134,75 @@ class VaultStoreTest {
         assertEquals(2, firstPending.size)
         val (secondPending, _) = pendingNotifies(full, seen)
         assertTrue(secondPending.isEmpty())
+    }
+
+    @Test
+    fun messagesLeaveInTheOrderTheyWereSent() = withStore { store ->
+        val sent = Collections.synchronizedList(mutableListOf<Int>())
+        runBlocking {
+            repeat(40) { n ->
+                launch {
+                    store.inTurn {
+                        Thread.sleep((n * 7 % 5).toLong())
+                        sent += n
+                    }
+                }
+            }
+        }
+        assertEquals(List(40) { it }, sent)
+    }
+
+    @Test
+    fun aDeletedMessageDoesNotComeBack() = withStore { store ->
+        val kept = row(convSeq = 1UL)
+        store.messagesFlow.value = listOf(kept, row(convSeq = 2UL, text = "gone"))
+        runBlocking {
+            // The page that asked for it is closed before the server answers.
+            val page = launch(Dispatchers.Default) {
+                store.change {
+                    Thread.sleep(200)
+                    row(kind = "removed", convSeq = 2UL, target = 2UL, text = "")
+                }
+            }
+            delay(50)
+            page.cancelAndJoin()
+        }
+        assertEquals(listOf(kept), store.messagesFlow.value)
+    }
+
+    @Test
+    fun anAccountIsDeletedOnlyAfterItsLastRequest() {
+        val dir = createTempDirectory("nemo-delete").toFile()
+        File(dir, "kdf.cbor").writeText("old")
+        withStore(dir) { store ->
+            var wrote = false
+            runBlocking {
+                launch(Dispatchers.Default) {
+                    store.inTurn {
+                        Thread.sleep(300)
+                        File(dir, "store.db-journal").writeText("old")
+                        wrote = true
+                    }
+                }
+                delay(100)
+                deleteVault(dir)
+            }
+            assertTrue(wrote)
+            assertEquals(emptyList(), dir.list().orEmpty().toList())
+            assertNull(VaultStores.findByPath(dir))
+        }
+    }
+
+    private fun withStore(dir: File = createTempDirectory("nemo-store").toFile(), test: (NemoVaultStore) -> Unit) {
+        System.setProperty("jna.library.path", File(repoRoot(), "target/debug").absolutePath)
+        val client = NemoClient.create()
+        try {
+            test(VaultStores.getOrCreate(dir, client))
+        } finally {
+            VaultStores.remove(dir)
+            client.close()
+            dir.deleteRecursively()
+        }
     }
 
     private fun row(

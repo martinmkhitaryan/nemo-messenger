@@ -243,3 +243,49 @@ fn unfinished_group_work_roundtrips() {
     assert_eq!(bytes(&loaded), bytes(&joining));
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_vault_deleted_while_it_opens_leaves_nothing_behind() {
+    let dir = temp_dir();
+    let (install, _) = Installation::create().unwrap();
+    Vault::create(&dir, "correct horse", &install).unwrap();
+
+    // Deriving the key takes far longer than this.
+    let opening = {
+        let dir = dir.clone();
+        std::thread::spawn(move || Vault::open(&dir, "correct horse").map(|_| ()))
+    };
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    for entry in fs::read_dir(&dir).unwrap() {
+        fs::remove_file(entry.unwrap().path()).unwrap();
+    }
+    assert!(matches!(
+        opening.join().unwrap(),
+        Err(CoreError::VaultMissing)
+    ));
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+
+    Vault::create(&dir, "correct horse", &install).unwrap();
+    Vault::open(&dir, "correct horse").unwrap();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_store_without_its_key_file_does_not_block_a_new_vault() {
+    let dir = temp_dir();
+    let (install, _) = Installation::create().unwrap();
+    // What earlier versions left when the vault was deleted while it opened.
+    fs::write(dir.join("store.db"), b"").unwrap();
+    fs::write(dir.join("store.db-journal"), b"old").unwrap();
+    Vault::create(&dir, "correct horse", &install).unwrap();
+    assert!(!dir.join("store.db-journal").exists());
+    let (_vault, loaded) = Vault::open(&dir, "correct horse").unwrap();
+    assert_eq!(loaded.identity_id(), install.identity_id());
+
+    // A complete vault is never replaced.
+    assert!(matches!(
+        Vault::create(&dir, "correct horse", &install),
+        Err(CoreError::VaultExists)
+    ));
+    let _ = fs::remove_dir_all(&dir);
+}
