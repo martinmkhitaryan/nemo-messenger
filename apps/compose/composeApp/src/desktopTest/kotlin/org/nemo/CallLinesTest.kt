@@ -95,6 +95,14 @@ class CallLinesTest {
         assertTrue(samples.take(3).all { it in -400..400 } && samples.takeLast(500).all { it in -60..60 })
     }
 
+    @Test
+    fun theMessageSoundIsShortAndWithoutClicks() {
+        val samples = pcmSamples(MessageSound.sound())
+        assertTrue(samples.size < 2 * 44_100)
+        assertTrue(samples.max() in 5_000..7_100)
+        assertTrue(samples.take(3).all { it in -400..400 } && samples.takeLast(500).all { it in -60..60 })
+    }
+
     private fun loud(level: Int) = ByteArray(1920) { i -> (if (i % 2 == 0) level else level shr 8).toByte() }
 
     private fun fold(rows: List<DisplayRow>) = foldCalls(rows, current = null, now = 100_000UL)

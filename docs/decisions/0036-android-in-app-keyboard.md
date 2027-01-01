@@ -31,7 +31,7 @@ Where this differs from the decision above, this part counts.
 - **Always on for the passphrase, and on by default in chats.** Settings → Keyboard turns it off in chats. The passphrase field always opens it.
 - **The system keyboard stays in reach in chats**, in the menu of the language key. All other text fields use it. The passphrase had a key for it too, until [Amendment 2](#amendment-2-the-passphrase-has-no-other-keyboard).
 - **English, Armenian and Russian**, with the key order of Android's own keyboard (`qwerty`, `armenian_phonetic`, `east_slavic`).
-- **Three styles** (Tiles, Flat, Floating), a size from 80 to 130 %, an optional number row and four levels of vibration.
+- **Three styles** (Tiles, Flat, Floating), a size from 80 to 130 %, an optional number row and vibration, with four levels until [Amendment 3](#amendment-3-vibration-is-on-or-off).
 - **Emoji are text.** The phone draws them with its own font. No pictures, stickers or animations.
 - **Still out:** suggestions, autocorrect, swipe typing, voice, learning, any storage of what was typed. Only the settings are stored, in a file outside the vault, because the passphrase is typed before the vault is open.
 - **Accessibility:** every key has a name and an action for TalkBack.
@@ -43,7 +43,12 @@ Where this differs from the decision above, this part counts.
 - **The price:** a passphrase with signs that Nemo's keyboard does not have (emoji, other alphabets) cannot be typed on the phone. All printable ASCII signs and all letters of the three languages can, and tests check that.
 - **All three languages are always there for the passphrase**, also those turned off in Settings, because Settings are behind it. The language used for it is not stored.
 - **Touched keys light up** as in chats. In 0.13.0 they did not, to hide the passphrase from people who watch. Typing without an answer felt wrong.
-- **The vibration follows Nemo's levels only.** In 0.13.0 and 0.13.1 it was marked as a touch. Android drops those when touch vibration is off for the whole phone, and on some phones in battery saver. The main switch for vibration still counts.
+- **The vibration follows Nemo's own setting only.** In 0.13.0 and 0.13.1 it was marked as a touch. Android drops those when touch vibration is off for the whole phone, and on some phones in battery saver. The main switch for vibration still counts.
+
+## Amendment 3: vibration is on or off
+
+- **A switch in place of the levels.** Phones without the effects that Android names got the same strength for all of them, only 15, 25 or 40 ms long, and that is hard to feel. On is the former Medium.
+- **Off stays off.** All other levels that a phone has stored count as on.
 
 ## Pros
 
@@ -90,3 +95,4 @@ Rejected as the long-term-only answer by the proposer, but retained as the defau
 - 2026-10-04 — Proposed.
 - 2027-01-01 — Accepted with Amendment 1.
 - 2027-01-01 — Amendment 2: the passphrase has no other keyboard, and its keys light up.
+- 2027-01-01 — Amendment 3: the vibration is a switch.

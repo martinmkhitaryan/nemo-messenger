@@ -57,10 +57,12 @@ internal class Notices(known: List<DisplayRow>) {
     var cards by mutableStateOf(emptyList<Notice>())
         private set
 
-    fun messages(rows: List<DisplayRow>, inFront: Boolean) {
+    /** Gives back whether there is something new to tell. */
+    fun messages(rows: List<DisplayRow>, inFront: Boolean): Boolean {
         val (fresh, next) = pendingNotifies(rows, seen)
         seen = next
         if (!inFront) fresh.forEach { add(it.convId, missedCall = false) }
+        return !inFront && fresh.isNotEmpty()
     }
 
     /** [current] is the call that is on or rings: it is not missed yet. */
@@ -115,7 +117,12 @@ private fun AccountAlerts(store: NemoVaultStore, app: AppWindow, mode: NemoTheme
         store.appForeground.value = app.inFront
         if (app.inFront) notices.clear()
     }
-    LaunchedEffect(Unit) { store.messagesFlow.collect { notices.messages(it, app.inFront) } }
+    LaunchedEffect(Unit) {
+        store.messagesFlow.collect {
+            // In a call the other side would hear it too.
+            if (notices.messages(it, app.inFront) && store.call.value == null) MessageSound.play()
+        }
+    }
     LaunchedEffect(Unit) {
         store.messagesFlow.combine(store.call) { rows, call -> rows to call?.callId }.collectLatest { (rows, current) ->
             // A new call is stored a moment before it rings.

@@ -35,7 +35,7 @@ class KeyboardOnDeviceTest {
     @get:Rule
     val compose = createComposeRule()
 
-    private val keyboard = NemoKeyboard(KeyboardPrefs(language = KeyLanguage.English, vibration = KeyVibration.Strong))
+    private val keyboard = NemoKeyboard(KeyboardPrefs(language = KeyLanguage.English))
 
     @Test
     fun aMessageIsTyped() {
@@ -117,13 +117,11 @@ class KeyboardOnDeviceTest {
                 vibrator.vibrate(VibrationEffect.createOneShot(20, VibrationEffect.DEFAULT_AMPLITUDE), touch)
                 "ignored_for_settings" in lastVibration("TOUCH")
             }
-            for (level in KeyVibration.entries - KeyVibration.Off) {
-                val before = lastVibration("HARDWARE_FEEDBACK")
-                vibrateKey(level)
-                waitFor({ "$level is not in the log" }) { lastVibration("HARDWARE_FEEDBACK") != before }
-                val now = lastVibration("HARDWARE_FEEDBACK")
-                assertFalse("ignored" in now, "$level: $now")
-            }
+            val before = lastVibration("HARDWARE_FEEDBACK")
+            vibrateKey()
+            waitFor({ "the key is not in the log" }) { lastVibration("HARDWARE_FEEDBACK") != before }
+            val now = lastVibration("HARDWARE_FEEDBACK")
+            assertFalse("ignored" in now, now)
         } finally {
             shell(if (saved == "null") "settings delete $setting" else "settings put $setting $saved")
             appContext = previous

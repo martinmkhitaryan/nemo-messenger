@@ -11,7 +11,7 @@ import java.io.File
 /** A computer has a keyboard. */
 internal actual fun keyboardPrefsFile(): File? = null
 
-internal actual fun vibrateKey(level: KeyVibration) = Unit
+internal actual fun vibrateKey() = Unit
 
 /** Only tests type with Nemo's keyboard on a computer. */
 @OptIn(ExperimentalComposeUiApi::class)

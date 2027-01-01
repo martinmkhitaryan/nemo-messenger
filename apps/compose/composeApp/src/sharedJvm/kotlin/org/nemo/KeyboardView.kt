@@ -296,7 +296,7 @@ private fun KeyField(
     SideEffect {
         touches.spots = spots
         touches.onGroup = onGroup
-        touches.onTap = { vibrateKey(keyboard.prefs.vibration) }
+        touches.onTap = { if (keyboard.prefs.vibration) vibrateKey() }
     }
     Box(
         Modifier
@@ -494,7 +494,7 @@ private fun EmojiPage(keyboard: NemoKeyboard, look: KeyLook, groups: List<KeySpo
         ) {
             items(all) { emoji ->
                 val write = {
-                    vibrateKey(keyboard.prefs.vibration)
+                    if (keyboard.prefs.vibration) vibrateKey()
                     keyboard.type(emoji)
                 }
                 Box(Modifier.height(44.dp).clip(CircleShape).clickable(role = Role.Button, onClick = write), Alignment.Center) {

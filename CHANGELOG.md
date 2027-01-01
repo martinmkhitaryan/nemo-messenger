@@ -8,6 +8,22 @@ versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 > All code in this project was written by AI, using
 > Fable 5.1, Opus 4.8 / 5.6, Sol 5.6, Muse Spark 1.3, Grok 4.6 / 4.7 and Composer 2.5.
 
+## [Unreleased]
+
+### Added
+
+- Mac and Linux: a sound for new messages while Nemo is not in front. Not during a call.
+
+### Changed
+
+- Android: **Vibration** of Nemo's keyboard is a switch. The levels felt the same on some
+  phones. Whoever had it off keeps it off.
+
+### Fixed
+
+- Android: new messages vibrate. What was set for them in the phone's settings stays, except
+  for the vibration.
+
 ## [0.14.0] - 2027-01-01
 
 Works together with 0.13.3, 0.13.2, 0.13.1, 0.13.0, 0.12.0, 0.11.0 and 0.10.0. The server does

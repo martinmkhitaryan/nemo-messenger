@@ -1,5 +1,7 @@
 package org.nemo
 
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.content.Context
 import android.content.ContextWrapper
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -11,6 +13,8 @@ import uniffi.nemo.NemoClient
 import java.io.File
 import java.net.URI
 import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.test.fail
 
@@ -58,6 +62,21 @@ class NotifySyncTest {
             rightDir.deleteRecursively()
             appContext = previousAppContext
         }
+    }
+
+    @Test
+    fun messagesMakeASoundAndVibrate() {
+        val ctx = InstrumentationRegistry.getInstrumentation().targetContext
+        val manager = ctx.getSystemService(NotificationManager::class.java)
+        manager.deleteNotificationChannel(messageChannelId())
+        // The one of 0.14.0, where the user has turned it down.
+        manager.createNotificationChannel(NotificationChannel("nemo_messages", "Messages", NotificationManager.IMPORTANCE_LOW))
+        ensureChannels(ctx)
+        val channel = manager.getNotificationChannel(messageChannelId())
+        assertTrue(channel.shouldVibrate())
+        assertNotNull(channel.sound)
+        assertEquals(NotificationManager.IMPORTANCE_LOW, channel.importance, "what was set stays")
+        assertNull(manager.getNotificationChannel("nemo_messages"))
     }
 
     @Test

@@ -105,12 +105,17 @@ class KeyboardTest {
                 languages = setOf(KeyLanguage.Russian, KeyLanguage.Armenian),
                 language = KeyLanguage.Russian,
                 numberRow = true,
-                vibration = KeyVibration.Strong,
+                vibration = false,
             )
             writeKeyboardPrefs(file, prefs)
             assertEquals(prefs, readKeyboardPrefs(file))
             file.writeText("size=90\nlanguages=xx\nstyle=\nvibration=3")
             assertEquals(KeyboardPrefs(), readKeyboardPrefs(file))
+            // The levels of 0.13.0 to 0.14.0.
+            for ((level, on) in listOf("Off" to false, "Light" to true, "Medium" to true, "Strong" to true)) {
+                file.writeText("vibration=$level")
+                assertEquals(on, readKeyboardPrefs(file).vibration, level)
+            }
         } finally {
             file.delete()
         }

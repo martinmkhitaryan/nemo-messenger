@@ -57,7 +57,7 @@ internal expect fun PlatformTextInputMethodRequest.typist(): Typist
 internal expect fun keyboardPrefsFile(): File?
 
 /** What a finger feels when it touches a key. */
-internal expect fun vibrateKey(level: KeyVibration)
+internal expect fun vibrateKey()
 
 /** Nemo's own keyboard: what it looks like, and the field it types into. */
 internal class NemoKeyboard(
