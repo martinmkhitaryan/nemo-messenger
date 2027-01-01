@@ -60,7 +60,11 @@ internal expect fun keyboardPrefsFile(): File?
 internal expect fun vibrateKey(level: KeyVibration)
 
 /** Nemo's own keyboard: what it looks like, and the field it types into. */
-internal class NemoKeyboard(prefs: KeyboardPrefs, private val save: (KeyboardPrefs) -> Unit = {}) {
+internal class NemoKeyboard(
+    prefs: KeyboardPrefs,
+    private val clock: () -> Long = System::currentTimeMillis,
+    private val save: (KeyboardPrefs) -> Unit = {},
+) {
     var prefs by mutableStateOf(prefs)
         private set
 
@@ -91,7 +95,7 @@ internal class NemoKeyboard(prefs: KeyboardPrefs, private val save: (KeyboardPre
         shift = Shift.Off
     }
 
-    fun press(key: Key, now: Long = System.currentTimeMillis()) {
+    fun press(key: Key) {
         when (key.job) {
             KeyJob.Type -> type(key.text)
 
@@ -101,6 +105,7 @@ internal class NemoKeyboard(prefs: KeyboardPrefs, private val save: (KeyboardPre
             }
 
             KeyJob.Shift -> {
+                val now = clock()
                 shift = when {
                     shift == Shift.Off -> Shift.Once
                     shift == Shift.Once && now - shiftAt < SHIFT_TWICE_MS -> Shift.Locked

@@ -25,7 +25,15 @@ import androidx.compose.ui.scene.ComposeScenePointer
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CancellableContinuation
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Delay
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.InternalCoroutinesApi
+import kotlinx.coroutines.Runnable
 import java.io.File
+import java.util.PriorityQueue
+import kotlin.coroutines.CoroutineContext
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -293,19 +301,54 @@ class KeyboardTest {
     private companion object {
         const val WIDTH = 390
         const val HEIGHT = 800
+        const val FRAME_MS = 16L
+    }
+
+    /** Time passes only when the test lets it: a slow computer must not turn a tap into holding a key. */
+    @OptIn(InternalCoroutinesApi::class, ExperimentalCoroutinesApi::class)
+    private class TestClock :
+        CoroutineDispatcher(),
+        Delay {
+        private class Task(val at: Long, val order: Int, val run: () -> Unit)
+
+        var now = 0L
+            private set
+        private var added = 0
+        private val tasks = PriorityQueue<Task>(compareBy({ it.at }, { it.order }))
+
+        private fun add(at: Long, run: () -> Unit) {
+            tasks += Task(at, added++, run)
+        }
+
+        override fun dispatch(context: CoroutineContext, block: Runnable) = add(now, block::run)
+
+        override fun scheduleResumeAfterDelay(timeMillis: Long, continuation: CancellableContinuation<Unit>) =
+            add(now + timeMillis) { with(continuation) { resumeUndispatched(Unit) } }
+
+        fun pass(ms: Long) {
+            val end = now + ms
+            while (true) {
+                val next = tasks.peek()?.takeIf { it.at <= end } ?: break
+                tasks.remove(next)
+                now = maxOf(now, next.at)
+                next.run()
+            }
+            now = end
+        }
     }
 
     /** One text field on a phone, typed into with fingers. */
     @OptIn(ExperimentalComposeUiApi::class, InternalComposeUiApi::class)
     private class Bench(prefs: KeyboardPrefs, private val secret: Boolean, private val height: Int) {
-        val keyboard = NemoKeyboard(prefs)
+        private val clock = TestClock()
+        val keyboard = NemoKeyboard(prefs, clock = { clock.now })
         var room = 0
         var done = 0
         private var written by mutableStateOf("")
         private val field = FocusRequester()
         private val other = FocusRequester()
         private val fingers = sortedMapOf<Long, Offset>()
-        private val scene = ImageComposeScene(WIDTH, height, Density(1f)) {
+        private val scene = ImageComposeScene(WIDTH, height, Density(1f), coroutineContext = clock) {
             NemoTheme(NemoThemeMode.Dark, onModeChange = {}) {
                 CompositionLocalProvider(LocalNemoKeyboard provides keyboard) {
                     KeyboardSurface(Modifier.fillMaxSize()) {
@@ -333,14 +376,14 @@ class KeyboardTest {
         }
 
         fun rest(ms: Long) {
-            val end = System.nanoTime() + ms * 1_000_000
+            val end = clock.now + ms
             do {
-                scene.render(System.nanoTime())
-                Thread.sleep(8)
-            } while (System.nanoTime() < end)
+                clock.pass(FRAME_MS)
+                scene.render(clock.now * 1_000_000)
+            } while (clock.now < end)
         }
 
-        fun picture(): ByteArray = scene.render(System.nanoTime()).encodeToData()!!.bytes
+        fun picture(): ByteArray = scene.render(clock.now * 1_000_000).encodeToData()!!.bytes
 
         private fun spots(): List<KeySpot> = with(Density(1f)) {
             val look = lookOf(keyboard.prefs.style)
