@@ -31,7 +31,6 @@ import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.KeyboardReturn
 import androidx.compose.material.icons.automirrored.outlined.Backspace
 import androidx.compose.material.icons.outlined.EmojiEmotions
-import androidx.compose.material.icons.outlined.Keyboard
 import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -194,7 +193,7 @@ private fun AboveKeyboard(keyboard: NemoKeyboard, content: @Composable () -> Uni
 @Composable
 internal fun NemoKeys(secret: Boolean = false, field: @Composable () -> Unit) {
     val keyboard = LocalNemoKeyboard.current ?: return field()
-    val own = (secret || keyboard.prefs.inChats) && !keyboard.phone
+    val own = secret || (keyboard.prefs.inChats && !keyboard.phone)
     val interceptor = remember(keyboard, own, secret) {
         PlatformTextInputInterceptor { request, phone ->
             if (own) {
@@ -258,9 +257,10 @@ internal fun Density.sizesOf(look: KeyLook, prefs: KeyboardPrefs, rows: List<Key
 @Composable
 private fun Keys(keyboard: NemoKeyboard, look: KeyLook, most: Dp, live: Boolean) = BoxWithConstraints {
     val density = LocalDensity.current
-    val prefs = keyboard.prefs
-    val page = if (live) keyboard.page else KeyPage.Letters
-    val letters = remember(prefs, keyboard.secret) { keyRows(KeyPage.Letters, prefs, Shift.Off, keyboard.secret && live) }
+    val prefs = keyboard.shown
+    val secret = keyboard.secret
+    val page = keyboard.page
+    val letters = remember(prefs, secret) { keyRows(KeyPage.Letters, prefs, Shift.Off, secret) }
     val width = constraints.maxWidth.toFloat()
     val sizes = with(density) { sizesOf(look, prefs, letters, width, most.toPx()) }
     val total = placeKeys(letters, sizes).last().bottom + sizes.ends
@@ -269,7 +269,7 @@ private fun Keys(keyboard: NemoKeyboard, look: KeyLook, most: Dp, live: Boolean)
         val spots = remember(sizes.width, sizes.key, look) { placeKeys(groups, sizes) }
         EmojiPage(keyboard, look, spots, total)
     } else {
-        val rows = remember(page, prefs, keyboard.shift, keyboard.secret) { keyRows(page, prefs, keyboard.shift, keyboard.secret && live) }
+        val rows = remember(page, prefs, keyboard.shift, secret) { keyRows(page, prefs, keyboard.shift, secret) }
         // A page with fewer rows gets higher keys.
         val own = if (rows.size == letters.size) sizes else sizes.filling(rows, total)
         KeyField(keyboard, look, placeKeys(rows, own), total, live)
@@ -334,7 +334,7 @@ private fun KeyFace(keyboard: NemoKeyboard, look: KeyLook, spot: KeySpot, touche
     val density = LocalDensity.current
     val colors = MaterialTheme.colorScheme
     val key = spot.key
-    val pressed by remember(touches, spot, keyboard) { derivedStateOf { !keyboard.secret && touches.isDown(spot) } }
+    val pressed by remember(touches, spot, keyboard) { derivedStateOf { touches.isDown(spot) } }
     val go = key.job == KeyJob.Enter && keyboard.secret
     val quiet = key.job != KeyJob.Type && key.job != KeyJob.Space
     val lit = pressed || go || (key.job == KeyJob.Shift && keyboard.shift == Shift.Locked)
@@ -352,7 +352,7 @@ private fun KeyFace(keyboard: NemoKeyboard, look: KeyLook, spot: KeySpot, touche
     } else {
         colors.onSurface
     }
-    val label = labelOf(key, keyboard)
+    val label = labelOf(key, keyboard.shown.language)
     Box(
         Modifier
             .offset { IntOffset(spot.left.roundToInt(), spot.top.roundToInt()) }
@@ -397,20 +397,12 @@ private fun KeyFace(keyboard: NemoKeyboard, look: KeyLook, spot: KeySpot, touche
     }
 }
 
-private fun labelOf(key: Key, keyboard: NemoKeyboard): String = when (key.job) {
-    KeyJob.Space -> keyboard.prefs.language.label
+private fun labelOf(key: Key, language: KeyLanguage): String = when (key.job) {
+    KeyJob.Space -> language.label
 
-    KeyJob.Page -> when {
-        key.page == KeyPage.Letters -> keyboard.prefs.language.rows.let { rows ->
-            if (keyboard.prefs.language ==
-                KeyLanguage.English
-            ) {
-                "ABC"
-            } else {
-                rows[1].take(3)
-            }
-        }
-        key.page == KeyPage.MoreSymbols -> "=\\<"
+    KeyJob.Page -> when (key.page) {
+        KeyPage.Letters -> if (language == KeyLanguage.English) "ABC" else language.rows[1].take(3)
+        KeyPage.MoreSymbols -> "=\\<"
         else -> "?123"
     }
 
@@ -421,7 +413,6 @@ private fun iconOf(key: Key, secret: Boolean): ImageVector? = when (key.job) {
     KeyJob.Shift -> ShiftIcon
     KeyJob.Delete -> Icons.AutoMirrored.Outlined.Backspace
     KeyJob.Language -> Icons.Outlined.Language
-    KeyJob.PhoneKeyboard -> Icons.Outlined.Keyboard
     KeyJob.Enter -> if (secret) Icons.AutoMirrored.Filled.ArrowForward else Icons.AutoMirrored.Filled.KeyboardReturn
     KeyJob.Page -> Icons.Outlined.EmojiEmotions.takeIf { key.page == KeyPage.Emoji }
     else -> null
@@ -437,8 +428,6 @@ private fun spokenName(key: Key, keyboard: NemoKeyboard): String = when (key.job
     KeyJob.Delete -> "Delete"
 
     KeyJob.Language -> "Language"
-
-    KeyJob.PhoneKeyboard -> KeyTouches.PHONE_KEYBOARD
 
     KeyJob.Enter -> if (keyboard.secret) "Done" else "New line"
 

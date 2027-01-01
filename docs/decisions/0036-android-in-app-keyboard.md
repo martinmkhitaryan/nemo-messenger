@@ -29,14 +29,20 @@ No change to Rust core, wire format, server, or federation.
 Where this differs from the decision above, this part counts.
 
 - **Always on for the passphrase, and on by default in chats.** Settings → Keyboard turns it off in chats. The passphrase field always opens it.
-- **The system keyboard is never out of reach.** A key on the passphrase page and the menu of the language key open it, so a passphrase with other signs never locks anyone out. All other text fields use it.
+- **The system keyboard stays in reach in chats**, in the menu of the language key. All other text fields use it. The passphrase had a key for it too, until [Amendment 2](#amendment-2-the-passphrase-has-no-other-keyboard).
 - **English, Armenian and Russian**, with the key order of Android's own keyboard (`qwerty`, `armenian_phonetic`, `east_slavic`).
 - **Three styles** (Tiles, Flat, Floating), a size from 80 to 130 %, an optional number row and four levels of vibration.
 - **Emoji are text.** The phone draws them with its own font. No pictures, stickers or animations.
-- **Pressed keys of a passphrase do not light up.**
 - **Still out:** suggestions, autocorrect, swipe typing, voice, learning, any storage of what was typed. Only the settings are stored, in a file outside the vault, because the passphrase is typed before the vault is open.
 - **Accessibility:** every key has a name and an action for TalkBack.
 - **Shared code.** The keyboard is in `sharedJvm`, so it is tested without a phone. Only the connection to the text field and the vibration are Android code. Computers do not show it.
+
+## Amendment 2: the passphrase has no other keyboard
+
+- **No way to the system keyboard from the passphrase.** 0.13.0 had a key for it, and whoever used it showed the passphrase to another keyboard app.
+- **The price:** a passphrase with signs that Nemo's keyboard does not have (emoji, other alphabets) cannot be typed on the phone. All printable ASCII signs and all letters of the three languages can, and tests check that.
+- **All three languages are always there for the passphrase**, also those turned off in Settings, because Settings are behind it. The language used for it is not stored.
+- **Touched keys light up** as in chats. In 0.13.0 they did not, to hide the passphrase from people who watch. Typing without an answer felt wrong.
 
 ## Pros
 
@@ -82,3 +88,4 @@ Rejected as the long-term-only answer by the proposer, but retained as the defau
 
 - 2026-10-04 — Proposed.
 - 2027-01-01 — Accepted with Amendment 1.
+- 2027-01-01 — Amendment 2: the passphrase has no other keyboard, and its keys light up.

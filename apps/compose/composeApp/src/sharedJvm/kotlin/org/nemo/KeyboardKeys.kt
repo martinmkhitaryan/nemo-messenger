@@ -104,7 +104,7 @@ internal enum class KeyPage { Letters, Symbols, MoreSymbols, Emoji }
 
 internal enum class Shift { Off, Once, Locked }
 
-internal enum class KeyJob { Type, Space, Shift, Delete, Page, Group, Language, PhoneKeyboard, Enter }
+internal enum class KeyJob { Type, Space, Shift, Delete, Page, Group, Language, Enter }
 
 /**
  * One key. [text] is what it types, [held] what it offers when it is held, [hint] the small sign
@@ -185,13 +185,12 @@ private fun lastRow(page: KeyPage, language: KeyLanguage, secret: Boolean): List
     val stop = if (page == KeyPage.Letters) language.stop else "."
     val more = page == KeyPage.MoreSymbols
     val held = if (stop == language.stop && language == KeyLanguage.Armenian) ARMENIAN_STOP_HELD else STOP_HELD
-    return listOf(
+    return listOfNotNull(
         Key(KeyJob.Page, width = 1.5f, page = if (page == KeyPage.Letters) KeyPage.Symbols else KeyPage.Letters),
         Key(KeyJob.Type, if (more) "<" else ","),
-        // A passphrase may have signs that are on no page here.
-        if (secret) Key(KeyJob.PhoneKeyboard) else Key(KeyJob.Page, page = KeyPage.Emoji),
+        if (secret) null else Key(KeyJob.Page, page = KeyPage.Emoji),
         Key(KeyJob.Language),
-        Key(KeyJob.Space, " ", width = 3f),
+        Key(KeyJob.Space, " ", width = if (secret) 4f else 3f),
         if (more) Key(KeyJob.Type, ">") else Key(KeyJob.Type, stop, held = held.map { it.toString() }),
         Key(KeyJob.Enter, width = 1.5f),
     )

@@ -58,6 +58,9 @@ class KeyboardOnDeviceTest {
             keyboard.typist?.erase()
         }
         compose.runOnIdle { assertEquals("Hi \na", text) }
+
+        compose.runOnIdle { keyboard.phone = true }
+        compose.waitUntil(40_000) { keys().isEmpty() }
     }
 
     @Test
@@ -83,8 +86,11 @@ class KeyboardOnDeviceTest {
         press("b")
         compose.onNodeWithTag("Confirm").assertTextContains("b")
 
-        press("Phone keyboard")
-        compose.waitUntil(40_000) { keys().isEmpty() }
+        compose.onNodeWithContentDescription("Phone keyboard").assertDoesNotExist()
+        compose.runOnIdle { keyboard.phone = true }
+        compose.waitForIdle()
+        press("c")
+        compose.onNodeWithTag("Confirm").assertTextContains("bc")
     }
 
     private fun keys() = compose.onAllNodesWithContentDescription("Delete").fetchSemanticsNodes()

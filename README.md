@@ -61,7 +61,7 @@ The choices below are binding for the current design. Each one has a full record
 | HTTP and schema | Client-to-home `/v1` on `0.0.0.0:8787` HTTP behind Caddy TLS; Caddy terminates TLS; CBOR/octet-stream for cards, envelopes, discovery, owner auth and group frames, never JSON there; Postgres DDL from phases 1–5 only. | [ADR-0033](docs/decisions/0033-local-http-api-and-postgres-schema.md) |
 | Local vault | App passphrase (min 8); Argon2id; SQLCipher in `nemo-core`; device secret mixed in (Android Keystore / OS credential store); revocation mnemonic never stored; lost passphrase or lost device secret is a lost identity. | [ADR-0034](docs/decisions/0034-local-vault-passphrase.md) |
 | TURN credentials | Per-call HMAC-SHA1 REST creds from `POST /v1/turn`; username is not identity; no credentials table. | [ADR-0035](docs/decisions/0035-ephemeral-turn-credentials.md) |
-| Android keyboard | In-app keyboard, always for the passphrase and on by default in chats; the system keyboard stays one tap away. No learning, no network, no storage of what was typed. | [ADR-0036](docs/decisions/0036-android-in-app-keyboard.md) |
+| Android keyboard | In-app keyboard, the only one for the passphrase, and on by default in chats. No learning, no network, no storage of what was typed. | [ADR-0036](docs/decisions/0036-android-in-app-keyboard.md) |
 
 ## 0.1 Product prohibitions
 
