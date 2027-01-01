@@ -44,7 +44,7 @@ import androidx.compose.ui.window.DialogProperties
 
 /** Slides up from the bottom of a phone; a small card in the middle of a wide window. */
 @Composable
-private fun ChatSheet(onClose: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+internal fun ChatSheet(onClose: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         var open by remember { mutableStateOf(false) }
         LaunchedEffect(Unit) { open = true }

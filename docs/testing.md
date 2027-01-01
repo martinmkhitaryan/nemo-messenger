@@ -184,6 +184,9 @@ Create / unlock / **Connect** like desktop. Pair with the desktop **Right** pane
 - Allow **Microphone** when calling.
 - Call the locked phone: the call page shows over the lock screen. After **Hang up** the phone is still locked.
 - In the call, **Speaker** switches between the earpiece and the loudspeaker.
+- With a headset or earbuds, and on a computer, **Audio** is there instead. Connect them during the
+  call: a phone moves to them at once. Choose the phone's microphone with the sound on the earbuds,
+  then put the earbuds away: the call goes on, on the phone.
 
 Wipe the vault: uninstall the app, or `adb uninstall org.nemo`.
 

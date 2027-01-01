@@ -17,12 +17,13 @@ class CallButtonsTest {
 
     @Test
     fun aComputerHasNoEarpiece() {
-        assertEquals(listOf("", "muted", "hung up"), pressAll("live", hasEarpiece = false))
+        // The first one opens the list of devices, over the others.
+        assertEquals(listOf("", "muted", "hung up"), pressAll("live", hasEarpiece = false, from = 1))
     }
 
     /** What each button of the row does, from left to right. The camera cannot be pressed yet. */
     @OptIn(InternalComposeUiApi::class)
-    private fun pressAll(phase: String, hasEarpiece: Boolean): List<String> {
+    private fun pressAll(phase: String, hasEarpiece: Boolean, from: Int = 0): List<String> {
         val sound = CallSound()
         val done = mutableListOf<String>()
         val call = CallScreen("id", "Alice", phase, null, false, false, sound, {}, { done += "hung up" }, hasEarpiece)
@@ -34,13 +35,12 @@ class CallButtonsTest {
                 scene.render(System.nanoTime())
                 Thread.sleep(8)
             }
-            val places = if (hasEarpiece) listOf(-138f, -46f, 46f, 138f) else listOf(-101f, 0f, 101f)
-            return places.map { x ->
+            return listOf(-138f, -46f, 46f, 138f).drop(from).map { x ->
                 val at = Offset(WIDTH / 2 + x, HEIGHT - 24f - 24f - 60f)
                 scene.sendPointerEvent(PointerEventType.Press, at)
                 scene.sendPointerEvent(PointerEventType.Release, at)
                 scene.render(System.nanoTime())
-                if (sound.speaker.value) done += "speaker"
+                if (sound.output.wanted.value == LOUDSPEAKER) done += "speaker"
                 if (sound.muted.value) done += "muted"
                 sound.reset()
                 done.joinToString().also { done.clear() }
