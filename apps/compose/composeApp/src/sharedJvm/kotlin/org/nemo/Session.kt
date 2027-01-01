@@ -95,6 +95,7 @@ import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateListOf
@@ -514,6 +515,7 @@ internal fun SessionPane(label: String, vaultDir: File, modifier: Modifier = Mod
             VaultStores.getOrCreate(vaultDir, c).also { it.client = c }
         }
     }
+    val leftGroups = store?.leftGroups?.collectAsState()?.value.orEmpty()
     BindVaultStore(
         store = store,
         atHome = phase == Phase.Home,
@@ -675,6 +677,7 @@ internal fun SessionPane(label: String, vaultDir: File, modifier: Modifier = Mod
                                         publishClient(c)
                                         fingerprint = withContext(Dispatchers.IO) { c.fingerprint() }
                                         withContext(Dispatchers.IO) { reloadRoster(c) }
+                                        val left = withContext(Dispatchers.IO) { c.listGroups().left() }
                                         val inbox = withContext(Dispatchers.IO) { c.inbox() }
                                         applyIncoming(
                                             messages,
@@ -693,7 +696,7 @@ internal fun SessionPane(label: String, vaultDir: File, modifier: Modifier = Mod
                                             },
                                         )
                                         VaultStores.findByClient(c)
-                                            ?.seed(inbox, contacts.toMap(), groups.toMap())
+                                            ?.seed(inbox, contacts.toMap(), groups.toMap(), left)
                                         loadUnreadAfterInbox(vaultDir, messages, lastRead)
                                         // A never-connected vault has no privacy mode yet;
                                         // that must not block unlock — it just means the
@@ -1069,7 +1072,7 @@ internal fun SessionPane(label: String, vaultDir: File, modifier: Modifier = Mod
                                         isForeground = isForeground,
                                         acceptedInvites = acceptedInvites,
                                         admittedJoins = admittedJoins,
-                                        myGroups = groups.keys,
+                                        myGroups = groups.keys - leftGroups,
                                         onAcceptFallback = ::acceptFallback,
                                         contacts = contacts,
                                         groupViews = groupViews,

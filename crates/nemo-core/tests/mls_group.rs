@@ -1,6 +1,6 @@
 use std::time::{Duration, SystemTime};
 
-use nemo_core::group::{Group, UPDATE_BEFORE_SEND, UPDATE_ON_ONLINE};
+use nemo_core::group::{Group, PendingJoin, UPDATE_BEFORE_SEND, UPDATE_ON_ONLINE};
 use nemo_core::{decode_text, encode_text, CoreError, HandshakeOutcome, Installation, Vault};
 use rand::Rng;
 
@@ -114,6 +114,66 @@ fn remove_bundle_ejects_named_credential() {
         .unwrap();
     assert_eq!(alice_group.member_count(), 1);
     assert_eq!(bob_group.member_count(), 1);
+}
+
+/// Alice removes Bob, who may not know it yet, and lets him in again.
+fn second_welcome(
+    alice: &Installation,
+    bob: &Installation,
+    alice_group: &mut Group,
+    bob_group: &Group,
+) -> (PendingJoin, Vec<u8>) {
+    let bundle = alice_group
+        .remove(alice.mls_provider(), HOST_GROUP, bob_group.credential_id())
+        .unwrap();
+    alice_group
+        .apply_remove_bundle(alice.mls_provider(), &HOST_GROUP, &bundle)
+        .unwrap();
+    let reserved = random_credential_id();
+    let pending = bob.prepare_join(reserved).unwrap();
+    let (commit, welcome) = alice_group
+        .admit(alice.mls_provider(), &pending.key_package, reserved)
+        .unwrap();
+    alice_group
+        .apply_handshake(alice.mls_provider(), &commit)
+        .unwrap();
+    (pending, welcome)
+}
+
+#[test]
+fn a_second_welcome_replaces_the_first_membership() {
+    let (alice, bob, mut alice_group, bob_group) = two_member_group();
+    let (pending, welcome) = second_welcome(&alice, &bob, &mut alice_group, &bob_group);
+    let mut back = pending.join(bob.mls_provider(), &welcome).unwrap();
+    assert!(back.is_member());
+    assert_eq!(back.epoch(), alice_group.epoch());
+
+    let hello = encode_text(1, 1_700_000_000, "back again").unwrap();
+    let ctext = alice_group.encrypt(alice.mls_provider(), &hello).unwrap();
+    let opened = back.decrypt(bob.mls_provider(), &ctext).unwrap();
+    assert_eq!(decode_text(&opened).unwrap(), (1, "back again".into()));
+}
+
+#[test]
+fn a_bad_second_welcome_changes_nothing() {
+    let (alice, bob, mut alice_group, mut bob_group) = two_member_group();
+    let before = encode_text(1, 1_700_000_000, "still here").unwrap();
+    let ctext = alice_group.encrypt(alice.mls_provider(), &before).unwrap();
+    let (pending, welcome) = second_welcome(&alice, &bob, &mut alice_group, &bob_group);
+    // Another credential id than the one in the Welcome: found only after the join.
+    let mut wrong = pending.encode().unwrap();
+    let id = pending.credential_id;
+    let at = wrong.windows(id.len()).position(|w| w == id).unwrap();
+    wrong[at] ^= 1;
+    let wrong = PendingJoin::decode(bob.mls_provider(), &wrong).unwrap();
+
+    let stored = bob.encode_mls_storage().unwrap();
+    assert!(wrong.join(bob.mls_provider(), &welcome).is_err());
+    assert_eq!(bob.encode_mls_storage().unwrap(), stored);
+    let opened = bob_group.decrypt(bob.mls_provider(), &ctext).unwrap();
+    assert_eq!(decode_text(&opened).unwrap(), (1, "still here".into()));
+    // The real one still works.
+    assert!(pending.join(bob.mls_provider(), &welcome).unwrap().is_member());
 }
 
 #[test]

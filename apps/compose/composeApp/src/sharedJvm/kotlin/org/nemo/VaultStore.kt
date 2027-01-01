@@ -199,6 +199,9 @@ internal class NemoVaultStore(val vaultDir: File, client: NemoClient) {
     val contactsFlow = MutableStateFlow<Map<String, String>>(emptyMap())
     val groupsFlow = MutableStateFlow<Map<String, String>>(emptyMap())
 
+    /** Groups this account was removed from. Their chats stay, and a new invite brings them back. */
+    val leftGroups = MutableStateFlow<Set<String>>(emptySet())
+
     /** Currently open conversation, or null on the list page / background. */
     val visibleChatId = MutableStateFlow<String?>(null)
 
@@ -283,7 +286,8 @@ internal class NemoVaultStore(val vaultDir: File, client: NemoClient) {
         }.await()
     }
 
-    fun seed(inbox: List<DisplayRow>, contacts: Map<String, String>, groups: Map<String, String>) {
+    fun seed(inbox: List<DisplayRow>, contacts: Map<String, String>, groups: Map<String, String>, left: Set<String>) {
+        leftGroups.value = left
         messagesFlow.value = mergeDisplayRows(messagesFlow.value, inbox)
         if (contacts.isNotEmpty()) contactsFlow.value = contacts
         if (groups.isNotEmpty()) groupsFlow.value = groups
@@ -316,6 +320,7 @@ internal class NemoVaultStore(val vaultDir: File, client: NemoClient) {
             if (contactRows.isNotEmpty() || groupRows.isNotEmpty()) {
                 contactsFlow.value = contactRows.associate { it.identityId to it.nickname }
                 groupsFlow.value = groupRows.associate { it.groupId to it.nickname.ifBlank { "Group" } }
+                leftGroups.value = groupRows.left()
             }
             newRows
         }

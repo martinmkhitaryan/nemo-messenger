@@ -1891,8 +1891,13 @@ impl<T: HomeTransport> HomeSession<T> {
         Ok(check_body(&res)?.to_vec())
     }
 
+    /// A group we come back to keeps its place: the vault pairs these with the
+    /// MLS groups by position.
     pub fn remember_group(&mut self, group: HostGroup) {
-        self.groups.push(group);
+        match self.groups.iter_mut().find(|g| g.group_id == group.group_id) {
+            Some(known) => *known = group,
+            None => self.groups.push(group),
+        }
     }
 
     fn group_origin(&self, group_id: [u8; KEY_LEN]) -> String {

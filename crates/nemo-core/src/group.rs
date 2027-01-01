@@ -293,6 +293,11 @@ impl Group {
         self.mls.epoch().as_u64()
     }
 
+    /// False once we were removed.
+    pub fn is_member(&self) -> bool {
+        self.mls.is_active()
+    }
+
     pub fn member_count(&self) -> usize {
         self.mls.members().count()
     }
@@ -1436,7 +1441,20 @@ impl PendingJoin {
         }
     }
 
+    /// Whoever was in this group before replaces that membership. If the Welcome
+    /// turns out to be bad, `provider` is as it was.
     pub fn join(self, provider: &MlsProvider, welcome_bytes: &[u8]) -> Result<Group> {
+        let lock = || CoreError::Mls("storage lock".into());
+        let values = &provider.storage().values;
+        let before = values.read().map_err(|_| lock())?.clone();
+        let joined = self.join_replacing(provider, welcome_bytes);
+        if joined.is_err() {
+            *values.write().map_err(|_| lock())? = before;
+        }
+        joined
+    }
+
+    fn join_replacing(self, provider: &MlsProvider, welcome_bytes: &[u8]) -> Result<Group> {
         let welcome = match decode_mls(welcome_bytes)?.extract() {
             MlsMessageBodyIn::Welcome(w) => w,
             _ => return Err(CoreError::Mls("expected Welcome".into())),
@@ -1446,7 +1464,14 @@ impl PendingJoin {
             self.group_signing.verifying_key().to_bytes(),
             self.identity_binding,
         )?)?;
-        let mls = StagedWelcome::new_from_welcome(provider, config.join_config(), welcome, None)
+        let joining = StagedWelcome::build_from_welcome(provider, config.join_config(), welcome)
+            .map_err(mls_err)?;
+        let id = joining.processed_welcome().unverified_group_info().group_id();
+        if let Some(mut old) = MlsGroup::load(provider.storage(), id).map_err(mls_err)? {
+            old.delete(provider.storage()).map_err(mls_err)?;
+        }
+        let mls = joining
+            .build()
             .map_err(mls_err)?
             .into_group(provider)
             .map_err(mls_err)?;
