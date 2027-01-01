@@ -20,14 +20,17 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import uniffi.nemo.CallView
 import uniffi.nemo.DisplayRow
 import uniffi.nemo.FfiException
 import uniffi.nemo.GroupView
 import uniffi.nemo.NemoClient
+import uniffi.nemo.checkPassphrase
 import java.io.File
 import java.util.IdentityHashMap
 import kotlin.coroutines.cancellation.CancellationException
+import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TimeMark
 import kotlin.time.TimeSource
 
@@ -53,30 +56,31 @@ internal fun expiredSeq(row: DisplayRow): ULong = if (row.target != 0UL) row.tar
  * Everything else is deduped by `convId + convSeq + kind (+ emoji/target
  * for reactions so multi-emoji per user coexists)`.
  */
+/**
+ * Takes out the message that [marker] names. Everyone numbers their own messages, so another one can have the same
+ * number. Reactions and quotes name only the number: they stay while there is another one.
+ */
+internal fun MutableList<DisplayRow>.removeMessage(marker: DisplayRow) {
+    fun isIt(row: DisplayRow) = row.convId == marker.convId && row.convSeq == marker.target && row.kind != "reaction"
+
+    fun sameAuthor(row: DisplayRow) = row.outgoing == marker.outgoing && (row.outgoing || row.senderId == marker.senderId)
+
+    removeAll { isIt(it) && sameAuthor(it) || it.convId == marker.convId && it.kind == "deleted" && it.target == marker.target }
+    if (any { isIt(it) && (it.kind.isEmpty() || it.kind == "file") }) return
+    removeAll { it.convId == marker.convId && it.kind == "reaction" && it.target == marker.target }
+    for (i in indices) {
+        val row = this[i]
+        if (row.convId == marker.convId && row.replyTo == marker.target && marker.target != 0UL) this[i] = row.copy(replyTo = 0UL)
+    }
+}
+
 internal fun mergeDisplayRows(current: List<DisplayRow>, incoming: List<DisplayRow>): List<DisplayRow> {
     if (incoming.isEmpty()) return current
     val merged = current.toMutableList()
     for (row in incoming) {
         when (row.kind) {
             "removed" -> {
-                merged.removeAll {
-                    it.convId == row.convId &&
-                        (
-                            (it.convSeq == row.target && it.kind != "reaction") ||
-                                (it.kind == "reaction" && it.target == row.target)
-                            )
-                }
-                // Legacy tombstone for the same target, if present.
-                merged.removeAll {
-                    it.convId == row.convId && it.kind == "deleted" && it.target == row.target
-                }
-                // Hide quotes: clear replyTo pointing at the deleted message.
-                for (i in merged.indices) {
-                    val m = merged[i]
-                    if (m.convId == row.convId && m.replyTo == row.target && row.target != 0UL) {
-                        merged[i] = m.copy(replyTo = 0UL)
-                    }
-                }
+                merged.removeMessage(row)
                 continue
             }
             "reaction_removed" -> {
@@ -164,6 +168,7 @@ internal class Dial(val peerId: String)
 internal class NemoVaultStore(val vaultDir: File, client: NemoClient) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val fetchMutex = Mutex()
+    private val changes = Mutex()
     private val callMutex = Mutex()
     private val currentCall = MutableStateFlow<CallView?>(null)
     val call = currentCall.asStateFlow()
@@ -295,9 +300,20 @@ internal class NemoVaultStore(val vaultDir: File, client: NemoClient) {
         }.await()
     }
 
-    fun seed(inbox: List<DisplayRow>, contacts: Map<String, String>, groups: Map<String, String>, left: Set<String>) {
+    /** One after the other, as they were tapped: the engine lets those who wait for it in, in any order. */
+    suspend fun <T> inTurn(action: (NemoClient) -> T): T {
+        val c = client
+        return changes.withLock { withContext(Dispatchers.IO) { action(c) } }
+    }
+
+    /** [inTurn], for a reaction or a deletion. The store has it too, even if the page closes meanwhile. */
+    suspend fun change(action: (NemoClient) -> DisplayRow): DisplayRow = inTurn { c -> action(c).also(::changed) }
+
+    /** Something was changed on this device. Without it a deleted message would be back with the next [messagesFlow]. */
+    fun changed(row: DisplayRow) = messagesFlow.update { mergeDisplayRows(it, listOf(row)) }
+
+    fun seed(contacts: Map<String, String>, groups: Map<String, String>, left: Set<String>) {
         leftGroups.value = left
-        messagesFlow.value = mergeDisplayRows(messagesFlow.value, inbox)
         if (contacts.isNotEmpty()) contactsFlow.value = contacts
         if (groups.isNotEmpty()) groupsFlow.value = groups
     }
@@ -335,11 +351,17 @@ internal class NemoVaultStore(val vaultDir: File, client: NemoClient) {
         }
     }
 
-    /** Full heal from persisted inbox (unlock, Home enter). Cheap deltas stay in [refresh]. */
-    suspend fun reconcile() {
-        val c = client
-        val inbox = withContext(Dispatchers.IO) { runCatching { c.inbox() }.getOrDefault(emptyList()) }
-        if (inbox.isNotEmpty()) messagesFlow.update { mergeDisplayRows(it, inbox) }
+    /**
+     * Full heal from persisted inbox (unlock, Home enter). Cheap deltas stay in [refresh].
+     * Nothing may be deleted between reading the inbox and merging it: the merge would bring it back.
+     */
+    suspend fun reconcile(): List<DisplayRow> = changes.withLock {
+        fetchMutex.withLock {
+            val c = client
+            val inbox = withContext(Dispatchers.IO) { c.inbox() }
+            messagesFlow.update { mergeDisplayRows(it, inbox) }
+            inbox
+        }
     }
 
     fun start() {
@@ -378,6 +400,15 @@ internal class NemoVaultStore(val vaultDir: File, client: NemoClient) {
         jobs.forEach { it.cancel() }
         scope.cancel()
     }
+
+    /** After [close]: waits for what is still on its way to the server, as it is written to the vault afterwards. */
+    suspend fun settle() {
+        withTimeoutOrNull(SETTLE) { changes.withLock { fetchMutex.withLock { } } }
+    }
+
+    private companion object {
+        val SETTLE = 15.seconds
+    }
 }
 
 /**
@@ -386,9 +417,8 @@ internal class NemoVaultStore(val vaultDir: File, client: NemoClient) {
  * know the call that rings or is on.
  */
 internal fun openVault(vaultDir: File, passphrase: String, secret: ByteArray = deviceVaultSecret(vaultDir.absolutePath)): NemoClient {
-    val opened = NemoClient.openAt(vaultDir.absolutePath, passphrase, secret)
-    val connected = VaultStores.findByPath(vaultDir)?.client ?: return opened
-    opened.close()
+    val connected = VaultStores.findByPath(vaultDir)?.client ?: return NemoClient.openAt(vaultDir.absolutePath, passphrase, secret)
+    checkPassphrase(vaultDir.absolutePath, passphrase, secret)
     return connected
 }
 
@@ -441,15 +471,16 @@ internal object VaultStores {
         }
     }
 
-    fun remove(vaultDir: File) {
+    fun remove(vaultDir: File): NemoVaultStore? {
         synchronized(lock) {
-            val store = byPath.remove(vaultDir.absolutePath) ?: return
+            val store = byPath.remove(vaultDir.absolutePath) ?: return null
             all.value = byPath.values.toList()
             val stale = byClient.entries.iterator()
             while (stale.hasNext()) {
                 if (stale.next().value === store) stale.remove()
             }
             runCatching { store.close() }
+            return store
         }
     }
 }
@@ -523,6 +554,9 @@ internal fun BindVaultStore(
         groups.putAll(s.groupsFlow.value)
         try {
             s.reconcile()
+            // What was deleted while nobody listened here, as between unlocking and the chats.
+            val stored = s.messagesFlow.value.mapTo(HashSet(), ::messageListKey)
+            messages.removeAll { !it.fetchToken.startsWith("local:") && messageListKey(it) !in stored }
         } catch (_: Throwable) {
         }
     }

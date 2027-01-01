@@ -32,11 +32,12 @@ import kotlinx.coroutines.launch
 import org.nemo.shared.R
 import uniffi.nemo.CallView
 import uniffi.nemo.NemoClient
+import java.util.concurrent.atomic.AtomicInteger
 
 private const val INCOMING_CHANNEL = "nemo_incoming_calls"
 private const val ACTIVE_CHANNEL = "nemo_active_calls"
 private const val INCOMING_ID = 2
-private const val ACTIVE_ID = 3
+internal const val ACTIVE_ID = 3
 private const val ANSWER = "org.nemo.ANSWER"
 private const val DECLINE = "org.nemo.DECLINE"
 private const val END = "org.nemo.END"
@@ -44,6 +45,24 @@ private const val END = "org.nemo.END"
 // Unlike extras, the identifier participates in PendingIntent equality. Never
 // reuse an old action for a different call, including after an identity change.
 private fun CallView.token() = "${LocalClient.generation}:$peerId:$callId"
+
+/** Until the service of a call is in the foreground. Android ends an app that stops its service before that. */
+private val starting = AtomicInteger()
+
+internal fun startCallService(ctx: Context, call: CallView) {
+    starting.incrementAndGet()
+    try {
+        ctx.startForegroundService(Intent(ctx, CallService::class.java).setIdentifier(call.token()))
+    } catch (e: RuntimeException) {
+        starting.decrementAndGet()
+        throw e
+    }
+}
+
+/** A service that is still starting sees by itself that its call is over. */
+private fun stopCallService(ctx: Context) {
+    if (starting.get() == 0) ctx.stopService(Intent(ctx, CallService::class.java))
+}
 
 private fun activeStore(): NemoVaultStore? = LocalClient.client?.let(VaultStores::findByClient)
 
@@ -91,11 +110,18 @@ internal fun callNotification(ctx: Context, call: CallView, title: String): Noti
     return builder.build()
 }
 
+/** Seen for a moment at most. */
+private fun endedCall(ctx: Context): Notification {
+    val channel = NotificationChannel(ACTIVE_CHANNEL, "Ongoing calls", NotificationManager.IMPORTANCE_LOW)
+    ctx.getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
+    return Notification.Builder(ctx, ACTIVE_CHANNEL).setSmallIcon(R.drawable.ic_nemo_notify).build()
+}
+
 private fun CallView.title(store: NemoVaultStore): String = store.contactsFlow.value[peerId]?.takeIf { it.isNotBlank() } ?: shortId(peerId)
 
 internal fun clearCallNotifications(ctx: Context) {
     ctx.getSystemService(NotificationManager::class.java).cancel(INCOMING_ID)
-    ctx.stopService(Intent(ctx, CallService::class.java))
+    stopCallService(ctx)
 }
 
 internal actual fun onCallChanged(client: NemoClient, previous: CallView?, next: CallView?) {
@@ -105,7 +131,7 @@ internal actual fun onCallChanged(client: NemoClient, previous: CallView?, next:
     val manager = ctx.getSystemService(NotificationManager::class.java)
     if (previous?.phase == "ringing") manager.cancel(INCOMING_ID)
     if (next == null || next.phase == "ringing") {
-        if (previous != null && previous.phase != "ringing") ctx.stopService(Intent(ctx, CallService::class.java))
+        if (previous != null && previous.phase != "ringing") stopCallService(ctx)
         val allowed = ctx.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
         if (next != null && next.canAnswer() && allowed) {
             // A system notification failure must not interrupt mailbox delivery.
@@ -118,7 +144,7 @@ internal actual fun onCallChanged(client: NemoClient, previous: CallView?, next:
     } else if (previous?.callId != next.callId || previous.phase == "ringing") {
         // Calls are initiated or answered from a visible activity with mic permission.
         try {
-            ctx.startForegroundService(Intent(ctx, CallService::class.java).setIdentifier(next.token()))
+            startCallService(ctx, next)
         } catch (_: RuntimeException) {
             stopFailedCall(ctx, store, next)
         }
@@ -201,17 +227,18 @@ internal class CallService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val store = activeStore()
-        val call = store?.call?.value
-        if (call == null || call.phase == "ringing" || intent?.identifier != call.token()) {
-            stopSelf(startId)
-            return START_NOT_STICKY
-        }
+        fun call() = store?.call?.value?.takeIf { it.phase != "ringing" && intent?.identifier == it.token() }
+        val asked = call()
         try {
-            val notification = callNotification(this, call, call.title(store))
+            // Also for a call that is over by now: every start has to end here.
+            val notification = if (store == null || asked == null) endedCall(this) else callNotification(this, asked, asked.title(store))
             startForeground(ACTIVE_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
-            CallAudio.start(this, store.client, store.sound)
+            starting.decrementAndGet()
+            // Only now: whoever ended the call before this has left it to us.
+            if (store == null || call() == null) stopSelf(startId) else CallAudio.start(this, store.client, store.sound)
         } catch (_: RuntimeException) {
-            stopFailedCall(applicationContext, store, call)
+            starting.set(0)
+            if (store != null && asked != null) stopFailedCall(applicationContext, store, asked)
             stopSelf(startId)
         }
         return START_NOT_STICKY

@@ -66,7 +66,21 @@ impl AppState {
     }
 
     /// Like [`persist`](Self::persist) but reports whether the change is durable.
+    ///
+    /// On a task of its own. When a client disconnects, its request is dropped wherever it
+    /// waits. The journal it was writing holds the changes of other requests too, and the next
+    /// one would find nothing left to save.
     pub async fn try_persist(&self) -> bool {
+        if self.db.is_none() {
+            return true;
+        }
+        let state = self.clone();
+        tokio::spawn(async move { state.persist_now().await })
+            .await
+            .unwrap_or(false)
+    }
+
+    async fn persist_now(&self) -> bool {
         let Some(pool) = &self.db else {
             return true;
         };

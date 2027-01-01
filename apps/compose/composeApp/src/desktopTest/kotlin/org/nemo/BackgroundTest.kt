@@ -4,8 +4,10 @@ import uniffi.nemo.DisplayRow
 import java.io.File
 import java.net.InetAddress
 import java.net.ServerSocket
+import java.util.concurrent.CyclicBarrier
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 import kotlin.io.path.createTempDirectory
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -39,6 +41,26 @@ class BackgroundTest {
         repeat(200) {
             listenForStarts(running) {}.close()
             assertFalse(wakeRunning(running), "round $it")
+        }
+    }
+
+    /** As with two clicks on the icon. */
+    @Test
+    fun twoStartsAtTheSameMomentAreOneNemo() {
+        repeat(20) { round ->
+            val shared = File(dir, "start-$round")
+            val woken = LinkedBlockingQueue<Unit>()
+            val together = CyclicBarrier(3)
+            val started = LinkedBlockingQueue<Boolean>()
+            repeat(3) {
+                thread {
+                    together.await()
+                    started.add(claimStart(shared) { woken.add(Unit) })
+                }
+            }
+            val answers = List(3) { started.poll(10, TimeUnit.SECONDS) }
+            assertEquals(1, answers.count { it == true }, "round $round: $answers")
+            repeat(2) { assertEquals(Unit, woken.poll(5, TimeUnit.SECONDS), "round $round") }
         }
     }
 

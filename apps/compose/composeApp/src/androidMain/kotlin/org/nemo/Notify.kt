@@ -260,5 +260,10 @@ private fun loadSeen(ctx: Context): Map<String, ULong> {
 
 private fun saveSeen(ctx: Context, seen: Map<String, ULong>) {
     val text = seen.entries.joinToString("\n") { (id, seq) -> "$id $seq" }
-    runCatching { File(ctx.filesDir, SEEN_FILE).writeText(text) }
+    runCatching { replaceFile(File(ctx.filesDir, SEEN_FILE), text) }
+}
+
+internal actual fun forgetNotified() {
+    val ctx = appContext ?: return
+    synchronized(seenLock) { File(ctx.filesDir, SEEN_FILE).delete() }
 }

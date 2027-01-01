@@ -21,10 +21,15 @@ import java.awt.EventQueue
 import java.awt.Frame
 import java.awt.desktop.AppReopenedListener
 import java.io.File
+import java.io.IOException
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.nio.channels.FileChannel
+import java.nio.channels.FileLock
+import java.nio.channels.OverlappingFileLockException
+import java.nio.file.StandardOpenOption
 import kotlin.concurrent.thread
 
 /** The window with the chats. An installed Nemo goes on without it: closing it only puts it away. */
@@ -101,13 +106,50 @@ internal val onMac: Boolean = System.getProperty("os.name").startsWith("Mac")
 
 /** Makes an installed Nemo ready to run without a window. False if it runs already, which then shows its window. */
 internal fun startOnce(app: AppWindow): Boolean {
-    val running = File(dataDir, "running")
-    if (wakeRunning(running)) return false
-    runCatching { listenForStarts(running, app::show) }
+    if (!claimStart(dataDir, app::show)) return false
     // A click on the icon in the Dock.
     runCatching { Desktop.getDesktop().addAppEventListener(AppReopenedListener { app.show() }) }
     if (onMac) runCatching(::stayAwake)
     return true
+}
+
+private const val TRIES = 50
+private const val TRY_MS = 100L
+
+/** Held until Nemo ends. */
+private var claim: FileLock? = null
+
+/**
+ * True for one Nemo only, also when two are started at the same moment: both would work on the same account.
+ * The other one waits until the first can hear it, and [onStart] is called there.
+ */
+internal fun claimStart(dir: File, onStart: () -> Unit): Boolean {
+    val running = File(dir, "running")
+    repeat(TRIES) {
+        val mine = lockFile(File(dir, "running.lock"))
+        // Nemo up to 0.13.2 runs without the lock.
+        if (wakeRunning(running)) return false
+        if (mine) {
+            runCatching { listenForStarts(running, onStart) }
+            return true
+        }
+        Thread.sleep(TRY_MS)
+    }
+    return false
+}
+
+/** False if another Nemo holds it. The system lets go of it when that one ends, however it does. */
+private fun lockFile(file: File): Boolean = try {
+    file.parentFile.mkdirs()
+    val channel = FileChannel.open(file.toPath(), StandardOpenOption.CREATE, StandardOpenOption.WRITE)
+    val lock = channel.tryLock()
+    if (lock == null) channel.close() else claim = lock
+    lock != null
+} catch (_: OverlappingFileLockException) {
+    false
+} catch (_: IOException) {
+    // Not every disk can do this. Nemo starts there all the same.
+    true
 }
 
 private val HELLO = "nemo".toByteArray()

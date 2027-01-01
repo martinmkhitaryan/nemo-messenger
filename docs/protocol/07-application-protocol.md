@@ -33,7 +33,7 @@ No UUID. `conv_seq` is local to the pair or group as the clients agree (start at
 | `text` | 5 `text` (tstr, UTF-8, max 8192 bytes) | |
 | `attachment` | 5 `enc_file` (bstr, inner file ciphertext), 6 `meta` (map: `name`, `mime`, `size` plaintext of original — these are inside E2EE) | 1:1: whole application message padded as A* DR envelope. Groups: `meta` + `fetch_token` (key 7, 32 bytes) in MLS app msg; file bytes on host |
 | `reaction` | 5 `target` (`conv_seq`), 6 `emoji` (tstr, max 32) | |
-| `delete` | 5 `target` | Delete-for-everyone **request**; cooperating clients hide; not enforcement |
+| `delete` | 5 `target`, 6 `author` (bstr 32, optional) | Delete-for-everyone **request**; cooperating clients hide; not enforcement. `author` is the identity that wrote the target: in a 1:1 chat too, both sides can use the same `conv_seq`. Without it the target is the message of the requester with that number, or else the only one there is |
 | `protocol_ack` | 5 `upto` (`conv_seq`) | Batch allowed |
 | `read` | 5 `upto` (`conv_seq`) | Human-viewed watermark. Sent only when the chat is on screen. 1:1: one peer. Groups: one MLS application message per member, no bubble; each member keeps the others' watermarks |
 | `capability` | 5 `contact_capability` (bstr 32), optional introduction including 14 `home_host` (tstr) | Recipient's new write token for this conversation. `home_host` tells a new contact where the sender lives; without it they can only be reached on the recipient's own server |

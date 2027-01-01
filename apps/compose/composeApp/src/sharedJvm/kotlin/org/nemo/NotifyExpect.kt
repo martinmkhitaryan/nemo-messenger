@@ -16,3 +16,6 @@ internal expect fun publishClient(client: NemoClient?)
  * the notification tray.
  */
 internal expect fun dismissTrayForChat(store: NemoVaultStore, convId: String)
+
+/** A new account numbers its messages from the start. Without this, its first ones would count as notified already. */
+internal expect fun forgetNotified()

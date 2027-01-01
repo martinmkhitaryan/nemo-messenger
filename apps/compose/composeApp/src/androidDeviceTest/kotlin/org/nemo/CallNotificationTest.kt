@@ -9,6 +9,7 @@ import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.performClick
+import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.delay
@@ -64,6 +65,24 @@ class CallNotificationTest {
         assertTrue(ongoing.hangUp().isBroadcast)
         assertNull(ongoing.extras.getParcelable(Notification.EXTRA_ANSWER_INTENT, PendingIntent::class.java))
         assertNull(ongoing.extras.getParcelable(Notification.EXTRA_DECLINE_INTENT, PendingIntent::class.java))
+    }
+
+    /** Android ends an app whose service is stopped before it is in the foreground. */
+    @Test
+    fun aCallThatEndsAtOnceLeavesNothingBehind() {
+        val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
+        automation.grantRuntimePermission(ctx.packageName, Manifest.permission.RECORD_AUDIO)
+        // A microphone service starts only for an app that is on the screen.
+        ActivityScenario.launchActivityForResult(ScanActivity::class.java).use {
+            repeat(10) {
+                startCallService(ctx, invite.copy(phase = "calling"))
+                clearCallNotifications(ctx)
+            }
+            val manager = ctx.getSystemService(NotificationManager::class.java)
+            compose.waitUntil(15_000) { manager.activeNotifications.none { it.id == ACTIVE_ID } }
+            Thread.sleep(1_000)
+            assertTrue(manager.activeNotifications.none { it.id == ACTIVE_ID })
+        }
     }
 
     /** Opt in on a disposable emulator with a TURN-enabled test home. No audible audio assertion. */

@@ -31,6 +31,9 @@ internal actual fun publishClient(client: NemoClient?) {
     // No-op.
 }
 
+/** What the desktop has shown lasts only until it ends. */
+internal actual fun forgetNotified() = Unit
+
 /** Desktop has no tray rows to clear. */
 internal actual fun dismissTrayForChat(store: NemoVaultStore, convId: String) {
     // No-op.

@@ -16,6 +16,7 @@ use nemo_wire::{
     MailboxOwnerAuth, OuterEnvelope, RevocationStatement, SigningKey,
 };
 use rand::Rng;
+use std::future::Future;
 
 const NOW: u64 = 1_700_000_100;
 
@@ -289,6 +290,32 @@ async fn flow_clean_persist_is_noop(pool: &sqlx::PgPool) {
     assert_eq!(before.0.bundle().host, "pg-test-clean");
     // Second persist with no changes must succeed trivially.
     pg::persist(&pool, &mut home, &mut groups).await.expect("noop persist");
+}
+
+/// A client that disconnects drops its request in the middle of the write.
+async fn flow_dropped_request_is_saved(pool: &sqlx::PgPool) {
+    let mut home = HomeServer::advertise("pg-test-dropped".to_string(), 8443);
+    let keys = home.identity_keys();
+    let pk = SigningKey::generate(&mut rand::rng()).verifying_key().to_bytes();
+    let id = identity_id(&pk);
+    pg::persist(pool, &mut home, &mut GroupHost::new())
+        .await
+        .expect("persist");
+    home.register(id, pk).unwrap();
+    let state = nemo_server::AppState::from_parts(home, GroupHost::new()).with_db(pool.clone());
+    let mut saving = Box::pin(state.try_persist());
+    std::future::poll_fn(|cx| {
+        assert!(saving.as_mut().poll(cx).is_pending());
+        std::task::Poll::Ready(())
+    })
+    .await;
+    drop(saving);
+    assert!(state.try_persist().await);
+    let (mut loaded, _) = pg::load_keys(pool, Some(keys))
+        .await
+        .expect("load")
+        .expect("state");
+    loaded.mint_contact_capability(id).expect("registered");
 }
 
 async fn flow_queues_and_windows(pool: &sqlx::PgPool) {
@@ -573,6 +600,7 @@ async fn postgres_incremental_persist() {
     flow_survives_reload(&pool).await;
     flow_incremental_rounds(&pool).await;
     flow_queues_and_windows(&pool).await;
+    flow_dropped_request_is_saved(&pool).await;
     flow_token_gc(&pool).await;
     flow_group_retention(&pool).await;
     flow_restored_key_file(&pool).await;

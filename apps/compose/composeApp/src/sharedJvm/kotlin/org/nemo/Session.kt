@@ -403,7 +403,7 @@ internal fun SessionPane(label: String, vaultDir: File, modifier: Modifier = Mod
     // The group invite being answered. Once accepted, the join request that is
     // still to be sent: an invite can only be accepted once.
     var invite by remember { mutableStateOf("") }
-    var draft by remember { mutableStateOf("") }
+    val drafts = remember { mutableStateMapOf<String, String>() }
     var busy by remember { mutableStateOf(false) }
     var side by remember { mutableStateOf(Side.List) }
     var selected by remember { mutableStateOf<ChatTarget?>(null) }
@@ -425,6 +425,7 @@ internal fun SessionPane(label: String, vaultDir: File, modifier: Modifier = Mod
     val groups = remember { mutableStateMapOf<String, String>() }
     val groupViews = remember { mutableStateMapOf<String, GroupView>() }
     val lastRead = remember { mutableStateMapOf<String, ULong>() }
+    LaunchedEffect(vaultDir, phase == Phase.Home) { keepUnreadSeen(vaultDir, lastRead, phase == Phase.Home) }
 
     /** Unlike a message shown inside [runIo], this does not keep buttons disabled. */
     fun notice(text: String) {
@@ -465,6 +466,7 @@ internal fun SessionPane(label: String, vaultDir: File, modifier: Modifier = Mod
         val key = outgoingMapKey(row)
         outgoing[key] = true
         outgoingStatus[key] = status
+        client?.let(VaultStores::findByClient)?.changed(row)
     }
 
     fun showInvites(invites: Invites) {
@@ -476,6 +478,13 @@ internal fun SessionPane(label: String, vaultDir: File, modifier: Modifier = Mod
             invites.sent.size == 1 -> notice("Invite sent")
             invites.sent.isNotEmpty() -> notice("Invites sent")
         }
+    }
+
+    /** What was asked for in a panel is done. Whoever closed it meanwhile stays where they are now. */
+    fun leavePanel(panel: Side, chat: ChatTarget? = selected) {
+        if (side != panel) return
+        selected = chat
+        side = Side.List
     }
 
     /** An invite that did not come from a contact: ask who sent it. */
@@ -604,28 +613,29 @@ internal fun SessionPane(label: String, vaultDir: File, modifier: Modifier = Mod
                     when (targetPhase) {
                         Phase.Create -> {
                             val createIdentity: () -> Unit = {
-                                if (!busy) {
-                                    runIo {
-                                        if (passphrase.length < 8) {
-                                            throw IllegalArgumentException("Passphrase must be at least 8 characters")
-                                        }
-                                        if (passphrase != confirm) {
-                                            throw IllegalArgumentException("Passphrases do not match")
-                                        }
-                                        val c = withContext(Dispatchers.IO) {
-                                            vaultDir.mkdirs()
-                                            NemoClient.createAt(
-                                                vaultDir.absolutePath,
-                                                passphrase,
-                                                deviceVaultSecret(vaultDir.absolutePath),
-                                            )
-                                        }
-                                        mnemonic = withContext(Dispatchers.IO) { c.takeRevocationMnemonic() }
-                                        client = c
-                                        VaultStores.getOrCreate(vaultDir, c).also { it.client = c }
-                                        publishClient(c)
-                                        phase = Phase.Mnemonic
+                                val typed = passphrase
+                                val again = confirm
+                                runIo {
+                                    if (typed.length < 8) {
+                                        throw IllegalArgumentException("Passphrase must be at least 8 characters")
                                     }
+                                    if (typed != again) {
+                                        throw IllegalArgumentException("Passphrases do not match")
+                                    }
+                                    val c = withVaultFiles {
+                                        vaultDir.mkdirs()
+                                        NemoClient.createAt(
+                                            vaultDir.absolutePath,
+                                            typed,
+                                            deviceVaultSecret(vaultDir.absolutePath),
+                                        )
+                                    }
+                                    forgetNotified()
+                                    mnemonic = withContext(Dispatchers.IO) { c.takeRevocationMnemonic() }
+                                    client = c
+                                    VaultStores.getOrCreate(vaultDir, c).also { it.client = c }
+                                    publishClient(c)
+                                    phase = Phase.Mnemonic
                                 }
                             }
                             val hasVault = File(vaultDir, "kdf.cbor").isFile
@@ -634,7 +644,7 @@ internal fun SessionPane(label: String, vaultDir: File, modifier: Modifier = Mod
                                 footnote = CREATE_FOOTNOTE,
                                 footer = if (hasVault) {
                                     {
-                                        TextButton(onClick = { phase = Phase.Locked }) {
+                                        TextButton(enabled = !busy, onClick = { phase = Phase.Locked }) {
                                             Text("Unlock existing instead")
                                         }
                                     }
@@ -655,77 +665,86 @@ internal fun SessionPane(label: String, vaultDir: File, modifier: Modifier = Mod
                                     onSubmit = createIdentity,
                                 )
                                 Spacer(Modifier.height(20.dp))
-                                Button(
-                                    enabled = !busy,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(52.dp)
-                                        .testTag("create-identity"),
-                                    onClick = createIdentity,
-                                    shape = RoundedCornerShape(14.dp),
-                                ) {
-                                    if (busy) {
-                                        CircularProgressIndicator(Modifier.size(22.dp))
-                                    } else {
-                                        Text("Create identity")
-                                    }
-                                }
+                                WorkButton("Create identity", busy, createIdentity, Modifier.testTag("create-identity"))
                             }
                         }
                         Phase.Locked -> {
                             val unlock: () -> Unit = {
-                                if (!busy) {
+                                val typed = passphrase
+                                runIo {
+                                    val c = withVaultFiles { openVault(vaultDir, typed) }
+                                    client = c
+                                    // Register the single sync owner before publishing,
+                                    // so SyncService never sees a client without a store.
+                                    val opened = VaultStores.getOrCreate(vaultDir, c).also { it.client = c }
+                                    publishClient(c)
+                                    fingerprint = withContext(Dispatchers.IO) { c.fingerprint() }
+                                    withContext(Dispatchers.IO) { reloadRoster(c) }
+                                    val left = withContext(Dispatchers.IO) { c.listGroups().left() }
+                                    val inbox = opened.reconcile()
+                                    applyIncoming(
+                                        messages,
+                                        inbox,
+                                        outgoing,
+                                        outgoingStatus,
+                                        ackedUpTo = { id ->
+                                            runCatching { c.tryAckedUpto(id) }.getOrNull() ?: 0UL
+                                        },
+                                        readUpTo = { id ->
+                                            if (!readReceipts) {
+                                                0UL
+                                            } else {
+                                                runCatching { c.tryReadUpto(id) }.getOrNull() ?: 0UL
+                                            }
+                                        },
+                                    )
+                                    opened.seed(contacts.toMap(), groups.toMap(), left)
+                                    loadUnreadAfterInbox(vaultDir, messages, lastRead)
+                                    // A never-connected vault has no privacy mode yet;
+                                    // that must not block unlock — it just means the
+                                    // home server step is still pending.
+                                    val privacy = withContext(Dispatchers.IO) {
+                                        runCatching { c.privacyMode() }
+                                    }
+                                    privacyMode = privacy.getOrDefault("normal")
+                                    registered = privacy.isSuccess
+                                    // Settings must offer the server in use: connecting
+                                    // to any other address moves the account.
+                                    homeUrl = withContext(Dispatchers.IO) {
+                                        runCatching { c.homeUrl() }
+                                    }.getOrDefault(homeUrl)
+                                    phase = Phase.Home
+                                }
+                            }
+                            val startOver: () -> Unit = {
+                                confirmWipe = false
+                                // The page can still be tapped while it slides away to the chats.
+                                if (phase == Phase.Locked) {
                                     runIo {
-                                        val c = withContext(Dispatchers.IO) { openVault(vaultDir, passphrase) }
-                                        client = c
-                                        // Register the single sync owner before publishing,
-                                        // so SyncService never sees a client without a store.
-                                        VaultStores.getOrCreate(vaultDir, c).also { it.client = c }
-                                        publishClient(c)
-                                        fingerprint = withContext(Dispatchers.IO) { c.fingerprint() }
-                                        withContext(Dispatchers.IO) { reloadRoster(c) }
-                                        val left = withContext(Dispatchers.IO) { c.listGroups().left() }
-                                        val inbox = withContext(Dispatchers.IO) { c.inbox() }
-                                        applyIncoming(
-                                            messages,
-                                            inbox,
-                                            outgoing,
-                                            outgoingStatus,
-                                            ackedUpTo = { id ->
-                                                runCatching { c.tryAckedUpto(id) }.getOrNull() ?: 0UL
-                                            },
-                                            readUpTo = { id ->
-                                                if (!readReceipts) {
-                                                    0UL
-                                                } else {
-                                                    runCatching { c.tryReadUpto(id) }.getOrNull() ?: 0UL
-                                                }
-                                            },
-                                        )
-                                        VaultStores.findByClient(c)
-                                            ?.seed(inbox, contacts.toMap(), groups.toMap(), left)
-                                        loadUnreadAfterInbox(vaultDir, messages, lastRead)
-                                        // A never-connected vault has no privacy mode yet;
-                                        // that must not block unlock — it just means the
-                                        // home server step is still pending.
-                                        val privacy = withContext(Dispatchers.IO) {
-                                            runCatching { c.privacyMode() }
-                                        }
-                                        privacyMode = privacy.getOrDefault("normal")
-                                        registered = privacy.isSuccess
-                                        // Settings must offer the server in use: connecting
-                                        // to any other address moves the account.
-                                        homeUrl = withContext(Dispatchers.IO) {
-                                            runCatching { c.homeUrl() }
-                                        }.getOrDefault(homeUrl)
-                                        phase = Phase.Home
+                                        client = null
+                                        publishClient(null)
+                                        deleteVault(vaultDir)
+                                        mnemonic = null
+                                        fingerprint = ""
+                                        registered = false
+                                        messages.clear()
+                                        contacts.clear()
+                                        groups.clear()
+                                        outgoing.clear()
+                                        outgoingStatus.clear()
+                                        lastRead.clear()
+                                        acceptedInvites.clear()
+                                        admittedJoins.clear()
+                                        passphrase = ""
+                                        confirm = ""
+                                        phase = Phase.Create
                                     }
                                 }
                             }
                             OnboardScaffold(
                                 headline = "Welcome back",
                                 footer = {
-                                    TextButton(onClick = { confirmWipe = true }) {
+                                    TextButton(enabled = !busy, onClick = { confirmWipe = true }) {
                                         Text("Create a new identity")
                                     }
                                 },
@@ -737,18 +756,7 @@ internal fun SessionPane(label: String, vaultDir: File, modifier: Modifier = Mod
                                     onSubmit = unlock,
                                 )
                                 Spacer(Modifier.height(20.dp))
-                                Button(
-                                    enabled = !busy,
-                                    modifier = Modifier.fillMaxWidth().height(52.dp),
-                                    onClick = unlock,
-                                    shape = RoundedCornerShape(14.dp),
-                                ) {
-                                    if (busy) {
-                                        CircularProgressIndicator(Modifier.size(22.dp))
-                                    } else {
-                                        Text("Unlock")
-                                    }
-                                }
+                                WorkButton("Unlock", busy, unlock)
                             }
                             if (confirmWipe) {
                                 AlertDialog(
@@ -761,27 +769,7 @@ internal fun SessionPane(label: String, vaultDir: File, modifier: Modifier = Mod
                                         )
                                     },
                                     confirmButton = {
-                                        TextButton(
-                                            onClick = {
-                                                confirmWipe = false
-                                                wipeVaultDir(vaultDir)
-                                                VaultStores.remove(vaultDir)
-                                                client = null
-                                                publishClient(null)
-                                                mnemonic = null
-                                                fingerprint = ""
-                                                registered = false
-                                                messages.clear()
-                                                contacts.clear()
-                                                groups.clear()
-                                                outgoing.clear()
-                                                outgoingStatus.clear()
-                                                lastRead.clear()
-                                                passphrase = ""
-                                                confirm = ""
-                                                phase = Phase.Create
-                                            },
-                                        ) { Text("Delete and create new") }
+                                        TextButton(enabled = !busy, onClick = startOver) { Text("Delete and create new") }
                                     },
                                     dismissButton = {
                                         TextButton(onClick = { confirmWipe = false }) { Text("Cancel") }
@@ -887,7 +875,7 @@ internal fun SessionPane(label: String, vaultDir: File, modifier: Modifier = Mod
                             val callStore = store?.takeIf { registered && callsAllowed(privacyMode) && call == null }
                             val pickFile = rememberPickFile { path ->
                                 val chat = selected ?: return@rememberPickFile
-                                attachFilePath(c, chat, path, messages, outgoing, outgoingStatus, snackbar, scope)
+                                attachFilePath(store, chat, path, messages, outgoing, outgoingStatus, snackbar, scope)
                             }
                             val saveFile = rememberSaveFile { ok ->
                                 if (ok) {
@@ -1003,8 +991,7 @@ internal fun SessionPane(label: String, vaultDir: File, modifier: Modifier = Mod
                                                 runIo {
                                                     val peer = withContext(Dispatchers.IO) { c?.addContact(uri, name) } ?: return@runIo
                                                     contacts[peer] = name
-                                                    selected = ChatTarget(peer, name, false)
-                                                    side = Side.List
+                                                    leavePanel(Side.NewChat, ChatTarget(peer, name, false))
                                                 }
                                             },
                                             onInvite = { invite = it },
@@ -1012,7 +999,7 @@ internal fun SessionPane(label: String, vaultDir: File, modifier: Modifier = Mod
                                                 runIo {
                                                     withContext(Dispatchers.IO) { c?.admitJoin(request) }
                                                     membersChanged++
-                                                    side = Side.List
+                                                    leavePanel(Side.NewChat)
                                                     notice("Added to the group")
                                                 }
                                             },
@@ -1024,13 +1011,13 @@ internal fun SessionPane(label: String, vaultDir: File, modifier: Modifier = Mod
                                                     if (from == null) {
                                                         copyToClipboard(request)
                                                         notice("Join request copied. Send it to the person who invited you.")
+                                                        leavePanel(Side.NewChat)
                                                     } else {
                                                         val row = withContext(Dispatchers.IO) { nemo.sendText(from, request) }
                                                         messages.add(row)
                                                         markOutgoing(row)
-                                                        selected = ChatTarget(from, contacts.nameOf(from), false)
+                                                        leavePanel(Side.NewChat, ChatTarget(from, contacts.nameOf(from), false))
                                                     }
-                                                    side = Side.List
                                                 }
                                             },
                                         ),
@@ -1044,8 +1031,7 @@ internal fun SessionPane(label: String, vaultDir: File, modifier: Modifier = Mod
                                             val nemo = c ?: return@runIo
                                             val id = withContext(Dispatchers.IO) { nemo.createGroup(name) }
                                             groups[id] = name
-                                            selected = ChatTarget(id, name, true)
-                                            side = Side.List
+                                            leavePanel(Side.NewGroup, ChatTarget(id, name, true))
                                             // The group stays when an invite fails: its settings can send another.
                                             showInvites(withContext(Dispatchers.IO) { nemo.inviteToGroup(id, people) })
                                         }
@@ -1057,13 +1043,14 @@ internal fun SessionPane(label: String, vaultDir: File, modifier: Modifier = Mod
                                         faces = faces,
                                         rise = rise,
                                         c = c,
+                                        store = store,
                                         callStore = callStore,
                                         target = target,
                                         messages = messages,
                                         outgoing = outgoing,
                                         outgoingStatus = outgoingStatus,
-                                        draft = draft,
-                                        onDraft = { draft = it },
+                                        draft = drafts[target.id].orEmpty(),
+                                        onDraft = { drafts[target.id] = it },
                                         showBack = !split,
                                         onBack = { selected = null },
                                         timer = timer,
@@ -1074,7 +1061,6 @@ internal fun SessionPane(label: String, vaultDir: File, modifier: Modifier = Mod
                                         onMarkOutgoing = markOutgoingFn,
                                         saveFile = saveFile,
                                         lastRead = lastRead,
-                                        vaultDir = vaultDir,
                                         readReceiptsEnabled = readReceipts,
                                         isForeground = isForeground,
                                         acceptedInvites = acceptedInvites,
@@ -1227,7 +1213,7 @@ internal fun SessionPane(label: String, vaultDir: File, modifier: Modifier = Mod
 }
 
 private fun sendChat(
-    client: NemoClient?,
+    store: NemoVaultStore?,
     chat: ChatTarget,
     draft: String,
     messages: MutableList<DisplayRow>,
@@ -1254,18 +1240,18 @@ private fun sendChat(
     outgoingStatus[localId] = OutgoingStatus.Pending
     scope.launch {
         try {
-            val row = withContext(Dispatchers.IO) {
+            val row = store?.inTurn {
                 if (chat.isGroup) {
                     if (replyTo != 0UL) {
-                        client?.sendGroupTextWithReply(chat.id, text, replyTo)
+                        it.sendGroupTextWithReply(chat.id, text, replyTo)
                     } else {
-                        client?.sendGroupText(chat.id, text)
+                        it.sendGroupText(chat.id, text)
                     }
                 } else {
                     if (replyTo != 0UL) {
-                        client?.sendTextWithReply(chat.id, text, replyTo)
+                        it.sendTextWithReply(chat.id, text, replyTo)
                     } else {
-                        client?.sendText(chat.id, text)
+                        it.sendText(chat.id, text)
                     }
                 }
             } ?: throw IllegalStateException("Send failed")
@@ -1289,7 +1275,7 @@ private fun sendChat(
 }
 
 private fun attachFilePath(
-    client: NemoClient?,
+    store: NemoVaultStore?,
     chat: ChatTarget,
     path: String,
     messages: MutableList<DisplayRow>,
@@ -1316,11 +1302,11 @@ private fun attachFilePath(
     outgoingStatus[localId] = OutgoingStatus.Pending
     scope.launch {
         try {
-            val row = withContext(Dispatchers.IO) {
+            val row = store?.inTurn {
                 if (chat.isGroup) {
-                    client?.sendGroupFile(chat.id, f.name, "application/octet-stream", bytes)
+                    it.sendGroupFile(chat.id, f.name, "application/octet-stream", bytes)
                 } else {
-                    client?.sendFile(chat.id, f.name, "application/octet-stream", bytes)
+                    it.sendFile(chat.id, f.name, "application/octet-stream", bytes)
                 }
             } ?: throw IllegalStateException("Send failed")
             val idx = messages.indexOfFirst { it.fetchToken == localId }
@@ -1338,6 +1324,14 @@ private fun attachFilePath(
             outgoingStatus[localId] = OutgoingStatus.Failed
             snackbar.showNow(e.message ?: e.toString())
         }
+    }
+}
+
+/** Turns while the work it started goes on. */
+@Composable
+private fun WorkButton(text: String, busy: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    Button(onClick, modifier.fillMaxWidth().height(52.dp), enabled = !busy, shape = RoundedCornerShape(14.dp)) {
+        if (busy) CircularProgressIndicator(Modifier.size(22.dp)) else Text(text)
     }
 }
 
@@ -2301,6 +2295,7 @@ private fun ActiveChatThread(
     faces: Faces,
     rise: Modifier,
     c: NemoClient?,
+    store: NemoVaultStore?,
     callStore: NemoVaultStore?,
     target: ChatTarget,
     messages: MutableList<DisplayRow>,
@@ -2318,7 +2313,6 @@ private fun ActiveChatThread(
     onMarkOutgoing: (DisplayRow) -> Unit,
     saveFile: (String, ByteArray) -> Unit,
     lastRead: MutableMap<String, ULong>,
-    vaultDir: File,
     readReceiptsEnabled: Boolean,
     isForeground: Boolean,
     onAcceptFallback: ((String) -> Unit)? = null,
@@ -2339,9 +2333,24 @@ private fun ActiveChatThread(
             answering = null
         }
     }
+
+    /** A reaction or a deletion. Unlike [runIo] it waits for what was tapped before it, and is never lost. */
+    fun change(action: (NemoClient) -> DisplayRow, onFail: () -> Unit, shown: suspend () -> Unit = {}) {
+        scope.launch {
+            try {
+                val r = store?.change(action) ?: return@launch
+                shown()
+                applyIncoming(messages, listOf(r), outgoing, outgoingStatus)
+                if (r.outgoing && r.kind != "removed") onMarkOutgoing(r)
+            } catch (e: FfiException) {
+                onFail()
+                snackbar.showNow(friendlyErrorMessage(e))
+            }
+        }
+    }
     val pickFile = rememberPickFile { path ->
         attachFilePath(
-            c,
+            store,
             target,
             path,
             messages,
@@ -2402,7 +2411,7 @@ private fun ActiveChatThread(
         readMarks = lastRead.toMap(),
         foreground = isForeground,
         onVisibleRead = { marks ->
-            markVisibleRead(lastRead, vaultDir, scope, marks)
+            advanceMarks(lastRead, marks)
             val seq = marks.values.maxOrNull() ?: 0UL
             // Viewport-tracked peer receipts: accumulate the max, flush when
             // the newest message is on screen (live reading). Leave and
@@ -2424,7 +2433,7 @@ private fun ActiveChatThread(
         onSend = {
             val rt = replyTo?.convSeq ?: 0UL
             sendChat(
-                c,
+                store,
                 target,
                 draft,
                 messages,
@@ -2444,15 +2453,7 @@ private fun ActiveChatThread(
         onReply = { row ->
             replyTo = row
         },
-        onPillClick = { row, emoji ->
-            runIo {
-                val r = withContext(Dispatchers.IO) {
-                    c?.react(target.id, row.convSeq, emoji)
-                } ?: return@runIo
-                applyIncoming(messages, listOf(r), outgoing, outgoingStatus)
-                if (r.outgoing) onMarkOutgoing(r)
-            }
-        },
+        onPillClick = { row, emoji -> change({ it.react(target.id, row.convSeq, emoji) }, onFail = {}) },
         onPillLongClick = { row ->
             authorsTarget = row
         },
@@ -2463,20 +2464,9 @@ private fun ActiveChatThread(
             }
         },
         onQuickReact = { row, picked ->
-            runIo {
-                val taken = reactionsFor(messages, target.id, row.convSeq).any { it.mine && it.emoji == picked.emoji }
-                if (!taken) jump = picked
-                try {
-                    val r = withContext(Dispatchers.IO) {
-                        c?.react(target.id, row.convSeq, picked.emoji)
-                    } ?: return@runIo
-                    applyIncoming(messages, listOf(r), outgoing, outgoingStatus)
-                    if (r.outgoing) onMarkOutgoing(r)
-                } catch (e: FfiException) {
-                    jump = null
-                    throw e
-                }
-            }
+            val taken = reactionsFor(messages, target.id, row.convSeq).any { it.mine && it.emoji == picked.emoji }
+            if (!taken) jump = picked
+            change({ it.react(target.id, row.convSeq, picked.emoji) }, onFail = { if (jump == picked) jump = null })
         },
         onDelete = { row ->
             deleteTarget = row
@@ -2536,23 +2526,14 @@ private fun ActiveChatThread(
         val delete: ((NemoClient) -> DisplayRow) -> Unit = { action ->
             deleteTarget = null
             replyTo?.let { if (it.convSeq == row.convSeq && it.convId == row.convId) replyTo = null }
-            runIo {
-                val key = messageListKey(row)
-                leaving.add(key)
-                try {
-                    val faded = scope.launch { delay(LEAVE_MS.toLong()) }
-                    val r = withContext(Dispatchers.IO) { c?.let(action) } ?: return@runIo
-                    faded.join()
-                    applyIncoming(messages, listOf(r), outgoing, outgoingStatus)
-                } catch (e: FfiException) {
-                    leaving.remove(key)
-                    throw e
-                }
-            }
+            val key = messageListKey(row)
+            leaving.add(key)
+            val faded = scope.launch { delay(LEAVE_MS.toLong()) }
+            change(action, onFail = { leaving.remove(key) }) { faded.join() }
         }
         DeleteSheet(
-            onEveryone = { delete { it.deleteMessage(target.id, row.convSeq) } },
-            onMe = { delete { it.deleteMessageForMe(target.id, row.convSeq) } },
+            onEveryone = { delete { it.deleteMessage(target.id, row.convSeq, row.outgoing, row.senderId) } },
+            onMe = { delete { it.deleteMessageForMe(target.id, row.convSeq, row.outgoing, row.senderId) } },
             onClose = { deleteTarget = null },
         )
     }
@@ -2836,11 +2817,10 @@ private fun JumpToUnreadEffect(
     }
 }
 
-// Visible-only read marking: the thread reports the newest visible seqs,
-// unseen newer rows keep their unread count when leaving.
-private fun markVisibleRead(lastRead: MutableMap<String, ULong>, vaultDir: File, scope: CoroutineScope, marks: Map<String, ULong>) {
-    if (!advanceMarks(lastRead, marks)) return
-    scope.launch(Dispatchers.IO) { saveUnreadSeen(vaultDir, lastRead.toMap()) }
+/** Saves every change, one after the other: two at once would write into each other. */
+private suspend fun keepUnreadSeen(vaultDir: File, lastRead: Map<String, ULong>, atHome: Boolean) {
+    if (!atHome) return
+    snapshotFlow { lastRead.toMap() }.collect { withContext(Dispatchers.IO) { saveUnreadSeen(vaultDir, it) } }
 }
 
 /** Load the badge watermark after inbox; first unlock marks history read. */
@@ -2855,14 +2835,6 @@ private suspend fun loadUnreadAfterInbox(vaultDir: File, messages: List<DisplayR
     } else {
         lastRead.clear()
         lastRead.putAll(persisted)
-    }
-}
-
-/** Wipe a pane vault so [`NemoClient.createAt`] can run again. */
-internal fun wipeVaultDir(dir: File) {
-    if (!dir.isDirectory) return
-    dir.listFiles()?.forEach { child ->
-        if (child.isDirectory) child.deleteRecursively() else child.delete()
     }
 }
 
@@ -2883,23 +2855,7 @@ internal fun applyIncoming(
     for (row in rows) {
         when (row.kind) {
             "removed" -> {
-                messages.removeAll {
-                    it.convId == row.convId &&
-                        (
-                            (it.convSeq == row.target && it.kind != "reaction") ||
-                                (it.kind == "reaction" && it.target == row.target)
-                            )
-                }
-                messages.removeAll {
-                    it.convId == row.convId && it.kind == "deleted" && it.target == row.target
-                }
-                for (i in messages.indices) {
-                    val m = messages[i]
-                    if (m.convId == row.convId && m.replyTo == row.target && row.target != 0UL) {
-                        messages[i] = m.copy(replyTo = 0UL)
-                    }
-                }
-                // Drop any optimistic pending rows for the deleted seq.
+                messages.removeMessage(row)
                 continue
             }
             "reaction_removed" -> {
