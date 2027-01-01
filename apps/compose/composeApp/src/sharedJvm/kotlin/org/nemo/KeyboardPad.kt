@@ -1,11 +1,13 @@
 package org.nemo
 
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.PlatformTextInputMethodRequest
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -59,6 +61,12 @@ internal expect fun keyboardPrefsFile(): File?
 /** What a finger feels when it touches a key. */
 internal expect fun vibrateKey()
 
+/** Whether the phone lets anything vibrate, and the way to where that is changed. */
+internal class PhoneVibration(val on: Boolean, val change: () -> Unit)
+
+@Composable
+internal expect fun rememberPhoneVibration(): PhoneVibration
+
 /** Nemo's own keyboard: what it looks like, and the field it types into. */
 internal class NemoKeyboard(
     prefs: KeyboardPrefs,
@@ -70,16 +78,35 @@ internal class NemoKeyboard(
 
     var typist by mutableStateOf<Typist?>(null)
 
-    /** The field is a passphrase: there is no way from it to the keyboard of the phone. */
-    var secret by mutableStateOf(false)
-    private var secretLanguage by mutableStateOf<KeyLanguage?>(null)
+    var use by mutableStateOf(FieldUse.Message)
+        private set
 
-    /** A passphrase has all languages. Whoever turned one off could not get to the settings to turn it on again. */
+    /** The color of the page around a keyboard that floats. */
+    var behind by mutableStateOf(Color.Transparent)
+        private set
+
+    /** There is no way from a passphrase to the keyboard of the phone. */
+    val secret: Boolean get() = use == FieldUse.Passphrase
+
+    /** Chosen for this field only. */
+    private var ownLanguage by mutableStateOf<KeyLanguage?>(null)
+
+    /**
+     * A passphrase has all languages: whoever turned one off could not get to the settings to
+     * turn it on again. Links have English letters.
+     */
     val shown: KeyboardPrefs
-        get() = if (secret) prefs.copy(languages = KeyLanguage.entries.toSet(), language = secretLanguage ?: prefs.language) else prefs
+        get() = when (use) {
+            FieldUse.Passphrase -> prefs.copy(languages = KeyLanguage.entries.toSet(), language = ownLanguage ?: prefs.language)
+            FieldUse.Link -> prefs.copy(languages = prefs.languages + KeyLanguage.English, language = ownLanguage ?: KeyLanguage.English)
+            else -> prefs
+        }
 
-    /** The phone's own keyboard was asked for in a chat. It stays until the field is left. */
+    /** The phone's own keyboard was asked for. It stays until the field is left. */
     var phone by mutableStateOf(false)
+
+    /** Leaves the field, and so closes the keyboard. */
+    var hide: () -> Unit = {}
 
     /** Height of the screen that is covered, in pixels. */
     var covered by mutableIntStateOf(0)
@@ -93,17 +120,18 @@ internal class NemoKeyboard(
         if (keep) save(next)
     }
 
-    fun start(typist: Typist, secret: Boolean) {
+    fun start(typist: Typist, use: FieldUse, behind: Color = Color.Transparent) {
         this.typist = typist
-        this.secret = secret
-        if (!secret) secretLanguage = null
-        page = KeyPage.Letters
+        if (use != this.use) ownLanguage = null
+        this.use = use
+        this.behind = behind
+        page = if (use == FieldUse.Number) KeyPage.Symbols else KeyPage.Letters
         shift = Shift.Off
     }
 
     /** The language of a passphrase is not kept: it would say something about it. */
     fun speak(language: KeyLanguage) {
-        if (secret) secretLanguage = language else change(prefs.copy(language = language))
+        if (secret || use == FieldUse.Link) ownLanguage = language else change(prefs.copy(language = language))
     }
 
     fun press(key: Key) {
@@ -112,7 +140,7 @@ internal class NemoKeyboard(
 
             KeyJob.Space -> {
                 type(" ")
-                if (page != KeyPage.Emoji) page = KeyPage.Letters
+                if (page != KeyPage.Emoji && use != FieldUse.Number) page = KeyPage.Letters
             }
 
             KeyJob.Shift -> {
@@ -133,6 +161,8 @@ internal class NemoKeyboard(
 
             KeyJob.Enter -> typist?.enter()
 
+            KeyJob.Hide -> hide()
+
             KeyJob.Group -> Unit
         }
     }
@@ -149,6 +179,8 @@ internal data class KeySpot(val key: Key, val left: Float, val top: Float, val w
     val bottom get() = top + height
 
     fun isAt(other: KeySpot): Boolean = left == other.left && top == other.top
+
+    fun isNear(x: Float, y: Float, reach: Float): Boolean = x in left - reach..right + reach && y in top - reach..bottom + reach
 }
 
 /** Sizes of a keyboard, in pixels. */
@@ -207,6 +239,9 @@ internal class Touch(val id: Long, spot: KeySpot, val x: Float, val y: Float) {
 internal class KeyTouches(private val scope: CoroutineScope, private val keyboard: NemoKeyboard, private val unit: Float) {
     var spots: List<KeySpot> = emptyList()
     var width = 0f
+
+    /** How far from a key a finger still means it. */
+    var reach = Float.POSITIVE_INFINITY
     var onGroup: (String) -> Unit = {}
     var onTap: () -> Unit = {}
     val touches = mutableStateListOf<Touch>()
@@ -216,7 +251,7 @@ internal class KeyTouches(private val scope: CoroutineScope, private val keyboar
     fun down(id: Long, x: Float, y: Float) {
         // With two thumbs the next key is often down before the last one is up.
         touches.toList().forEach(::finish)
-        val spot = spots.nearest(x, y) ?: return
+        val spot = spots.nearest(x, y)?.takeIf { it.isNear(x, y, reach) } ?: return
         val touch = Touch(id, spot, x, y)
         touches += touch
         onTap()

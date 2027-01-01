@@ -16,6 +16,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
@@ -44,7 +45,7 @@ class KeyboardOnDeviceTest {
             NemoTheme(NemoThemeMode.Light, onModeChange = {}) {
                 CompositionLocalProvider(LocalNemoKeyboard provides keyboard) {
                     KeyboardSurface(Modifier.fillMaxSize()) {
-                        NemoKeys { BasicTextField(text, { text = it }, Modifier.testTag("field")) }
+                        NemoKeys(FieldUse.Message) { BasicTextField(text, { text = it }, Modifier.testTag("field")) }
                     }
                 }
             }
@@ -125,6 +126,22 @@ class KeyboardOnDeviceTest {
         } finally {
             shell(if (saved == "null") "settings delete $setting" else "settings put $setting $saved")
             appContext = previous
+        }
+    }
+
+    @Test
+    fun theSwitchFollowsThePhone() {
+        val setting = "system vibrate_on"
+        val saved = shell("settings get $setting")
+        compose.setContent { NemoTheme(NemoThemeMode.Light, onModeChange = {}) { KeyboardPage(keyboard) } }
+        fun says(text: String) = compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()
+        try {
+            shell("settings put $setting 0")
+            compose.waitUntil(20_000) { says("Off on the phone") }
+            shell("settings put $setting 1")
+            compose.waitUntil(20_000) { !says("Off on the phone") }
+        } finally {
+            shell(if (saved == "null") "settings delete $setting" else "settings put $setting $saved")
         }
     }
 

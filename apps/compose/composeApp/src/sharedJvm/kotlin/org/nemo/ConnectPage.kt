@@ -35,16 +35,18 @@ internal fun ConnectPage(homeUrl: String, busy: Boolean, onConnect: (String) -> 
         headline = "Connect to a server",
         footer = { TextButton(onClick = onSkip) { Text("Not now") } },
     ) {
-        OutlinedTextField(
-            value = address,
-            onValueChange = { address = it },
-            placeholder = { Text("https://") },
-            singleLine = true,
-            shape = RoundedCornerShape(12.dp),
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go),
-            keyboardActions = KeyboardActions(onGo = { connect() }),
-            modifier = Modifier.fillMaxWidth().testTag("server-address").semantics { contentDescription = "Server address" },
-        )
+        NemoKeys(FieldUse.Link, LocalNemoPalette.current.onboardGradient.last()) {
+            OutlinedTextField(
+                value = address,
+                onValueChange = { address = it },
+                placeholder = { Text("https://") },
+                singleLine = true,
+                shape = RoundedCornerShape(12.dp),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go),
+                keyboardActions = KeyboardActions(onGo = { connect() }),
+                modifier = Modifier.fillMaxWidth().testTag("server-address").semantics { contentDescription = "Server address" },
+            )
+        }
         Spacer(Modifier.height(14.dp))
         Button(
             onClick = connect,

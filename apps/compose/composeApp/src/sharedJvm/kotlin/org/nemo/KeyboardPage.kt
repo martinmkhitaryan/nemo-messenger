@@ -37,10 +37,10 @@ import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
 
 @Composable
-internal fun KeyboardPage(keyboard: NemoKeyboard) {
+internal fun KeyboardPage(keyboard: NemoKeyboard, phone: PhoneVibration = rememberPhoneVibration()) {
     val prefs = keyboard.prefs
     SettingsCard(padding = 0.dp) {
-        SwitchLine("Use in chats", prefs.inChats) { keyboard.change(prefs.copy(inChats = it)) }
+        SwitchLine("Use everywhere", prefs.everywhere) { keyboard.change(prefs.copy(everywhere = it)) }
     }
     SettingsCard(padding = 14.dp) {
         Row(Modifier.selectableGroup(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -76,9 +76,12 @@ internal fun KeyboardPage(keyboard: NemoKeyboard) {
     }
     SettingsCard(padding = 0.dp) {
         SwitchLine("Number row", prefs.numberRow) { keyboard.change(prefs.copy(numberRow = it)) }
-        SwitchLine("Vibration", prefs.vibration) {
+        SwitchLine("Vibration", prefs.vibration && phone.on, if (phone.on) null else "Off on the phone") {
             keyboard.change(prefs.copy(vibration = it))
-            if (it) vibrateKey()
+            when {
+                !phone.on -> phone.change()
+                it -> vibrateKey()
+            }
         }
     }
 }
@@ -94,8 +97,11 @@ private fun Line(name: String, modifier: Modifier, end: @Composable () -> Unit) 
 }
 
 @Composable
-private fun SwitchLine(name: String, on: Boolean, onChange: (Boolean) -> Unit) {
-    Line(name, Modifier.toggleable(on, role = Role.Switch, onValueChange = onChange)) { Switch(on, onCheckedChange = null) }
+private fun SwitchLine(name: String, on: Boolean, status: String? = null, onChange: (Boolean) -> Unit) {
+    Line(name, Modifier.toggleable(on, role = Role.Switch, onValueChange = onChange)) {
+        if (status != null) Text(status, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Switch(on, onCheckedChange = null)
+    }
 }
 
 @Composable

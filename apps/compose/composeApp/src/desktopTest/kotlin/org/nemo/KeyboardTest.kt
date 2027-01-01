@@ -34,6 +34,7 @@ import kotlinx.coroutines.Runnable
 import java.io.File
 import java.util.PriorityQueue
 import kotlin.coroutines.CoroutineContext
+import kotlin.math.roundToInt
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -43,7 +44,7 @@ import kotlin.test.assertTrue
 
 class KeyboardTest {
     private fun signs(prefs: KeyboardPrefs, shift: Shift = Shift.Off): Set<String> =
-        listOf(KeyPage.Letters, KeyPage.Symbols, KeyPage.MoreSymbols).flatMap { keyRows(it, prefs, shift, secret = true) }
+        listOf(KeyPage.Letters, KeyPage.Symbols, KeyPage.MoreSymbols).flatMap { keyRows(it, prefs, shift, FieldUse.Passphrase) }
             .flatMap { it.keys }.flatMap { it.held + it.text }.toSet()
 
     @Test
@@ -73,7 +74,7 @@ class KeyboardTest {
     @Test
     fun theDigitsAreOnTheFirstRow() {
         for (language in KeyLanguage.entries) {
-            val first = keyRows(KeyPage.Letters, KeyboardPrefs(language = language), Shift.Off, secret = false).first()
+            val first = keyRows(KeyPage.Letters, KeyboardPrefs(language = language), Shift.Off, FieldUse.Message).first()
             val digits = first.keys.flatMap { it.held }.filter { it[0].isDigit() }
             assertEquals("1234567890", digits.joinToString(""), language.label)
         }
@@ -82,10 +83,10 @@ class KeyboardTest {
     @Test
     fun theNumberRowIsOffUntilItIsTurnedOn() {
         for (language in KeyLanguage.entries) {
-            for (secret in listOf(false, true)) {
+            for (use in FieldUse.entries) {
                 val plain = KeyboardPrefs(language = language)
-                fun rows(prefs: KeyboardPrefs) = keyRows(KeyPage.Letters, prefs, Shift.Off, secret).count { it.digits }
-                assertEquals(listOf(0, 1), listOf(rows(plain), rows(plain.copy(numberRow = true))), "${language.label} $secret")
+                fun rows(prefs: KeyboardPrefs) = keyRows(KeyPage.Letters, prefs, Shift.Off, use).count { it.digits }
+                assertEquals(listOf(0, 1), listOf(rows(plain), rows(plain.copy(numberRow = true))), "${language.label} $use")
             }
         }
     }
@@ -93,7 +94,7 @@ class KeyboardTest {
     @Test
     fun holdingGivesWhatTheCornerShows() {
         for (language in KeyLanguage.entries) {
-            val keys = keyRows(KeyPage.Letters, KeyboardPrefs(language = language), Shift.Off, secret = false).flatMap { it.keys }
+            val keys = keyRows(KeyPage.Letters, KeyboardPrefs(language = language), Shift.Off, FieldUse.Message).flatMap { it.keys }
             keys.filter { it.hint.isNotEmpty() }.forEach { assertEquals(it.hint, it.held.first(), it.text) }
         }
     }
@@ -110,7 +111,7 @@ class KeyboardTest {
         val file = File.createTempFile("keyboard", null)
         try {
             val prefs = KeyboardPrefs(
-                inChats = false,
+                everywhere = false,
                 style = KeyStyle.Floating,
                 size = 1.15f,
                 languages = setOf(KeyLanguage.Russian, KeyLanguage.Armenian),
@@ -130,7 +131,7 @@ class KeyboardTest {
         } finally {
             file.delete()
         }
-        assertTrue(readKeyboardPrefs(file).inChats)
+        assertTrue(readKeyboardPrefs(file).everywhere)
     }
 
     @Test
@@ -248,9 +249,52 @@ class KeyboardTest {
     }
 
     @Test
+    fun theKeysAreAwayFromTheEdgeOfThePhone() {
+        for (style in KeyStyle.entries) {
+            bench(KeyboardPrefs(style = style, language = KeyLanguage.English), height = 850) {
+                val keys = spots()
+                assertEquals(60, keyboard.covered - keys.last().bottom.roundToInt(), "$style")
+            }
+        }
+    }
+
+    /** At the same places as for Gboard. Between them nothing happens: that is where a swipe goes home. */
+    @Test
+    fun belowTheKeysAreAnArrowAndAGlobe() = bench(height = 850) {
+        fun tapAt(x: Float) = tap(KeySpot(Key(KeyJob.Hide), x, keyboard.covered - 24f, 0f, 0f))
+        tapAt(WIDTH - 43f)
+        assertEquals(KeyLanguage.Armenian, keyboard.shown.language)
+        tapAt(WIDTH / 2f)
+        text("")
+        assertNotNull(keyboard.typist)
+        tapAt(43f)
+        rest(340)
+        assertNull(keyboard.typist)
+        assertEquals(0, keyboard.covered)
+    }
+
+    /** An address needs these, and no other alphabet. */
+    @Test
+    fun aLinkHasItsOwnKeys() = bench(KeyboardPrefs(language = KeyLanguage.Armenian), use = FieldUse.Link) {
+        type("n", "/", ".")
+        down(1, spot("."))
+        rest(500)
+        up(1)
+        text("n/.:")
+        assertEquals(KeyLanguage.Armenian, keyboard.prefs.language)
+        tap(KeyJob.Enter)
+        assertEquals(1, done)
+    }
+
+    @Test
+    fun aNumberStartsWithTheDigits() = bench(use = FieldUse.Number) {
+        assertEquals(KeyPage.Symbols, keyboard.page)
+    }
+
+    @Test
     fun theTouchedKeyLightsUp() {
-        for (secret in listOf(false, true)) {
-            bench(secret = secret) {
+        for (use in listOf(FieldUse.Message, FieldUse.Passphrase)) {
+            bench(use = use) {
                 val before = picture()
                 down(1, spot("k"))
                 rest(100)
@@ -262,7 +306,7 @@ class KeyboardTest {
     }
 
     @Test
-    fun aPassphraseIsSentWithTheArrow() = bench(secret = true) {
+    fun aPassphraseIsSentWithTheArrow() = bench(use = FieldUse.Passphrase) {
         type("b", "a")
         tap(KeyJob.Enter)
         assertEquals(1, done)
@@ -288,7 +332,7 @@ class KeyboardTest {
 
     /** The same way as in a chat only changes the language there. */
     @Test
-    fun aPassphraseHasNoWayToAnotherKeyboard() = bench(secret = true) {
+    fun aPassphraseHasNoWayToAnotherKeyboard() = bench(use = FieldUse.Passphrase) {
         down(1, spot(KeyJob.Language))
         rest(500)
         move(1, spot(KeyJob.Language), 0f, up = 54f)
@@ -308,7 +352,7 @@ class KeyboardTest {
     @Test
     fun aPassphraseHasEveryLanguage() {
         val english = KeyboardPrefs(languages = setOf(KeyLanguage.English), language = KeyLanguage.English)
-        bench(english, secret = true) {
+        bench(english, use = FieldUse.Passphrase) {
             tap(KeyJob.Language)
             type("է")
             tap(KeyJob.Language)
@@ -326,19 +370,19 @@ class KeyboardTest {
     }
 
     @Test
-    fun turnedOffInChatsItIsOnlyForThePassphrase() {
-        val off = KeyboardPrefs(inChats = false)
+    fun turnedOffItIsOnlyForThePassphrase() {
+        val off = KeyboardPrefs(everywhere = false)
         bench(off) { assertNull(keyboard.typist) }
-        bench(off, secret = true) { assertNotNull(keyboard.typist) }
+        bench(off, use = FieldUse.Passphrase) { assertNotNull(keyboard.typist) }
     }
 
     private fun bench(
         prefs: KeyboardPrefs = KeyboardPrefs(language = KeyLanguage.English),
-        secret: Boolean = false,
+        use: FieldUse = FieldUse.Message,
         height: Int = HEIGHT,
         steps: Bench.() -> Unit,
     ) {
-        val bench = Bench(prefs, secret, height)
+        val bench = Bench(prefs, use, height)
         try {
             bench.focus(true)
             bench.rest(260)
@@ -389,11 +433,12 @@ class KeyboardTest {
 
     /** One text field on a phone, typed into with fingers. */
     @OptIn(ExperimentalComposeUiApi::class, InternalComposeUiApi::class)
-    private class Bench(prefs: KeyboardPrefs, private val secret: Boolean, private val height: Int) {
+    private class Bench(prefs: KeyboardPrefs, private val use: FieldUse, private val height: Int) {
         private val clock = TestClock()
         val keyboard = NemoKeyboard(prefs, clock = { clock.now })
         var room = 0
         var done = 0
+        private val action = if (use == FieldUse.Message) ImeAction.Default else ImeAction.Go
         private var written by mutableStateOf("")
         private val field = FocusRequester()
         private val other = FocusRequester()
@@ -403,13 +448,13 @@ class KeyboardTest {
                 CompositionLocalProvider(LocalNemoKeyboard provides keyboard) {
                     KeyboardSurface(Modifier.fillMaxSize()) {
                         Column(Modifier.fillMaxSize().onSizeChanged { room = it.height }) {
-                            NemoKeys(secret) {
+                            NemoKeys(use) {
                                 BasicTextField(
                                     written,
                                     { written = it },
                                     Modifier.focusRequester(field),
-                                    singleLine = secret,
-                                    keyboardOptions = KeyboardOptions(imeAction = if (secret) ImeAction.Go else ImeAction.Default),
+                                    singleLine = use != FieldUse.Message,
+                                    keyboardOptions = KeyboardOptions(imeAction = action),
                                     keyboardActions = KeyboardActions { done++ },
                                 )
                             }
@@ -435,9 +480,9 @@ class KeyboardTest {
 
         fun picture(): ByteArray = scene.render(clock.now * 1_000_000).encodeToData()!!.bytes
 
-        private fun spots(): List<KeySpot> = with(Density(1f)) {
+        fun spots(): List<KeySpot> = with(Density(1f)) {
             val look = lookOf(keyboard.prefs.style)
-            val letters = keyRows(KeyPage.Letters, keyboard.shown, keyboard.shift, secret)
+            val letters = keyRows(KeyPage.Letters, keyboard.shown, keyboard.shift, use)
             placeKeys(letters, sizesOf(look, keyboard.shown, letters, WIDTH.toFloat(), (height / 2).dp.toPx()))
         }
 
@@ -469,7 +514,7 @@ class KeyboardTest {
             rest(20)
         }
 
-        private fun tap(spot: KeySpot) {
+        fun tap(spot: KeySpot) {
             down(1, spot)
             up(1)
         }

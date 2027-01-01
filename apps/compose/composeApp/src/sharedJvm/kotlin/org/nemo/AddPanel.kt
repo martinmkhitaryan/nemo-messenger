@@ -45,6 +45,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -230,25 +231,27 @@ private fun PersonPage(link: NemoLink.Person, state: AddState, onBack: () -> Uni
 private fun LinkField(link: String, error: String?, onPaste: () -> Unit, onLink: (String) -> Unit) {
     val focus = remember { FocusRequester() }
     // A phone would open its keyboard over the page, and nobody types a link there.
-    LaunchedEffect(link.isEmpty()) { if (link.isEmpty() && !isPhone()) focus.requestFocus() }
-    OutlinedTextField(
-        value = link,
-        onValueChange = onLink,
-        label = { Text("Link") },
-        trailingIcon = {
-            if (link.isEmpty()) {
-                FilledTonalButton(onPaste, Modifier.padding(end = 8.dp), shape = RoundedCornerShape(10.dp)) { Text("Paste") }
-            } else {
-                IconButton({ onLink("") }) { Icon(Icons.Outlined.Close, contentDescription = "Clear") }
-            }
-        },
-        supportingText = error?.let { { Text(it) } },
-        isError = error != null,
-        singleLine = true,
-        shape = RoundedCornerShape(14.dp),
-        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-        modifier = Modifier.fillMaxWidth().focusRequester(focus).testTag("add-link"),
-    )
+    LaunchedEffect(link.isEmpty()) { if (link.isEmpty() && !isPhone()) focus.requestShown() }
+    NemoKeys(FieldUse.Link) {
+        OutlinedTextField(
+            value = link,
+            onValueChange = onLink,
+            label = { Text("Link") },
+            trailingIcon = {
+                if (link.isEmpty()) {
+                    FilledTonalButton(onPaste, Modifier.padding(end = 8.dp), shape = RoundedCornerShape(10.dp)) { Text("Paste") }
+                } else {
+                    IconButton({ onLink("") }) { Icon(Icons.Outlined.Close, contentDescription = "Clear") }
+                }
+            },
+            supportingText = error?.let { { Text(it) } },
+            isError = error != null,
+            singleLine = true,
+            shape = RoundedCornerShape(14.dp),
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+            modifier = Modifier.fillMaxWidth().focusRequester(focus).testTag("add-link"),
+        )
+    }
 }
 
 @Composable
@@ -364,20 +367,28 @@ private fun Tick(modifier: Modifier) {
     )
 }
 
+/** One picture later than the field: it does not draw that it is in use when it hears of it too early. */
+internal suspend fun FocusRequester.requestShown() {
+    withFrameNanos { }
+    requestFocus()
+}
+
 @Composable
 private fun NameField(value: String, onDone: () -> Unit, onChange: (String) -> Unit) {
     val focus = remember { FocusRequester() }
-    LaunchedEffect(Unit) { focus.requestFocus() }
-    OutlinedTextField(
-        value = value,
-        onValueChange = onChange,
-        label = { Text("Name") },
-        singleLine = true,
-        shape = RoundedCornerShape(14.dp),
-        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-        keyboardActions = KeyboardActions(onDone = { onDone() }),
-        modifier = Modifier.fillMaxWidth().focusRequester(focus).testTag("add-name"),
-    )
+    LaunchedEffect(Unit) { focus.requestShown() }
+    NemoKeys(FieldUse.Name) {
+        OutlinedTextField(
+            value = value,
+            onValueChange = onChange,
+            label = { Text("Name") },
+            singleLine = true,
+            shape = RoundedCornerShape(14.dp),
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+            keyboardActions = KeyboardActions(onDone = { onDone() }),
+            modifier = Modifier.fillMaxWidth().focusRequester(focus).testTag("add-name"),
+        )
+    }
 }
 
 @Composable

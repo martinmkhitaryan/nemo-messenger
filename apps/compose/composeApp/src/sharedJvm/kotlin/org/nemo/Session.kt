@@ -2063,7 +2063,7 @@ private fun ChatThread(
                             shadowElevation = 8.dp,
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                NemoKeys {
+                                NemoKeys(FieldUse.Message) {
                                     BasicTextField(
                                         value = draft,
                                         onValueChange = onDraft,
@@ -2679,7 +2679,7 @@ internal fun Avatar(
 @Composable
 private fun PassField(label: String, value: String, onChange: (String) -> Unit, onSubmit: (() -> Unit)? = null) {
     var seen by remember { mutableStateOf(false) }
-    NemoKeys(secret = true) {
+    NemoKeys(FieldUse.Passphrase) {
         OutlinedTextField(
             value = value,
             onValueChange = onChange,

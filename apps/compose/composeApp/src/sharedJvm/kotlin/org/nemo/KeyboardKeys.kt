@@ -36,9 +36,13 @@ internal enum class KeyLanguage(
     Russian("ru", "Русский", listOf("йцукенгшщзх", "фывапролджэ", "ячсмитьбю"), mapOf('е' to "ё", 'ь' to "ъ"), "."),
 }
 
+/** What is typed in a field. It decides which keys there are around the space bar. */
+internal enum class FieldUse { Message, Name, Passphrase, Link, Number }
+
 /** Kept in a file of its own: the passphrase is typed before the vault is open. Nothing that was typed is stored. */
 internal data class KeyboardPrefs(
-    val inChats: Boolean = true,
+    /** Otherwise only for the passphrase. */
+    val everywhere: Boolean = true,
     val style: KeyStyle = KeyStyle.Tiles,
     val size: Float = 1f,
     val languages: Set<KeyLanguage> = KeyLanguage.entries.toSet(),
@@ -73,7 +77,8 @@ internal fun readKeyboardPrefs(file: File): KeyboardPrefs {
         ?.toSet()?.ifEmpty { null } ?: plain.languages
     val language = KeyLanguage.entries.find { it.code == saved.getProperty("language") } ?: plain.language
     return KeyboardPrefs(
-        inChats = flag("inChats", plain.inChats),
+        // Up to 0.15.0 there was nothing but the chats to choose.
+        everywhere = flag("inChats", plain.everywhere),
         style = KeyStyle.entries.find { it.name == saved.getProperty("style") } ?: plain.style,
         size = saved.getProperty("size")?.toFloatOrNull()?.takeIf { it in KeyboardPrefs.SIZES } ?: plain.size,
         languages = languages,
@@ -86,7 +91,7 @@ internal fun readKeyboardPrefs(file: File): KeyboardPrefs {
 
 internal fun writeKeyboardPrefs(file: File, prefs: KeyboardPrefs) {
     val saved = Properties()
-    saved["inChats"] = prefs.inChats.toString()
+    saved["inChats"] = prefs.everywhere.toString()
     saved["style"] = prefs.style.name
     saved["size"] = prefs.size.toString()
     saved["languages"] = prefs.languages.sorted().joinToString(",") { it.code }
@@ -103,7 +108,7 @@ internal enum class KeyPage { Letters, Symbols, MoreSymbols, Emoji }
 
 internal enum class Shift { Off, Once, Locked }
 
-internal enum class KeyJob { Type, Space, Shift, Delete, Page, Group, Language, Enter }
+internal enum class KeyJob { Type, Space, Shift, Delete, Page, Group, Language, Enter, Hide }
 
 /**
  * One key. [text] is what it types, [held] what it offers when it is held, [hint] the small sign
@@ -123,6 +128,7 @@ internal class KeyRow(val keys: List<Key>, val indent: Float = 0f, val digits: B
 
 private const val DIGITS = "1234567890"
 private const val STOP_HELD = "?!:;-'\"()/"
+private const val LINK_STOP_HELD = ":-_/?=&#@"
 private const val ARMENIAN_STOP_HELD = "՞՜՛՝.…?!-"
 
 private val SYMBOLS = listOf(DIGITS, "@#\$_&-+()/", "*\"':;!?")
@@ -133,7 +139,7 @@ internal fun emojiRow(): KeyRow = KeyRow(
     listOf(Key(KeyJob.Page, width = 1.5f)) + EMOJI_GROUPS.map { Key(KeyJob.Group, it.emoji.first()) } + Key(KeyJob.Delete, width = 1.5f),
 )
 
-internal fun keyRows(page: KeyPage, prefs: KeyboardPrefs, shift: Shift, secret: Boolean): List<KeyRow> {
+internal fun keyRows(page: KeyPage, prefs: KeyboardPrefs, shift: Shift, use: FieldUse): List<KeyRow> {
     val language = prefs.language
     val digits = page == KeyPage.Letters && prefs.numberRow
     val letters = when (page) {
@@ -144,7 +150,7 @@ internal fun keyRows(page: KeyPage, prefs: KeyboardPrefs, shift: Shift, secret: 
     return buildList {
         if (digits) add(KeyRow(typing(DIGITS), digits = true))
         addAll(letters)
-        add(KeyRow(lastRow(page, language, secret)))
+        add(KeyRow(lastRow(page, language, use)))
     }
 }
 
@@ -180,18 +186,31 @@ private fun symbolRows(rows: List<String>, other: KeyPage): List<KeyRow> = listO
     KeyRow(listOf(Key(KeyJob.Page, width = 1.5f, page = other)) + typing(rows[2]) + Key(KeyJob.Delete, width = 1.5f)),
 )
 
-private fun lastRow(page: KeyPage, language: KeyLanguage, secret: Boolean): List<Key> {
-    val stop = if (page == KeyPage.Letters) language.stop else "."
+/** The space bar is as wide as four letters, also with a key for emoji, which takes its room from the others. */
+private fun lastRow(page: KeyPage, language: KeyLanguage, use: FieldUse): List<Key> {
+    val link = use == FieldUse.Link
+    val stop = if (page == KeyPage.Letters && !link) language.stop else "."
+    val held = when {
+        link -> LINK_STOP_HELD
+        stop == language.stop && language == KeyLanguage.Armenian -> ARMENIAN_STOP_HELD
+        else -> STOP_HELD
+    }
     val more = page == KeyPage.MoreSymbols
-    val held = if (stop == language.stop && language == KeyLanguage.Armenian) ARMENIAN_STOP_HELD else STOP_HELD
+    val first = when {
+        more -> "<"
+        link && page == KeyPage.Letters -> "/"
+        else -> ","
+    }
+    val emoji = use == FieldUse.Message || use == FieldUse.Name
+    val small = if (emoji) 0.9f else 1f
     return listOfNotNull(
-        Key(KeyJob.Page, width = 1.5f, page = if (page == KeyPage.Letters) KeyPage.Symbols else KeyPage.Letters),
-        Key(KeyJob.Type, if (more) "<" else ","),
-        if (secret) null else Key(KeyJob.Page, page = KeyPage.Emoji),
-        Key(KeyJob.Language),
-        Key(KeyJob.Space, " ", width = if (secret) 4f else 3f),
-        if (more) Key(KeyJob.Type, ">") else Key(KeyJob.Type, stop, held = held.map { it.toString() }),
-        Key(KeyJob.Enter, width = 1.5f),
+        Key(KeyJob.Page, width = if (emoji) 1.25f else 1.5f, page = if (page == KeyPage.Letters) KeyPage.Symbols else KeyPage.Letters),
+        Key(KeyJob.Type, first, small),
+        if (emoji) Key(KeyJob.Page, width = small, page = KeyPage.Emoji) else null,
+        Key(KeyJob.Language, width = small),
+        Key(KeyJob.Space, " ", width = 4f),
+        if (more) Key(KeyJob.Type, ">", small) else Key(KeyJob.Type, stop, small, held = held.map { it.toString() }),
+        Key(KeyJob.Enter, width = if (emoji) 1.15f else 1.5f),
     )
 }
 

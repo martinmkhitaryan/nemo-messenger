@@ -1,5 +1,7 @@
 package org.nemo
 
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.platform.PlatformTextInputMethodRequest
 import androidx.compose.ui.text.input.CommitTextCommand
@@ -12,6 +14,9 @@ import java.io.File
 internal actual fun keyboardPrefsFile(): File? = null
 
 internal actual fun vibrateKey() = Unit
+
+@Composable
+internal actual fun rememberPhoneVibration(): PhoneVibration = remember { PhoneVibration(on = true, change = {}) }
 
 /** Only tests type with Nemo's keyboard on a computer. */
 @OptIn(ExperimentalComposeUiApi::class)
