@@ -1,5 +1,7 @@
 package org.nemo
 
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
 import java.io.File
 import java.lang.reflect.Proxy
 import java.nio.file.Files
@@ -39,13 +41,46 @@ class SoundDevicesTest {
 
     @Test
     fun theMicrophoneOfThePhoneStaysWithTheEarbuds() {
-        val side = SoundSide()
-        side.update(listOf(ear, buds))
-        side.wanted.value = ear.id
-        // The call goes to the loudspeaker and back. The earbuds were there all the time.
-        side.update(listOf(ear), justConnected = false)
-        side.update(listOf(ear, buds), justConnected = false)
-        assertEquals(ear, side.usedNow)
+        val sound = phoneWithEarbuds()
+        sound.microphone.pick(ear)
+        assertEquals(buds to ear, sound.now())
+        // The call goes to the speaker and back.
+        sound.output.pick(loud)
+        sound.output.pick(buds)
+        assertEquals(buds to ear, sound.now())
+    }
+
+    @Test
+    fun theMicrophoneOfTheEarbudsTakesTheSoundWithIt() {
+        val sound = phoneWithEarbuds()
+        assertEquals(buds to budsMicrophone, sound.now())
+        // Without the sound it does not work, so the phone's own is used.
+        sound.output.pick(loud)
+        assertEquals(loud to ear, sound.now())
+        assertTrue(budsMicrophone in sound.microphone.devices.value)
+        sound.microphone.pick(budsMicrophone)
+        assertEquals(buds to budsMicrophone, sound.now())
+        // They are put away, and taken out again.
+        sound.output.update(listOf(ear, loud))
+        sound.microphone.update(listOf(ear))
+        assertEquals(ear to ear, sound.now())
+        sound.output.update(listOf(ear, buds, loud))
+        sound.microphone.update(listOf(ear, budsMicrophone))
+        assertEquals(buds to budsMicrophone, sound.now())
+    }
+
+    private val budsMicrophone = buds.copy(onlyIfHeard = true)
+
+    private fun phoneWithEarbuds() = CallSound().apply {
+        output.update(listOf(ear, buds, loud))
+        microphone.update(listOf(ear, budsMicrophone))
+    }
+
+    /** What is used right now, which must be what the call is told. */
+    private fun CallSound.now(): Pair<SoundDevice?, SoundDevice?> = runBlocking {
+        assertEquals(output.usedNow, output.used.first())
+        assertEquals(microphone.usedNow, microphone.used.first())
+        output.usedNow to microphone.usedNow
     }
 
     private val lists = mapOf(

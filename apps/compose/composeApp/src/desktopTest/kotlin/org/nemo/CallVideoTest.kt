@@ -33,7 +33,7 @@ class CallVideoTest {
     @Test
     fun aPhoneWithItsCameraOnIsNotAtTheEar() {
         val ear = SoundDevice(EARPIECE, "Phone", SoundPlace.Ear)
-        val loud = SoundDevice(LOUDSPEAKER, "Loudspeaker", SoundPlace.Loud)
+        val loud = SoundDevice(LOUDSPEAKER, "Speaker", SoundPlace.Loud)
         val buds = SoundDevice("wireless Buds", "Buds", SoundPlace.Headset)
         val side = SoundSide().apply { update(listOf(ear, loud)) }
         side.loud.value = true

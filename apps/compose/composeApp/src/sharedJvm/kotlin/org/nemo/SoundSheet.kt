@@ -1,19 +1,22 @@
 package org.nemo
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.PhoneAndroid
@@ -31,6 +34,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
@@ -38,8 +42,11 @@ import androidx.compose.ui.unit.dp
 @Composable
 internal fun SoundSheet(sound: CallSound, onClose: () -> Unit) {
     ChatSheet(onClose) {
-        Column(Modifier.verticalScroll(rememberScrollState()).padding(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            SideOfSound("Speaker", sound.output, Icons.AutoMirrored.Filled.VolumeUp)
+        Column(
+            Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            SideOfSound("Sound", sound.output, Icons.AutoMirrored.Filled.VolumeUp)
             SideOfSound("Microphone", sound.microphone, Icons.Filled.Mic)
         }
     }
@@ -49,39 +56,53 @@ internal fun SoundSheet(sound: CallSound, onClose: () -> Unit) {
 private fun SideOfSound(title: String, side: SoundSide, onComputer: ImageVector) {
     val devices by side.devices.collectAsState()
     val used by side.used.collectAsState(side.usedNow)
-    Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+    Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(
             title,
-            Modifier.padding(start = 12.dp, top = 4.dp, bottom = 4.dp).semantics { heading() },
+            Modifier.padding(start = 12.dp, top = 4.dp, bottom = 2.dp).semantics { heading() },
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.SemiBold,
         )
-        devices.forEach { device -> DeviceRow(device, device.icon(onComputer), device == used) { side.wanted.value = device.id } }
+        // The same number in every line, so that a headset is in the same place on both sides.
+        devices.chunked(IN_A_LINE).forEach { line ->
+            Row(Modifier.fillMaxWidth()) {
+                line.forEach { DeviceButton(it, it.icon(onComputer), it == used, Modifier.weight(1f)) { side.pick(it) } }
+                repeat(IN_A_LINE - line.size) { Spacer(Modifier.weight(1f)) }
+            }
+        }
     }
 }
 
+private const val IN_A_LINE = 3
+
+/** Like the buttons of the call itself: the one that is used stands out. */
 @Composable
-private fun DeviceRow(device: SoundDevice, icon: ImageVector, used: Boolean, onUse: () -> Unit) {
+private fun DeviceButton(device: SoundDevice, icon: ImageVector, used: Boolean, modifier: Modifier, onUse: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
+    Column(
+        modifier
+            .clip(RoundedCornerShape(16.dp))
             .selectable(used, role = Role.RadioButton, onClick = onUse)
-            .heightIn(min = 50.dp)
-            .padding(horizontal = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
+            .padding(horizontal = 4.dp, vertical = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Icon(icon, contentDescription = null, tint = if (used) scheme.primary else scheme.onSurfaceVariant)
+        Box(
+            Modifier.size(60.dp).background(if (used) scheme.primary else scheme.onSurface.copy(alpha = 0.1f), CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(icon, contentDescription = null, Modifier.size(27.dp), tint = if (used) scheme.onPrimary else scheme.onSurface)
+        }
+        // As bold as the others: a name that gets wider could need another line, and the sheet would jump.
         Text(
             device.name,
-            Modifier.weight(1f),
-            fontWeight = if (used) FontWeight.SemiBold else FontWeight.Medium,
-            maxLines = 1,
+            color = if (used) scheme.onSurface else scheme.onSurfaceVariant,
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.SemiBold,
+            textAlign = TextAlign.Center,
+            maxLines = 3,
             overflow = TextOverflow.Ellipsis,
         )
-        if (used) Icon(Icons.Filled.Check, contentDescription = null, tint = scheme.primary)
     }
 }
 

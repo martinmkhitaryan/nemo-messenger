@@ -187,6 +187,8 @@ Create / unlock / **Connect** like desktop. Pair with the desktop **Right** pane
 - With a headset or earbuds, and on a computer, **Audio** is there instead. Connect them during the
   call: a phone moves to them at once. Choose the phone's microphone with the sound on the earbuds,
   then put the earbuds away: the call goes on, on the phone.
+- On a phone with wireless earbuds, choose **Speaker** in **Audio**: the microphone changes to the
+  phone's. Choose the microphone of the earbuds: the sound is on them again.
 - **Camera** works once the other side has answered, if it has 0.15.0 or later. Turn it on and off on
   both sides, also alone: the picture comes within a second, stands upright when the phone is turned,
   and the name is back when it is off. The sound moves to the loudspeaker, unless there is a headset.
