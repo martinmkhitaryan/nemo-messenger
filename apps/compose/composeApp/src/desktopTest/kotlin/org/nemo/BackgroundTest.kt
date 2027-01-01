@@ -32,6 +32,16 @@ class BackgroundTest {
         assertNull(woken.poll())
     }
 
+    /** On Linux a door that closes may still let someone in. */
+    @Test
+    fun nobodyAnswersAfterNemoHasQuit() {
+        val running = File(dir, "running")
+        repeat(200) {
+            listenForStarts(running) {}.close()
+            assertFalse(wakeRunning(running), "round $it")
+        }
+    }
+
     @Test
     fun anotherProgramOnTheSamePortIsNotNemo() {
         val running = File(dir, "running")
