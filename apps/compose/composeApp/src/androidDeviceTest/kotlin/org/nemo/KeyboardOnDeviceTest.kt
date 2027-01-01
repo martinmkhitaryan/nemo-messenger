@@ -1,6 +1,8 @@
 package org.nemo
 
+import android.os.PowerManager
 import android.os.Process
+import android.os.SystemClock
 import android.os.VibrationAttributes
 import android.os.VibrationEffect
 import android.os.VibratorManager
@@ -113,7 +115,11 @@ class KeyboardOnDeviceTest {
             keysVibrateWhereATouchIs("ignored_for_settings")
             shell("settings put $setting 1")
             shell("dumpsys battery unplug")
-            shell("cmd power set-mode 1")
+            // Refused without a word until the phone has noticed that it is unplugged.
+            waitFor({ "battery saver stays off" }) {
+                shell("cmd power set-mode 1")
+                ctx.getSystemService(PowerManager::class.java).isPowerSaveMode
+            }
             keysVibrateWhereATouchIs("ignored_for_power")
         } finally {
             shell("cmd power set-mode 0")
@@ -126,16 +132,24 @@ class KeyboardOnDeviceTest {
     private fun keysVibrateWhereATouchIs(dropped: String) {
         val vibrator = checkNotNull(appContext).getSystemService(VibratorManager::class.java).defaultVibrator
         val touch = VibrationAttributes.createForUsage(VibrationAttributes.USAGE_TOUCH)
-        compose.waitUntil(40_000) {
+        waitFor({ "a touch is not $dropped: ${lastVibration("TOUCH")}" }) {
             vibrator.vibrate(VibrationEffect.createOneShot(20, VibrationEffect.DEFAULT_AMPLITUDE), touch)
             dropped in lastVibration("TOUCH")
         }
         for (level in KeyVibration.entries - KeyVibration.Off) {
             val before = lastVibration("HARDWARE_FEEDBACK")
             vibrateKey(level)
-            compose.waitUntil(40_000) { lastVibration("HARDWARE_FEEDBACK") != before }
+            waitFor({ "$level is not in the log" }) { lastVibration("HARDWARE_FEEDBACK") != before }
             val now = lastVibration("HARDWARE_FEEDBACK")
             assertFalse("ignored" in now, "$level where a touch is $dropped: $now")
+        }
+    }
+
+    private fun waitFor(problem: () -> String, done: () -> Boolean) {
+        val end = SystemClock.uptimeMillis() + 40_000
+        while (!done()) {
+            check(SystemClock.uptimeMillis() < end, problem)
+            SystemClock.sleep(200)
         }
     }
 
