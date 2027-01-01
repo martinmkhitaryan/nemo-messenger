@@ -147,17 +147,23 @@ class CallNotificationTest {
         compose.waitUntil(25_000) { store.call.value?.video == true && shows("Turn the camera on") }
         caller.fetchNow()
 
-        var seen = 0UL
-        fun theySee(what: String, matches: (VideoPicture) -> Boolean) {
+        val seen = mutableMapOf(caller to 0UL, store.client to 0UL)
+        fun see(client: NemoClient, what: String, matches: (VideoPicture) -> Boolean) {
             val end = System.nanoTime() + 40_000_000_000
+            var last = "nothing"
             while (System.nanoTime() < end) {
-                val next = caller.waitPicture(false, seen, 250u) ?: continue
-                seen = next.number
+                val next = client.waitPicture(client !== caller, seen.getValue(client), 250u) ?: continue
+                seen[client] = next.number
                 if (matches(next)) return
+                last = "${next.width} x ${next.height}, number ${next.number}"
             }
-            fail("The other side does not see $what")
+            val side = if (client === caller) "The other side" else "Our side"
+            fail("$side does not see $what, but $last. The camera is on: ${store.video.camera.value}")
         }
+        fun theySee(what: String, matches: (VideoPicture) -> Boolean) = see(caller, what, matches)
+
         compose.onNodeWithContentDescription("Turn the camera on").performClick()
+        see(store.client, "its own picture, upright") { it.rgba.isNotEmpty() && it.height > it.width }
         theySee("a picture") { it.rgba.isNotEmpty() && it.height > it.width }
         compose.waitUntil(10_000) { shows("You") }
 

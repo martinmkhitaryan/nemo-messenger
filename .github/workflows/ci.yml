@@ -389,8 +389,17 @@ jobs:
           arch: x86_64
           target: google_apis
           force-avd-creation: true
-          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
+          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back emulated -camera-front emulated
           script: cd apps/compose && ./gradlew --no-daemon connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.nemoCallHome=http://10.0.2.2:18787
+      - name: Keep the phone's log when a test fails
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: android-tests
+          path: |
+            apps/compose/composeApp/build/outputs/androidTest-results/**
+            apps/compose/composeApp/build/reports/androidTests/**
+          if-no-files-found: warn
       - uses: actions/upload-artifact@v7
         continue-on-error: true
         with:

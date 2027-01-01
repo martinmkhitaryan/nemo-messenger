@@ -84,7 +84,7 @@ class KeyboardOnDeviceTest {
         compose.onAllNodesWithContentDescription("Show passphrase")[0].performClick()
         compose.onNodeWithTag("Passphrase (min 8)").performClick()
         waitForKeys()
-        press("a", "7", "Done")
+        press("a", "Symbols", "7", "Done")
         compose.onNodeWithTag("Passphrase (min 8)").assertTextContains("a7")
 
         // The arrow went to the next field, where the same keyboard is still open.
