@@ -8,7 +8,10 @@ versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 > All code in this project was written by AI, using
 > Fable 5.1, Opus 4.8 / 5.6, Sol 5.6, Muse Spark 1.3, Grok 4.6 / 4.7 and Composer 2.5.
 
-## [Unreleased]
+## [0.13.3] - 2027-01-01
+
+Works together with 0.13.2, 0.13.1, 0.13.0, 0.12.0, 0.11.0 and 0.10.0. Update the server as
+well: one of the fixes is there.
 
 ### Fixed
 
@@ -19,7 +22,7 @@ versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   like this can create one again.
 - Messages sent quickly one after the other arrive in the order they were sent.
 - Deleting a message no longer deletes another person's message as well when both have the
-  same number.
+  same number. For **Delete for everyone**, the other side needs 0.13.3 too.
 - A deleted message does not come back.
 - Hanging up turns the microphone off at once, also on a bad network.
 - Calls: connection data that arrives while the phone still rings is used.
@@ -31,6 +34,20 @@ versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Android: a call that ends right after it started no longer closes Nemo.
 - Android: unlocking again after Nemo was swiped away no longer connects a second time.
 - Server: changes are saved also when a client disconnects while they are written.
+
+### Known limits
+
+- When two people call each other at the same moment, neither of them rings.
+- Mail that arrives in the seconds of moving to another server can be lost.
+- Android: if vibration is off for the whole phone, Nemo's keyboard does not vibrate either.
+- Android: a passphrase with emoji, or with letters that Nemo's keyboard does not have,
+  cannot be typed.
+- Nemo's keyboard has no suggestions, autocorrect or swipe typing.
+- **Scan QR** on Mac and Linux still opens a picture of the code.
+- Android: installs over 0.13.2, 0.13.1, 0.13.0, 0.12.0, 0.11.0, 0.10.0 and 0.6.0, but not
+  over 0.5.3 and earlier.
+- macOS: the app is not notarized. On the first start, choose **Open Anyway** in
+  **System Settings → Privacy & Security**.
 
 ## [0.13.2] - 2027-01-01
 
