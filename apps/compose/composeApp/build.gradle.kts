@@ -12,7 +12,7 @@ plugins {
 }
 
 group = "org.nemo"
-version = "0.13.1"
+version = "0.13.2"
 
 val repoRoot = rootProject.projectDir.parentFile.parentFile
 val ffiDebugDir = repoRoot.resolve("target/debug")
@@ -128,7 +128,7 @@ compose.desktop {
             // From `./gradlew suggestRuntimeModules`.
             modules("java.instrument", "jdk.unsupported")
             packageName = if (onMac) "Nemo" else "nemo-messenger"
-            packageVersion = "0.13.1"
+            packageVersion = "0.13.2"
             description = "Nemo Messenger"
             vendor = "Nemo"
             copyright = "Copyright (c) 2026 Martin Mkhitaryan. AGPL-3.0-only."
@@ -139,7 +139,7 @@ compose.desktop {
             }
             macOS {
                 bundleID = "org.nemo.messenger"
-                // macOS does not accept a version that starts with 0: 0.13.1 becomes 1.13.1.
+                // macOS does not accept a version that starts with 0: 0.13.2 becomes 1.13.2.
                 packageVersion = version.toString().replaceFirst(Regex("^0\\."), "1.")
                 minimumSystemVersion = minMacVersion
                 appCategory = "public.app-category.social-networking"

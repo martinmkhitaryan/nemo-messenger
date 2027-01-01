@@ -1,7 +1,7 @@
 # Nemo Messenger
 
 > All code in this project was written by AI, using
-> Fable 5.1, Sol 5.6, Muse Spark 1.3, Grok 4.6 / 4.7 and Composer 2.5.
+> Fable 5.1, Opus 4.8 / 5.6, Sol 5.6, Muse Spark 1.3, Grok 4.6 / 4.7 and Composer 2.5.
 
 **Status:** Revision 15 (2026-09-28) — v1 specification frozen<br>
 **Document type:** Product requirements and architectural specification<br>

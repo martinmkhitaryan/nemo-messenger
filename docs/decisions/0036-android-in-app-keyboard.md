@@ -43,6 +43,7 @@ Where this differs from the decision above, this part counts.
 - **The price:** a passphrase with signs that Nemo's keyboard does not have (emoji, other alphabets) cannot be typed on the phone. All printable ASCII signs and all letters of the three languages can, and tests check that.
 - **All three languages are always there for the passphrase**, also those turned off in Settings, because Settings are behind it. The language used for it is not stored.
 - **Touched keys light up** as in chats. In 0.13.0 they did not, to hide the passphrase from people who watch. Typing without an answer felt wrong.
+- **The vibration follows Nemo's levels only.** In 0.13.0 and 0.13.1 it was marked as a touch. Android drops those when touch vibration is off for the whole phone, and on some phones in battery saver. The main switch for vibration still counts.
 
 ## Pros
 

@@ -2,6 +2,7 @@ package org.nemo
 
 import android.os.VibrationAttributes
 import android.os.VibrationEffect
+import android.os.Vibrator
 import android.os.VibratorManager
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.ExtractedTextRequest
@@ -12,16 +13,24 @@ import java.io.File
 
 internal actual fun keyboardPrefsFile(): File? = appContext?.let { File(it.filesDir, "keyboard") }
 
-/** As a touch, so the phone's own switch for touch vibration counts here too. */
+/**
+ * Not as a touch: Android drops those when touch vibration is off for the whole phone, and on
+ * some phones in battery saver. Nemo's keyboard has levels of its own.
+ */
 internal actual fun vibrateKey(level: KeyVibration) {
-    val effect = when (level) {
+    val (effect, millis) = when (level) {
         KeyVibration.Off -> return
-        KeyVibration.Light -> VibrationEffect.EFFECT_TICK
-        KeyVibration.Medium -> VibrationEffect.EFFECT_CLICK
-        KeyVibration.Strong -> VibrationEffect.EFFECT_HEAVY_CLICK
+        KeyVibration.Light -> VibrationEffect.EFFECT_TICK to 15L
+        KeyVibration.Medium -> VibrationEffect.EFFECT_CLICK to 25L
+        KeyVibration.Strong -> VibrationEffect.EFFECT_HEAVY_CLICK to 40L
     }
-    appContext?.getSystemService(VibratorManager::class.java)?.defaultVibrator
-        ?.vibrate(VibrationEffect.createPredefined(effect), VibrationAttributes.createForUsage(VibrationAttributes.USAGE_TOUCH))
+    val vibrator = appContext?.getSystemService(VibratorManager::class.java)?.defaultVibrator ?: return
+    // A phone that does not have the effect gets a plain one, so that the levels differ there too.
+    val known = vibrator.areAllEffectsSupported(effect) == Vibrator.VIBRATION_EFFECT_SUPPORT_YES
+    vibrator.vibrate(
+        if (known) VibrationEffect.createPredefined(effect) else VibrationEffect.createOneShot(millis, VibrationEffect.DEFAULT_AMPLITUDE),
+        VibrationAttributes.createForUsage(VibrationAttributes.USAGE_HARDWARE_FEEDBACK),
+    )
 }
 
 /** The same connection that a keyboard app would get, but it stays inside Nemo. */

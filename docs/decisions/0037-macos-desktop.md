@@ -26,7 +26,7 @@ ADR-0026 left macOS out of scope and asks for a new record before any such shell
 
 - Without notarization the first start takes extra steps, which some users will not get through.
 - macOS CI runners add build time to every push.
-- macOS refuses versions that start with 0. The bundle of release 0.13.1 says 1.13.1; the file name has the real version.
+- macOS refuses versions that start with 0. The bundle of release 0.13.2 says 1.13.2; the file name has the real version.
 
 ## Alternatives considered
 

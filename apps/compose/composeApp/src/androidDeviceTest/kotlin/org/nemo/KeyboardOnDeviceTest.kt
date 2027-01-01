@@ -1,5 +1,10 @@
 package org.nemo
 
+import android.os.Process
+import android.os.SystemClock
+import android.os.VibrationAttributes
+import android.os.VibrationEffect
+import android.os.VibratorManager
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.runtime.CompositionLocalProvider
@@ -16,11 +21,13 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 
 /** Nemo's keyboard with the text fields of Android, which are not the ones of a computer. */
 @RunWith(AndroidJUnit4::class)
@@ -92,6 +99,48 @@ class KeyboardOnDeviceTest {
         press("c")
         compose.onNodeWithTag("Confirm").assertTextContains("bc")
     }
+
+    @Test
+    fun keysVibrateWhenTouchVibrationIsOff() {
+        val ctx = InstrumentationRegistry.getInstrumentation().targetContext
+        val vibrator = ctx.getSystemService(VibratorManager::class.java).defaultVibrator
+        assumeTrue(vibrator.hasVibrator())
+        compose.setContent { }
+        val previous = appContext
+        val setting = "system haptic_feedback_enabled"
+        val saved = shell("settings get $setting")
+        appContext = ctx.applicationContext
+        try {
+            shell("settings put $setting 0")
+            val touch = VibrationAttributes.createForUsage(VibrationAttributes.USAGE_TOUCH)
+            waitFor({ "a touch still vibrates: ${lastVibration("TOUCH")}" }) {
+                vibrator.vibrate(VibrationEffect.createOneShot(20, VibrationEffect.DEFAULT_AMPLITUDE), touch)
+                "ignored_for_settings" in lastVibration("TOUCH")
+            }
+            for (level in KeyVibration.entries - KeyVibration.Off) {
+                val before = lastVibration("HARDWARE_FEEDBACK")
+                vibrateKey(level)
+                waitFor({ "$level is not in the log" }) { lastVibration("HARDWARE_FEEDBACK") != before }
+                val now = lastVibration("HARDWARE_FEEDBACK")
+                assertFalse("ignored" in now, "$level: $now")
+            }
+        } finally {
+            shell(if (saved == "null") "settings delete $setting" else "settings put $setting $saved")
+            appContext = previous
+        }
+    }
+
+    private fun waitFor(problem: () -> String, done: () -> Boolean) {
+        val end = SystemClock.uptimeMillis() + 40_000
+        while (!done()) {
+            check(SystemClock.uptimeMillis() < end, problem)
+            SystemClock.sleep(200)
+        }
+    }
+
+    /** The newest line about this app in the phone's own log. Each starts with its time. */
+    private fun lastVibration(usage: String): String = shell("dumpsys vibrator_manager").lines().map { it.trim() }
+        .filter { "usage: $usage " in it && "uid=${Process.myUid()}," in it }.maxOrNull().orEmpty()
 
     private fun keys() = compose.onAllNodesWithContentDescription("Delete").fetchSemanticsNodes()
 
