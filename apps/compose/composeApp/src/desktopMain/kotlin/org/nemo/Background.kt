@@ -118,6 +118,8 @@ internal fun wakeRunning(file: File): Boolean = runCatching {
     Socket().use {
         it.soTimeout = PATIENCE_MS
         it.connect(InetSocketAddress(InetAddress.getLoopbackAddress(), file.readText().trim().toInt()), PATIENCE_MS)
+        // Linux can connect a caller to itself when nobody listens, and it would hear its own hello.
+        if (it.localPort == it.port) return@use false
         it.getOutputStream().write(HELLO)
         it.getInputStream().readNBytes(HELLO.size).contentEquals(HELLO)
     }
@@ -132,6 +134,8 @@ internal fun listenForStarts(file: File, onStart: () -> Unit): ServerSocket {
         while (!door.isClosed) {
             runCatching {
                 door.accept().use {
+                    // Whoever comes while the door closes can still be let in, but nobody is at home.
+                    if (door.isClosed) return@use
                     it.soTimeout = PATIENCE_MS
                     if (!it.getInputStream().readNBytes(HELLO.size).contentEquals(HELLO)) return@use
                     it.getOutputStream().write(HELLO)

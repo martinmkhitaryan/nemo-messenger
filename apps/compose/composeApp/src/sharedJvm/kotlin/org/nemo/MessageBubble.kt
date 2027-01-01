@@ -263,7 +263,7 @@ internal fun MessageBubble(
                     if (menu) {
                         val pillSpot = with(LocalDensity.current) { Offset(28.dp.toPx(), 5.dp.toPx()) }
                         // The keyboard stays open, and there is no room for the menu behind it.
-                        val keyboard = WindowInsets.ime.getBottom(LocalDensity.current)
+                        val keyboard = maxOf(WindowInsets.ime.getBottom(LocalDensity.current), LocalNemoKeyboard.current?.covered ?: 0)
                         BubbleMenu(
                             row = row,
                             mine = mine,

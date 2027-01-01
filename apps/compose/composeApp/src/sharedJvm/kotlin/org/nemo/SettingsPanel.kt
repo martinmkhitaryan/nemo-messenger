@@ -37,6 +37,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.outlined.Contrast
 import androidx.compose.material.icons.outlined.Dns
+import androidx.compose.material.icons.outlined.Keyboard
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material3.Button
@@ -90,7 +91,7 @@ import uniffi.nemo.NemoClient
 
 private const val SHARE_RENEW_MS = 20 * 60 * 1000L
 
-private enum class SettingsPage { Card, Privacy, Appearance, Notifications, Server, Fingerprint }
+private enum class SettingsPage { Card, Privacy, Appearance, Notifications, Server, Fingerprint, Keyboard }
 
 private class PrivacyLevel(val id: String, val name: String, val cost: String)
 
@@ -192,6 +193,8 @@ internal fun SettingsPanel(state: SettingsState, actions: SettingsActions, besid
                 SettingsPage.Server -> SubPage("Home server", toCard) { ServerPage(state, actions) }
 
                 SettingsPage.Fingerprint -> SubPage("Fingerprint", toCard) { FingerprintCard(state.fingerprint) }
+
+                SettingsPage.Keyboard -> SubPage("Keyboard", toCard) { LocalNemoKeyboard.current?.let { KeyboardPage(it) } }
             }
         }
     }
@@ -359,6 +362,9 @@ private fun Tiles(state: SettingsState, beside: Boolean, onPage: (SettingsPage) 
                 WideTile(Icons.Outlined.Notifications, "Notifications", alerts) { onPage(SettingsPage.Notifications) }
             }
             WideTile(Icons.Outlined.Dns, "Home server", hostOf(state.homeUrl)) { onPage(SettingsPage.Server) }
+        }
+        LocalNemoKeyboard.current?.let { keyboard ->
+            WideTile(Icons.Outlined.Keyboard, "Keyboard", keyboard.prefs.style.label) { onPage(SettingsPage.Keyboard) }
         }
     }
 }

@@ -8,6 +8,28 @@ versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 > All code in this project was written by AI, using
 > Fable 5.1, Sol 5.6, Muse Spark 1.3, Grok 4.6 / 4.7 and Composer 2.5.
 
+## [0.13.0] - 2027-01-01
+
+Works together with 0.12.0, 0.11.0 and 0.10.0. The server does not have to be updated.
+
+### Added
+
+- Android: Nemo has its own keyboard, so what you write does not pass through another
+  keyboard app. It always opens for the passphrase, and in chats unless you turn it off in
+  Settings → Keyboard. Other text fields keep the phone's keyboard.
+- The keyboard has English, Armenian and Russian, emoji, three styles, a size, a number row
+  and four levels of vibration. Hold a key for more signs, slide on the space bar to move
+  the cursor, and hold the globe to choose a language or the phone's keyboard.
+- Passphrase fields have a button that shows what you typed.
+
+### Known limits
+
+- Nemo's keyboard has no suggestions, autocorrect or swipe typing.
+- **Scan QR** on Mac, Linux and Windows still opens a picture of the code.
+- Android: installs over 0.12.0, 0.11.0, 0.10.0 and 0.6.0, but not over 0.5.3 and earlier.
+- macOS: the app is not notarized. On the first start, choose **Open Anyway** in
+  **System Settings → Privacy & Security**.
+
 ## [0.12.0] - 2027-01-01
 
 Works together with 0.11.0 and 0.10.0. The server does not have to be updated.
