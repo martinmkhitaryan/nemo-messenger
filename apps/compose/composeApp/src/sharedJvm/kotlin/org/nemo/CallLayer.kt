@@ -118,6 +118,9 @@ internal class CallStage {
     /** The page was put away, so the chats can be used. */
     var small by mutableStateOf(false)
 
+    /** In a wide window: the pictures cover the chats, in place of the card. */
+    var large by mutableStateOf(false)
+
     /** How far the page is on its way into the bar, from 0 to 1. */
     internal val shrink = Animatable(0f)
 
@@ -136,7 +139,7 @@ internal class CallStage {
 
 /** The call as it was, for as long as its picture is still leaving the screen. */
 @Composable
-private fun rememberLast(call: CallScreen?): CallScreen? {
+internal fun rememberLast(call: CallScreen?): CallScreen? {
     val last = remember { arrayOfNulls<CallScreen>(1) }
     if (call != null) last[0] = call
     return last[0]
@@ -147,25 +150,31 @@ private fun rememberLast(call: CallScreen?): CallScreen? {
 internal fun BoxScope.CallLayer(call: CallScreen?, stage: CallStage, detailsOpen: Boolean) {
     val end = if (detailsOpen && stage.width >= THREE_PANES) SIDE_PANE else 0.dp
     val on = call?.isOn == true
+    val pictures = rememberPictures(call)
     LaunchedEffect(call?.id, on) { if (call != null && !on) stage.small = false }
-    PageOverChats(call.takeIf { !stage.wide }, stage)
+    LaunchedEffect(on, pictures.any) { if (!on || !pictures.any) stage.large = false }
+    PageOverChats(call.takeIf { !stage.wide || stage.large }, stage, pictures)
     val last = rememberLast(call)
     AnimatedVisibility(
-        visible = call != null && stage.wide,
+        visible = call != null && stage.wide && !stage.large,
         modifier = Modifier.align(Alignment.TopEnd),
         enter = fadeIn(tween(220)) + slideInVertically(tween(420, easing = TravelEasing)) { -it / 2 } +
             scaleIn(tween(420, easing = TravelEasing), initialScale = 0.92f),
         exit = fadeOut(tween(180)) + slideOutVertically(tween(180)) { -it / 4 },
     ) {
         if (last != null) {
-            CallCard(last, Modifier.statusBarsPadding().padding(start = 14.dp, end = end + 14.dp, top = 14.dp, bottom = 40.dp))
+            val around = Modifier.statusBarsPadding().padding(start = 14.dp, end = end + 14.dp, top = 14.dp, bottom = 40.dp)
+            CallCard(last, around, pictures, onLarge = {
+                stage.small = false
+                stage.large = true
+            })
         }
     }
 }
 
 /** The page, and its way into the bar and back. */
 @Composable
-private fun PageOverChats(call: CallScreen?, stage: CallStage) {
+private fun PageOverChats(call: CallScreen?, stage: CallStage, pictures: CallPictures) {
     val last = rememberLast(call)
     val on = call?.isOn == true
     val visible by animateFloatAsState(if (call != null) 1f else 0f, tween(if (call != null) 220 else 180), label = "call")
@@ -178,7 +187,8 @@ private fun PageOverChats(call: CallScreen?, stage: CallStage) {
         }
     }
     if (last == null || visible == 0f || shrink.value == 1f) return
-    NemoBackHandler(enabled = on && !stage.small) { stage.small = true }
+    fun putAway() = if (stage.wide) stage.large = false else stage.small = true
+    NemoBackHandler(enabled = on && !stage.small) { putAway() }
     Box(
         Modifier
             .fillMaxSize()
@@ -191,13 +201,19 @@ private fun PageOverChats(call: CallScreen?, stage: CallStage) {
                 scaleY = size
             },
     ) {
-        CallPage(last, stage, onSmall = { stage.small = true })
+        CallPage(last, stage, pictures, onSmall = ::putAway)
     }
 }
 
 /** Covers the window: a call that rings, one being made and one that is on. Without [onSmall] it cannot be put away. */
 @Composable
-internal fun CallPage(call: CallScreen, stage: CallStage = remember { CallStage() }, onSmall: (() -> Unit)? = null) {
+internal fun CallPage(
+    call: CallScreen,
+    stage: CallStage = remember { CallStage() },
+    pictures: CallPictures = rememberPictures(call),
+    onSmall: (() -> Unit)? = null,
+) {
+    val over = pictures.theirShape != null
     val shrink = { stage.shrink.value }
     // Takes the keyboard from the message field behind it, or Enter would still send a draft there.
     val focus = remember { FocusRequester() }
@@ -224,50 +240,57 @@ internal fun CallPage(call: CallScreen, stage: CallStage = remember { CallStage(
                 drawRoundRect(lerp(page, pill, p), at.topLeft, at.size, CornerRadius(p * at.height / 2f), alpha = fade)
             },
     ) {
-        CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface) {
+        if (over) TheirPicture(call.name, pictures, leaving)
+        val ink = if (over) Color.White else MaterialTheme.colorScheme.onSurface
+        CompositionLocalProvider(LocalContentColor provides ink, LocalOverPicture provides over) {
             Column(
                 Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Spacer(Modifier.weight(1f))
-                CallFace(
-                    call,
-                    PAGE_FACE,
-                    Modifier
-                        .onGloballyPositioned { stage.pageFace = it }
-                        .graphicsLayer {
-                            val size = lerp(0.8f, 1f, arrive.face.value)
-                            scaleX = size
-                            scaleY = size
-                            translationY = (1f - arrive.face.value) * 30.dp.toPx()
-                        }
-                        .graphicsLayer {
-                            val p = shrink()
-                            val from = stage.inLayer(stage.pageFace)
-                            val to = stage.inLayer(stage.barFace)
-                            if (p > 0f && from != null && to != null) {
-                                val at = lerp(from, to, p)
-                                transformOrigin = TransformOrigin(0f, 0f)
-                                scaleX = at.width / from.width
-                                scaleY = at.height / from.height
-                                translationX = at.left - from.left
-                                translationY = at.top - from.top
+                if (!over) {
+                    Spacer(Modifier.weight(1f))
+                    CallFace(
+                        call,
+                        PAGE_FACE,
+                        Modifier
+                            .onGloballyPositioned { stage.pageFace = it }
+                            .graphicsLayer {
+                                val size = lerp(0.8f, 1f, arrive.face.value)
+                                scaleX = size
+                                scaleY = size
+                                translationY = (1f - arrive.face.value) * 30.dp.toPx()
                             }
-                        },
-                    glow = { 1f - (shrink() * 3f).coerceAtMost(1f) },
-                )
-                Spacer(Modifier.height(26.dp))
+                            .graphicsLayer {
+                                val p = shrink()
+                                val from = stage.inLayer(stage.pageFace)
+                                val to = stage.inLayer(stage.barFace)
+                                if (p > 0f && from != null && to != null) {
+                                    val at = lerp(from, to, p)
+                                    transformOrigin = TransformOrigin(0f, 0f)
+                                    scaleX = at.width / from.width
+                                    scaleY = at.height / from.height
+                                    translationX = at.left - from.left
+                                    translationY = at.top - from.top
+                                }
+                            },
+                        glow = { 1f - (shrink() * 3f).coerceAtMost(1f) },
+                    )
+                    Spacer(Modifier.height(26.dp))
+                }
                 Text(
                     call.name,
-                    leaving,
-                    style = MaterialTheme.typography.headlineMedium,
+                    // Next to the button that puts the page away.
+                    if (over) leaving.padding(horizontal = 40.dp) else leaving,
+                    style = if (over) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineMedium,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Spacer(Modifier.height(6.dp))
-                Text(callStatus(call), leaving, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Spacer(Modifier.weight(2f))
+                Spacer(Modifier.height(if (over) 2.dp else 6.dp))
+                Text(callStatus(call), leaving, color = if (over) ink else MaterialTheme.colorScheme.onSurfaceVariant)
+                Box(Modifier.weight(2f).fillMaxWidth().padding(vertical = 24.dp).then(leaving)) {
+                    OwnPicture(pictures, 150.dp, Modifier.align(Alignment.BottomEnd))
+                }
                 PageButtons(call, arrive, leaving)
                 Spacer(Modifier.height(24.dp))
             }
@@ -277,7 +300,7 @@ internal fun CallPage(call: CallScreen, stage: CallStage = remember { CallStage(
                 enter = fadeIn(tween(180)),
                 exit = fadeOut(tween(180)),
             ) {
-                RoundCallButton(44.dp, "Show the chats", Icons.Filled.ExpandMore, pill, LocalContentColor.current) { onSmall?.invoke() }
+                RoundCallButton(44.dp, "Show the chats", Icons.Filled.ExpandMore, if (over) GLASS else pill, ink) { onSmall?.invoke() }
             }
         }
     }
@@ -329,7 +352,7 @@ private fun PageButtons(call: CallScreen, arrive: Arrival, modifier: Modifier) {
             } else {
                 val muted by call.sound.muted.collectAsState()
                 Labeled(if (hasDevices(call)) "Audio" else "Speaker", size, rising(arrive.left)) { SoundButton(size, call) }
-                Labeled("Camera", size, rising(arrive.left), Modifier.alpha(0.5f)) { CameraButton(size) }
+                Labeled("Camera", size, rising(arrive.left), Modifier.alpha(if (call.canFilm) 1f else 0.5f)) { CameraButton(size, call) }
                 Labeled(if (muted) "Unmute" else "Mute", size, rising(arrive.right)) { MuteButton(size, call) }
                 Labeled(call.endWord, size, rising(arrive.right)) { HangUpButton(size, call.endWord, call) }
             }
@@ -386,32 +409,42 @@ private fun SoundButton(size: Dp, call: CallScreen) {
     val speaker = Icons.AutoMirrored.Filled.VolumeUp
     if (hasDevices(call)) {
         var open by remember { mutableStateOf(false) }
-        val scheme = MaterialTheme.colorScheme
-        RoundCallButton(size, "Audio", used?.icon(speaker) ?: speaker, scheme.surfaceVariant, scheme.onSurface) { open = true }
+        RoundCallButton(size, "Audio", used?.icon(speaker) ?: speaker, quietColor(), LocalContentColor.current) { open = true }
         // A computer looks for its devices when the call starts, which can be a moment after the press.
         if (open && used != null) SoundSheet(call.sound) { open = false }
     } else {
         // Before the call has sound it is not known yet what there is.
         val on = (used?.id ?: wanted) == LOUDSPEAKER
         SwitchButton(size, if (on) "Turn the speaker off" else "Turn the speaker on", speaker, on) {
-            output.wanted.value = if (on) null else LOUDSPEAKER
+            output.wanted.value = if (on) EARPIECE else LOUDSPEAKER
         }
     }
 }
 
-/** Calls have no picture yet, so it cannot be pressed. */
+/** Not before the other side has answered, and not with a version of Nemo that has no pictures. */
+private val CallScreen.canFilm: Boolean get() = isOn && hasVideo
+
 @Composable
-private fun CameraButton(size: Dp) {
-    val scheme = MaterialTheme.colorScheme
-    RoundCallButton(size, "Camera", Icons.Filled.Videocam, scheme.surfaceVariant, scheme.onSurface, enabled = false) {}
+private fun CameraButton(size: Dp, call: CallScreen) {
+    val on by call.video.camera.collectAsState()
+    val turnOn = rememberEnsureCamera { call.video.camera.value = true }
+    SwitchButton(size, if (on) "Turn the camera off" else "Turn the camera on", Icons.Filled.Videocam, on, call.canFilm) {
+        if (on) call.video.camera.value = false else turnOn()
+    }
 }
+
+/** Can be seen on a picture of any colour, and on black. */
+private val GLASS = Color(0xFF4A5058).copy(alpha = 0.65f)
+
+@Composable
+private fun quietColor(): Color = if (LocalOverPicture.current) GLASS else MaterialTheme.colorScheme.surfaceVariant
 
 /** Stands out while it is [on]. */
 @Composable
-private fun SwitchButton(size: Dp, label: String, icon: ImageVector, on: Boolean, onClick: () -> Unit) {
+private fun SwitchButton(size: Dp, label: String, icon: ImageVector, on: Boolean, enabled: Boolean = true, onClick: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
-    val color = if (on) scheme.primary else scheme.surfaceVariant
-    RoundCallButton(size, label, icon, color, if (on) scheme.onPrimary else scheme.onSurface, onClick = onClick)
+    val color = if (on) scheme.primary else quietColor()
+    RoundCallButton(size, label, icon, color, if (on) scheme.onPrimary else LocalContentColor.current, enabled, onClick = onClick)
 }
 
 /** Its receiver shakes now and then. */
@@ -513,11 +546,18 @@ private fun BoxScope.Rings(glow: () -> Float) {
     )
 }
 
-/** A call in a wide window: the chats stay in view and in use. */
+/** A call in a wide window: the chats stay in view and in use. [onLarge] is for a press on its [pictures]. */
 @Composable
-internal fun CallCard(call: CallScreen, modifier: Modifier = Modifier, onOpen: (() -> Unit)? = null) {
+internal fun CallCard(
+    call: CallScreen,
+    modifier: Modifier = Modifier,
+    pictures: CallPictures? = null,
+    onLarge: () -> Unit = {},
+    onOpen: (() -> Unit)? = null,
+) {
     val width = CARD_WIDTH + CARD_BUTTON
-    FloatingCard(call.name, callStatus(call), modifier.widthIn(max = width), onOpen, face = { CallFace(call, CARD_FACE) }) {
+    val top = @Composable { if (pictures?.any == true) CardPicture(call.name, pictures, onLarge) }
+    FloatingCard(call.name, callStatus(call), modifier.widthIn(max = width), onOpen, top, face = { CallFace(call, CARD_FACE) }) {
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             val size = CARD_BUTTON
             if (call.phase == "ringing") {
@@ -525,7 +565,7 @@ internal fun CallCard(call: CallScreen, modifier: Modifier = Modifier, onOpen: (
                 AnswerButton(size, call)
             } else {
                 SoundButton(size, call)
-                CameraButton(size)
+                CameraButton(size, call)
                 MuteButton(size, call)
                 HangUpButton(size, call.endWord, call)
             }
@@ -545,6 +585,7 @@ private fun FloatingCard(
     text: String,
     modifier: Modifier,
     onOpen: (() -> Unit)?,
+    top: @Composable () -> Unit = {},
     face: @Composable () -> Unit,
     buttons: @Composable () -> Unit = {},
 ) {
@@ -555,23 +596,26 @@ private fun FloatingCard(
         contentColor = MaterialTheme.colorScheme.onSurface,
         shadowElevation = 16.dp,
     ) {
-        Row(
-            Modifier.then(if (onOpen != null) Modifier.clickable(onClick = onOpen) else Modifier).padding(16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            face()
-            Column(Modifier.weight(1f)) {
-                Text(
-                    title,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Column {
+            top()
+            Row(
+                Modifier.then(if (onOpen != null) Modifier.clickable(onClick = onOpen) else Modifier).padding(16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                face()
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        title,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                buttons()
             }
-            buttons()
         }
     }
 }

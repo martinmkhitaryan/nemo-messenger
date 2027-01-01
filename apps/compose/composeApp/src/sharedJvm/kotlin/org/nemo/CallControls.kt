@@ -34,6 +34,9 @@ internal data class CallScreen(
     val onHangUp: () -> Unit,
     /** A phone is held to the ear, or its loudspeaker is on. */
     val hasEarpiece: Boolean = isPhone(),
+    val video: CallVideo = CallVideo(),
+    /** Both sides can show pictures. */
+    val hasVideo: Boolean = false,
 ) {
     /** Both sides got through. */
     val isOn: Boolean get() = phase == "live"
@@ -76,6 +79,7 @@ internal fun rememberCallScreen(store: NemoVaultStore, call: CallView, autoAnswe
                 }
             }
         }
+        if (call.video) CameraFeed(store)
         val requestMic = rememberEnsureMic { respond(true) }
         LaunchedEffect(autoAnswer) {
             if (autoAnswer && call.canAnswer()) requestMic()
@@ -90,6 +94,8 @@ internal fun rememberCallScreen(store: NemoVaultStore, call: CallView, autoAnswe
             store.sound,
             onAnswer = requestMic,
             onHangUp = { respond(false) },
+            video = store.video,
+            hasVideo = call.video,
         )
     }
 

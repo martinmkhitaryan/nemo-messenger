@@ -711,6 +711,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_nemo_ffi_checksum_method_nemoclient_fetch_now(
     ): Int
+    external fun uniffi_nemo_ffi_checksum_method_nemoclient_film(
+    ): Int
     external fun uniffi_nemo_ffi_checksum_method_nemoclient_fingerprint(
     ): Int
     external fun uniffi_nemo_ffi_checksum_method_nemoclient_group_member_ids(
@@ -742,6 +744,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_nemo_ffi_checksum_method_nemoclient_privacy_mode(
     ): Int
     external fun uniffi_nemo_ffi_checksum_method_nemoclient_pull_playback_pcm(
+    ): Int
+    external fun uniffi_nemo_ffi_checksum_method_nemoclient_push_camera(
     ): Int
     external fun uniffi_nemo_ffi_checksum_method_nemoclient_push_capture_pcm(
     ): Int
@@ -775,6 +779,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_nemo_ffi_checksum_method_nemoclient_send_text_with_reply(
     ): Int
+    external fun uniffi_nemo_ffi_checksum_method_nemoclient_set_camera(
+    ): Int
     external fun uniffi_nemo_ffi_checksum_method_nemoclient_set_disappear(
     ): Int
     external fun uniffi_nemo_ffi_checksum_method_nemoclient_set_nickname(
@@ -788,6 +794,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_nemo_ffi_checksum_method_nemoclient_try_acked_upto(
     ): Int
     external fun uniffi_nemo_ffi_checksum_method_nemoclient_try_read_upto(
+    ): Int
+    external fun uniffi_nemo_ffi_checksum_method_nemoclient_wait_picture(
     ): Int
     external fun uniffi_nemo_ffi_checksum_method_nemoclient_wait_wakeup(
     ): Int
@@ -861,6 +869,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_nemo_ffi_fn_method_nemoclient_fetch_now(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_nemo_ffi_fn_method_nemoclient_film(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
     external fun uniffi_nemo_ffi_fn_method_nemoclient_fingerprint(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_nemo_ffi_fn_method_nemoclient_group_member_ids(`ptr`: Long,`groupIdHex`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -893,6 +903,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_nemo_ffi_fn_method_nemoclient_pull_playback_pcm(`ptr`: Long,`maxSamples`: Int,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_nemo_ffi_fn_method_nemoclient_push_camera(`ptr`: Long,`picture`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
     external fun uniffi_nemo_ffi_fn_method_nemoclient_push_capture_pcm(`ptr`: Long,`pcm`: RustBuffer.ByValue,`sampleRate`: Int,`channels`: Int,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     external fun uniffi_nemo_ffi_fn_method_nemoclient_react(`ptr`: Long,`convId`: RustBuffer.ByValue,`target`: Long,`emoji`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -925,6 +937,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_nemo_ffi_fn_method_nemoclient_send_text_with_reply(`ptr`: Long,`peerIdHex`: RustBuffer.ByValue,`text`: RustBuffer.ByValue,`replyTo`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_nemo_ffi_fn_method_nemoclient_set_camera(`ptr`: Long,`on`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
     external fun uniffi_nemo_ffi_fn_method_nemoclient_set_disappear(`ptr`: Long,`convId`: RustBuffer.ByValue,`seconds`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_nemo_ffi_fn_method_nemoclient_set_nickname(`ptr`: Long,`identityIdHex`: RustBuffer.ByValue,`nickname`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -938,6 +952,8 @@ internal object UniffiLib {
     external fun uniffi_nemo_ffi_fn_method_nemoclient_try_acked_upto(`ptr`: Long,`convId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_nemo_ffi_fn_method_nemoclient_try_read_upto(`ptr`: Long,`convId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_nemo_ffi_fn_method_nemoclient_wait_picture(`ptr`: Long,`ours`: Byte,`after`: Long,`timeoutMs`: Int,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_nemo_ffi_fn_method_nemoclient_wait_wakeup(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
@@ -1116,6 +1132,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_nemo_ffi_checksum_method_nemoclient_fetch_now() and 0xFFFF) != 28718) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_nemo_ffi_checksum_method_nemoclient_film() and 0xFFFF) != 42708) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_nemo_ffi_checksum_method_nemoclient_fingerprint() and 0xFFFF) != 49053) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1162,6 +1181,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nemo_ffi_checksum_method_nemoclient_pull_playback_pcm() and 0xFFFF) != 29612) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nemo_ffi_checksum_method_nemoclient_push_camera() and 0xFFFF) != 50697) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nemo_ffi_checksum_method_nemoclient_push_capture_pcm() and 0xFFFF) != 46800) {
@@ -1212,6 +1234,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_nemo_ffi_checksum_method_nemoclient_send_text_with_reply() and 0xFFFF) != 48042) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_nemo_ffi_checksum_method_nemoclient_set_camera() and 0xFFFF) != 55996) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_nemo_ffi_checksum_method_nemoclient_set_disappear() and 0xFFFF) != 55493) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1231,6 +1256,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nemo_ffi_checksum_method_nemoclient_try_read_upto() and 0xFFFF) != 15198) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nemo_ffi_checksum_method_nemoclient_wait_picture() and 0xFFFF) != 27186) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nemo_ffi_checksum_method_nemoclient_wait_wakeup() and 0xFFFF) != 37310) {
@@ -1702,6 +1730,12 @@ public interface NemoClientInterface {
     
     fun `fetchNow`(): List<DisplayRow>
     
+    /**
+     * Films with the camera of this computer until it is off again or the call is over, and
+     * waits as long. Without pictures the camera is turned off, and the error says why.
+     */
+    fun `film`()
+    
     fun `fingerprint`(): kotlin.String
     
     fun `groupMemberIds`(`groupIdHex`: kotlin.String): List<kotlin.String>
@@ -1756,6 +1790,11 @@ public interface NemoClientInterface {
     fun `pullPlaybackPcm`(`maxSamples`: kotlin.UInt): kotlin.ByteArray
     
     /**
+     * What our camera sees. Nothing happens with it while the camera is off.
+     */
+    fun `pushCamera`(`picture`: CameraPicture)
+    
+    /**
      * What the microphone recorded: 16-bit samples, little-endian. Bytes and not
      * numbers, because Kotlin gets every number of a list as an object of its own.
      */
@@ -1796,6 +1835,11 @@ public interface NemoClientInterface {
     
     fun `sendTextWithReply`(`peerIdHex`: kotlin.String, `text`: kotlin.String, `replyTo`: kotlin.ULong): DisplayRow
     
+    /**
+     * It is off when a call starts, and off again when the call ends.
+     */
+    fun `setCamera`(`on`: kotlin.Boolean)
+    
     fun `setDisappear`(`convId`: kotlin.String, `seconds`: kotlin.ULong): DisplayRow
     
     /**
@@ -1823,6 +1867,12 @@ public interface NemoClientInterface {
      * Non-blocking `read_upto`, same contract as `try_acked_upto`.
      */
     fun `tryReadUpto`(`convId`: kotlin.String): kotlin.ULong?
+    
+    /**
+     * Waits for a picture of our camera or of theirs that is newer than `after`, at most
+     * `timeout_ms`. The thread waits too, so not for the one that draws.
+     */
+    fun `waitPicture`(`ours`: kotlin.Boolean, `after`: kotlin.ULong, `timeoutMs`: kotlin.UInt): VideoPicture?
     
     fun `waitWakeup`()
     
@@ -2212,6 +2262,23 @@ open class NemoClient: Disposable, AutoCloseable, NemoClientInterface
     
 
     
+    /**
+     * Films with the camera of this computer until it is off again or the call is over, and
+     * waits as long. Without pictures the camera is turned off, and the error says why.
+     */
+    @Throws(FfiException::class)override fun `film`()
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_nemo_ffi_fn_method_nemoclient_film(
+        it,
+        _status)
+}
+    }
+    
+    
+
+    
     @Throws(FfiException::class)override fun `fingerprint`(): kotlin.String {
             return FfiConverterString.lift(
     callWithHandle {
@@ -2463,6 +2530,23 @@ open class NemoClient: Disposable, AutoCloseable, NemoClientInterface
     }
     )
     }
+    
+
+    
+    /**
+     * What our camera sees. Nothing happens with it while the camera is off.
+     */
+    @Throws(FfiException::class)override fun `pushCamera`(`picture`: CameraPicture)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_nemo_ffi_fn_method_nemoclient_push_camera(
+        it,
+        
+        FfiConverterTypeCameraPicture.lower(`picture`),_status)
+}
+    }
+    
     
 
     
@@ -2734,6 +2818,23 @@ open class NemoClient: Disposable, AutoCloseable, NemoClientInterface
     
 
     
+    /**
+     * It is off when a call starts, and off again when the call ends.
+     */
+    @Throws(FfiException::class)override fun `setCamera`(`on`: kotlin.Boolean)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_nemo_ffi_fn_method_nemoclient_set_camera(
+        it,
+        
+        FfiConverterBoolean.lower(`on`),_status)
+}
+    }
+    
+    
+
+    
     @Throws(FfiException::class)override fun `setDisappear`(`convId`: kotlin.String, `seconds`: kotlin.ULong): DisplayRow {
             return FfiConverterTypeDisplayRow.lift(
     callWithHandle {
@@ -2852,6 +2953,27 @@ open class NemoClient: Disposable, AutoCloseable, NemoClientInterface
     
 
     
+    /**
+     * Waits for a picture of our camera or of theirs that is newer than `after`, at most
+     * `timeout_ms`. The thread waits too, so not for the one that draws.
+     */
+    @Throws(FfiException::class)override fun `waitPicture`(`ours`: kotlin.Boolean, `after`: kotlin.ULong, `timeoutMs`: kotlin.UInt): VideoPicture? {
+            return FfiConverterOptionalTypeVideoPicture.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_nemo_ffi_fn_method_nemoclient_wait_picture(
+        it,
+        
+        FfiConverterBoolean.lower(`ours`),
+        FfiConverterULong.lower(`after`),
+        FfiConverterUInt.lower(`timeoutMs`),_status)
+}
+    }
+    )
+    }
+    
+
+    
     @Throws(FfiException::class)override fun `waitWakeup`()
         = 
     callWithHandle {
@@ -2961,6 +3083,11 @@ data class CallView (
     var `phase`: kotlin.String
     , 
     var `expiresAt`: kotlin.ULong
+    , 
+    /**
+     * The other side can show pictures, and the camera can go on.
+     */
+    var `video`: kotlin.Boolean
     
 ){
     
@@ -2981,6 +3108,7 @@ public object FfiConverterTypeCallView: FfiConverterRustBuffer<CallView> {
             FfiConverterString.read(buf),
             FfiConverterString.read(buf),
             FfiConverterULong.read(buf),
+            FfiConverterBoolean.read(buf),
         )
     }
 
@@ -2988,7 +3116,8 @@ public object FfiConverterTypeCallView: FfiConverterRustBuffer<CallView> {
             FfiConverterString.allocationSize(value.`callId`) +
             FfiConverterString.allocationSize(value.`peerId`) +
             FfiConverterString.allocationSize(value.`phase`) +
-            FfiConverterULong.allocationSize(value.`expiresAt`)
+            FfiConverterULong.allocationSize(value.`expiresAt`) +
+            FfiConverterBoolean.allocationSize(value.`video`)
     )
 
     override fun write(value: CallView, buf: ByteBuffer) {
@@ -2996,6 +3125,85 @@ public object FfiConverterTypeCallView: FfiConverterRustBuffer<CallView> {
             FfiConverterString.write(value.`peerId`, buf)
             FfiConverterString.write(value.`phase`, buf)
             FfiConverterULong.write(value.`expiresAt`, buf)
+            FfiConverterBoolean.write(value.`video`, buf)
+    }
+}
+
+
+
+/**
+ * What a camera gives: brightness and two planes of colour with half the width and height, all
+ * from 0 to 255. A stride is the way from one row to the next, a step from one colour to the
+ * next, and `turn` says by how many degrees clockwise it has to be turned to stand upright.
+ */
+data class CameraPicture (
+    var `width`: kotlin.UInt
+    , 
+    var `height`: kotlin.UInt
+    , 
+    var `y`: kotlin.ByteArray
+    , 
+    var `u`: kotlin.ByteArray
+    , 
+    var `v`: kotlin.ByteArray
+    , 
+    var `yStride`: kotlin.UInt
+    , 
+    var `uvStride`: kotlin.UInt
+    , 
+    var `uvStep`: kotlin.UInt
+    , 
+    var `turn`: kotlin.UInt
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeCameraPicture: FfiConverterRustBuffer<CameraPicture> {
+    override fun read(buf: ByteBuffer): CameraPicture {
+        return CameraPicture(
+            FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterByteArray.read(buf),
+            FfiConverterByteArray.read(buf),
+            FfiConverterByteArray.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: CameraPicture) = (
+            FfiConverterUInt.allocationSize(value.`width`) +
+            FfiConverterUInt.allocationSize(value.`height`) +
+            FfiConverterByteArray.allocationSize(value.`y`) +
+            FfiConverterByteArray.allocationSize(value.`u`) +
+            FfiConverterByteArray.allocationSize(value.`v`) +
+            FfiConverterUInt.allocationSize(value.`yStride`) +
+            FfiConverterUInt.allocationSize(value.`uvStride`) +
+            FfiConverterUInt.allocationSize(value.`uvStep`) +
+            FfiConverterUInt.allocationSize(value.`turn`)
+    )
+
+    override fun write(value: CameraPicture, buf: ByteBuffer) {
+            FfiConverterUInt.write(value.`width`, buf)
+            FfiConverterUInt.write(value.`height`, buf)
+            FfiConverterByteArray.write(value.`y`, buf)
+            FfiConverterByteArray.write(value.`u`, buf)
+            FfiConverterByteArray.write(value.`v`, buf)
+            FfiConverterUInt.write(value.`yStride`, buf)
+            FfiConverterUInt.write(value.`uvStride`, buf)
+            FfiConverterUInt.write(value.`uvStep`, buf)
+            FfiConverterUInt.write(value.`turn`, buf)
     }
 }
 
@@ -3407,6 +3615,60 @@ public object FfiConverterTypeGroupViewer: FfiConverterRustBuffer<GroupViewer> {
 
 
 
+/**
+ * One picture to draw, four bytes for every pixel. Without any, that camera is off.
+ */
+data class VideoPicture (
+    /**
+     * Ask for what comes after this one.
+     */
+    var `number`: kotlin.ULong
+    , 
+    var `width`: kotlin.UInt
+    , 
+    var `height`: kotlin.UInt
+    , 
+    var `rgba`: kotlin.ByteArray
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeVideoPicture: FfiConverterRustBuffer<VideoPicture> {
+    override fun read(buf: ByteBuffer): VideoPicture {
+        return VideoPicture(
+            FfiConverterULong.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterByteArray.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: VideoPicture) = (
+            FfiConverterULong.allocationSize(value.`number`) +
+            FfiConverterUInt.allocationSize(value.`width`) +
+            FfiConverterUInt.allocationSize(value.`height`) +
+            FfiConverterByteArray.allocationSize(value.`rgba`)
+    )
+
+    override fun write(value: VideoPicture, buf: ByteBuffer) {
+            FfiConverterULong.write(value.`number`, buf)
+            FfiConverterUInt.write(value.`width`, buf)
+            FfiConverterUInt.write(value.`height`, buf)
+            FfiConverterByteArray.write(value.`rgba`, buf)
+    }
+}
+
+
+
 
 
 sealed class FfiException(message: String): kotlin.Exception(message) {
@@ -3539,6 +3801,38 @@ public object FfiConverterOptionalTypeCallView: FfiConverterRustBuffer<CallView?
         } else {
             buf.put(1)
             FfiConverterTypeCallView.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalTypeVideoPicture: FfiConverterRustBuffer<VideoPicture?> {
+    override fun read(buf: ByteBuffer): VideoPicture? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeVideoPicture.read(buf)
+    }
+
+    override fun allocationSize(value: VideoPicture?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeVideoPicture.allocationSize(value)
+        }
+    }
+
+    override fun write(value: VideoPicture?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeVideoPicture.write(value, buf)
         }
     }
 }

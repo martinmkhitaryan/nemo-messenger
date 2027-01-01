@@ -148,7 +148,9 @@ compose.desktop {
                 infoPlist {
                     extraKeysRawXml = """
                         <key>NSMicrophoneUsageDescription</key>
-                        <string>Nemo uses the microphone for voice calls.</string>
+                        <string>Nemo uses the microphone for calls.</string>
+                        <key>NSCameraUsageDescription</key>
+                        <string>Nemo uses the camera for video calls.</string>
                     """.trimIndent()
                 }
             }

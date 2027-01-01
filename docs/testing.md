@@ -187,6 +187,12 @@ Create / unlock / **Connect** like desktop. Pair with the desktop **Right** pane
 - With a headset or earbuds, and on a computer, **Audio** is there instead. Connect them during the
   call: a phone moves to them at once. Choose the phone's microphone with the sound on the earbuds,
   then put the earbuds away: the call goes on, on the phone.
+- **Camera** works once the other side has answered, if it has 0.15.0 or later. Turn it on and off on
+  both sides, also alone: the picture comes within a second, stands upright when the phone is turned,
+  and the name is back when it is off. The sound moves to the loudspeaker, unless there is a headset.
+- Put Nemo in the background with the camera on: the other side sees the name, and the picture again
+  when Nemo is back.
+- On a wide window, press the picture on the card: it covers the window. The arrow puts it back.
 
 Wipe the vault: uninstall the app, or `adb uninstall org.nemo`.
 

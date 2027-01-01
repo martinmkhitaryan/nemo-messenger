@@ -51,3 +51,6 @@ expect fun rememberScanQr(onText: (String) -> Unit): () -> Unit
 
 @Composable
 expect fun rememberEnsureMic(onReady: () -> Unit): () -> Unit
+
+@Composable
+expect fun rememberEnsureCamera(onReady: () -> Unit): () -> Unit

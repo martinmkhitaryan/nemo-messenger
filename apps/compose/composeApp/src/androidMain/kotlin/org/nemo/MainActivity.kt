@@ -182,21 +182,29 @@ private fun Context.onceUnlocked(ask: () -> Unit) {
 }
 
 @Composable
-actual fun rememberEnsureMic(onReady: () -> Unit): () -> Unit {
+actual fun rememberEnsureMic(onReady: () -> Unit): () -> Unit =
+    rememberEnsure(Manifest.permission.RECORD_AUDIO, "Microphone permission is required for voice calls", onReady)
+
+@Composable
+actual fun rememberEnsureCamera(onReady: () -> Unit): () -> Unit =
+    rememberEnsure(Manifest.permission.CAMERA, "Camera permission is required for video", onReady)
+
+@Composable
+private fun rememberEnsure(permission: String, without: String, onReady: () -> Unit): () -> Unit {
     val ctx = LocalContext.current
     val latest = rememberUpdatedState(onReady)
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) {
             latest.value.invoke()
         } else {
-            Toast.makeText(ctx, "Microphone permission is required for voice calls", Toast.LENGTH_SHORT).show()
+            Toast.makeText(ctx, without, Toast.LENGTH_SHORT).show()
         }
     }
     return remember(launcher) {
         {
-            when (ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO)) {
+            when (ContextCompat.checkSelfPermission(ctx, permission)) {
                 PackageManager.PERMISSION_GRANTED -> latest.value.invoke()
-                else -> ctx.onceUnlocked { launcher.launch(Manifest.permission.RECORD_AUDIO) }
+                else -> ctx.onceUnlocked { launcher.launch(permission) }
             }
         }
     }

@@ -180,6 +180,7 @@ internal class NemoVaultStore(val vaultDir: File, client: NemoClient) {
 
     /** Mute, and how loud the other side is. */
     val sound = CallSound()
+    val video = CallVideo { ours -> this.client.pictures(ours) }
     private val currentDial = MutableStateFlow<Dial?>(null)
 
     /** A call that is still being set up: nobody rings yet and [call] is empty. */
@@ -195,7 +196,7 @@ internal class NemoVaultStore(val vaultDir: File, client: NemoClient) {
             field = value
             expiry?.cancel()
             currentCall.value = null
-            sound.reset()
+            resetCall()
         }
 
     /** The chats are open and messages come in. */
@@ -225,6 +226,33 @@ internal class NemoVaultStore(val vaultDir: File, client: NemoClient) {
     /** Raw deltas from the last fetch, for notification layers to filter. */
     val freshRows = MutableSharedFlow<List<DisplayRow>>(extraBufferCapacity = 64)
 
+    init {
+        scope.launch {
+            var filming: NemoClient? = null
+            video.camera.collect { on ->
+                if (on) filming = this@NemoVaultStore.client
+                val c = filming ?: return@collect
+                sound.output.loud.value = on
+                runCatching { c.setCamera(on) }
+                if (!on) return@collect
+                launch {
+                    try {
+                        film(c)
+                    } catch (e: FfiException) {
+                        video.camera.value = false
+                        problem.value = friendlyErrorMessage(e)
+                    }
+                }
+            }
+        }
+    }
+
+    /** The next call starts with the microphone on and the camera off. */
+    private fun resetCall() {
+        sound.reset()
+        video.camera.value = false
+    }
+
     // Historical invites are not actionable. Refresh from the engine even on
     // empty polls, since expiry can change state without emitting a row.
     suspend fun syncCall(c: NemoClient): Unit = withContext(Dispatchers.IO) {
@@ -250,7 +278,7 @@ internal class NemoVaultStore(val vaultDir: File, client: NemoClient) {
             }
             onCallChanged(c, previous, next)
             // What was pressed while an outgoing call was set up still counts.
-            if (previous?.callId != next?.callId && next?.phase != "calling") sound.reset()
+            if (previous?.callId != next?.callId && next?.phase != "calling") resetCall()
         }
     }
 
@@ -259,7 +287,7 @@ internal class NemoVaultStore(val vaultDir: File, client: NemoClient) {
         val c = client
         val mine = Dial(peerId)
         if (!currentDial.compareAndSet(null, mine)) return
-        if (call.value == null) sound.reset()
+        if (call.value == null) resetCall()
         val wanted = { currentDial.value === mine }
         try {
             // A cancelled call may still be setting up. It has to end first.

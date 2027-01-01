@@ -35,7 +35,7 @@ class CallNotificationTest {
     val compose = createEmptyComposeRule()
 
     private val ctx = InstrumentationRegistry.getInstrumentation().targetContext
-    private val invite = CallView("first", "peer", "ringing", (System.currentTimeMillis() / 1000 + 60).toULong())
+    private val invite = CallView("first", "peer", "ringing", (System.currentTimeMillis() / 1000 + 60).toULong(), false)
 
     private fun Notification.button(label: String): PendingIntent = actions.single { it.title == label }.actionIntent
 

@@ -12,6 +12,9 @@ versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Video calls between two people. **Camera** turns yours on and off during a call. Every call
+  starts without. The other side needs this version too; with an older one it stays a voice
+  call.
 - Mac and Linux: a sound for new messages while Nemo is not in front. Not during a call.
 
 ### Changed
@@ -28,6 +31,11 @@ versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - Android: new messages vibrate. What was set for them in the phone's settings stays, except
   for the vibration.
+
+### Known limits
+
+- Android: the camera pauses while Nemo is not in view.
+- Linux: cameras that only give compressed pictures do not work.
 
 ## [0.14.0] - 2027-01-01
 

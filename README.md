@@ -9,7 +9,7 @@
 **Decision history:** [`docs/decisions/`](docs/decisions/README.md)<br>
 **Protocol specifications:** [`docs/protocol/`](docs/protocol/README.md)<br>
 **v1.1 nice-to-have (group calls):** [`docs/v1.1.md`](docs/v1.1.md)<br>
-**v1.2 later (video, key transparency, group migration, …):** [`docs/v1.2.md`](docs/v1.2.md)<br>
+**v1.2 later (video in group calls, key transparency, group migration, …):** [`docs/v1.2.md`](docs/v1.2.md)<br>
 **Manual live-call check:** [`docs/testing.md`](docs/testing.md)<br>
 **Build and run (home + desktop + Android):** [`deploy/README.md`](deploy/README.md) · [`scripts/`](scripts/)
 **Changelog:** [`CHANGELOG.md`](CHANGELOG.md)
@@ -2242,7 +2242,7 @@ Not required for the first release. Split so later work is not one undifferentia
 
 **v1.1** ([`docs/v1.1.md`](docs/v1.1.md)): group voice calls (SFU + SFrame, section 64.4).
 
-**v1.2** ([`docs/v1.2.md`](docs/v1.2.md)): video; key transparency; group migration; group re-form after a long host outage; anonymous group membership; global or privacy-preserving contact discovery; mixnets / stronger global-observer anonymity; cross-server TURN issuance; desktop delivery while the app is not running; multi-use or long-lived group invite links (v1 invites stay one-time, short-TTL; ADR-0018).
+**v1.2** ([`docs/v1.2.md`](docs/v1.2.md)): video in group calls; key transparency; group migration; group re-form after a long host outage; anonymous group membership; global or privacy-preserving contact discovery; mixnets / stronger global-observer anonymity; cross-server TURN issuance; desktop delivery while the app is not running; multi-use or long-lived group invite links (v1 invites stay one-time, short-TTL; ADR-0018).
 
 **Not a later version** (rejected or out of scope; see [`docs/v1.2.md`](docs/v1.2.md)): mandatory constant-rate for every user; mandatory Tor; server-generated cover as the main privacy strategy; iOS / web; linking two installations as one person.
 
