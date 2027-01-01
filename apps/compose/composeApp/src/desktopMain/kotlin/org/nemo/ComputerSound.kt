@@ -13,6 +13,7 @@ import kotlin.concurrent.thread
 
 private const val DEFAULT = "default"
 private val SYSTEM = SoundDevice(DEFAULT, "System default", SoundPlace.Computer)
+private val ON_MAC = System.getProperty("os.name").startsWith("Mac")
 
 /** The loudspeakers and microphones of this computer. */
 internal interface ComputerSound {
@@ -31,8 +32,15 @@ internal interface ComputerSound {
     }
 }
 
-internal class JavaSound : ComputerSound {
-    override fun outputs() = devices(SourceDataLine::class.java)
+internal class JavaSound(private val bluetooth: (() -> Set<String>?)? = if (ON_MAC) ::bluetoothOfTheMac else null) : ComputerSound {
+    private var known: Pair<List<SoundDevice>, Set<String>>? = null
+
+    /** Java does not say what is connected over Bluetooth. The Mac is asked when the list has changed. */
+    override fun outputs(): List<SoundDevice> {
+        val all = devices(SourceDataLine::class.java)
+        if (known?.first != all) known = bluetooth?.invoke()?.let { all to it }
+        return all.map { if (it.name in known?.second.orEmpty()) it.copy(place = SoundPlace.Headset) else it }
+    }
 
     override fun microphones() = devices(TargetDataLine::class.java)
 
@@ -71,7 +79,7 @@ internal class PulseSound(
 
     fun works(): Boolean = pactl(listOf("info")) != null
 
-    override fun outputs() = devices("sinks")
+    override fun outputs() = devices("sinks").map { if (it.id.startsWith("bluez")) it.copy(place = SoundPlace.Headset) else it }
 
     override fun microphones() = devices("sources")
 
@@ -125,6 +133,14 @@ internal class PulseSound(
         const val MOVE_PAUSE_MILLIS = 100L
     }
 }
+
+private fun bluetoothOfTheMac(): Set<String>? =
+    runPactl(listOf("SPAudioDataType", "-json"), program = "/usr/sbin/system_profiler")?.let(::bluetoothNames)
+
+/** From the list of all sound devices that a Mac gives. */
+internal fun bluetoothNames(json: String): Set<String> = Regex("""\{[^{}]*\}""").findAll(json).map { it.value }
+    .filter { Regex(""""coreaudio_device_transport" : "[a-z_]*bluetooth""") in it }
+    .mapNotNull { Regex(""""_name" : "((?:[^"\\]|\\.)*)"""").find(it)?.groupValues?.get(1)?.replace(Regex("""\\(.)"""), "$1") }.toSet()
 
 /** What it says, or nothing when it is not there, fails or takes too long. */
 internal fun runPactl(args: List<String>, program: String = "pactl"): String? = runCatching {

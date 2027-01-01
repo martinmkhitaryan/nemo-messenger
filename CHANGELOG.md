@@ -16,6 +16,8 @@ versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Mac and Linux: a call is heard on a connected Bluetooth device at first, also when it is
+  connected during the call, and whatever was picked in an earlier call. **Audio** changes it.
 - Android: the keyboard for the passphrase has a number row only when **Number row** is on in
   Settings → Keyboard. It is off at first. Digits are also behind **?123**, or hold a key of
   the first row.
