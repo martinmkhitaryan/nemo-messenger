@@ -79,7 +79,6 @@ internal fun rememberCallScreen(store: NemoVaultStore, call: CallView, autoAnswe
                 }
             }
         }
-        if (call.video) CameraFeed(store)
         val requestMic = rememberEnsureMic { respond(true) }
         LaunchedEffect(autoAnswer) {
             if (autoAnswer && call.canAnswer()) requestMic()
