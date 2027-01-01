@@ -12,6 +12,8 @@ versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Mac and Linux: the voice in calls is no longer cut up. Since 0.11.0 the sound of the
+  microphone came in lumps, and the other side heard silence between them.
 - **Create a new identity** cannot be tapped any more while Nemo unlocks. Doing so deleted the
   account, and after that no account could be created on the device. Devices that are stuck
   like this can create one again.
