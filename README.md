@@ -61,7 +61,7 @@ The choices below are binding for the current design. Each one has a full record
 | HTTP and schema | Client-to-home `/v1` on `0.0.0.0:8787` HTTP behind Caddy TLS; Caddy terminates TLS; CBOR/octet-stream for cards, envelopes, discovery, owner auth and group frames, never JSON there; Postgres DDL from phases 1–5 only. | [ADR-0033](docs/decisions/0033-local-http-api-and-postgres-schema.md) |
 | Local vault | App passphrase (min 8); Argon2id; SQLCipher in `nemo-core`; device secret mixed in (Android Keystore / OS credential store); revocation mnemonic never stored; lost passphrase or lost device secret is a lost identity. | [ADR-0034](docs/decisions/0034-local-vault-passphrase.md) |
 | TURN credentials | Per-call HMAC-SHA1 REST creds from `POST /v1/turn`; username is not identity; no credentials table. | [ADR-0035](docs/decisions/0035-ephemeral-turn-credentials.md) |
-| Android keyboard | In-app keyboard, the only one for the passphrase, and on by default in chats. No learning, no network, no storage of what was typed. | [ADR-0036](docs/decisions/0036-android-in-app-keyboard.md) |
+| Android keyboard | In-app keyboard, the only one for the passphrase, and on by default in all other text fields. No learning, no network, no storage of what was typed. | [ADR-0036](docs/decisions/0036-android-in-app-keyboard.md) |
 
 ## 0.1 Product prohibitions
 
@@ -639,7 +639,7 @@ Procedure:
 
 1. The client registers with Server B, uploads a fresh one-time prekey stock, and obtains a new mailbox capability. KeyPackages are produced later on group accept and travel in-band to the admitting member (ADR-0018).
 2. The client signs a new home-server binding with `seq` higher than the current one and publishes it on Server B (and, if still reachable, on Server A).
-3. **Whenever** Server A observes a `HomeServerBinding` with `seq` higher than the one it stores, it **MUST** drop unused share tokens and the old one-time prekey stock, revoke contact capabilities, and disable that mailbox (ADR-0002). This runs even if A was unreachable during the move and sees the new binding later.
+3. **Whenever** Server A observes a `HomeServerBinding` with `seq` higher than the one it stores, it **MUST** drop unused share tokens and the old one-time prekey stock, revoke contact capabilities, and disable that mailbox (ADR-0002). This runs even if A was unreachable during the move and sees the new binding later. Nothing new is accepted for that mailbox. Mail that arrived before stays until the owner has fetched it or it expires.
 4. The client sends the new binding and new contact capabilities to every contact and group over the existing encrypted sessions.
 5. For each group, the client **MUST** refresh fan-out on the host under its member credential: replace `{delivery_capability, home_server}` (ADR-0017). This is not group migration.
 6. Contacts pin the new `seq`. Anyone who later fetches the old binding from Server A rejects it as stale.
@@ -2759,6 +2759,7 @@ call_end
 * `call_invite` envelopes use the smallest `ttl_bucket` (ADR-0014, about 1 minute) so a stale invite never wakes a device hours later.
 * ICE candidates reveal IP addresses and therefore always travel encrypted.
 * Because an identity is a single installation (ADR-0003), there is no multi-device ring race: exactly one recipient rings.
+* When two identities invite each other at the same time, both keep the call with the lower `call_id`. Whoever sent the other invite cancels it and answers the kept one without ringing.
 
 ## 64.2 1:1 media
 

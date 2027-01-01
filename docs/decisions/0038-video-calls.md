@@ -18,7 +18,9 @@ ADR-0024 has voice only and left video for v1.2, after group calls. A 1:1 call n
 - The voice comes first. The rate of the pictures follows the line, from 120 kbit/s to 1.3 Mbit/s, by the delay, the loss and the amount that arrives. A packet is asked for again at most twice. What is still missing after 350 ms is given up, and a whole picture is asked for.
 - Camera off is said with an empty picture of three bytes, not by silence: the other side then shows the page with the name again.
 - A side without the video track in its offer or answer gets a voice call. This is how versions up to 0.14.0 and newer ones call each other.
-- Android films through CameraX while Nemo is in view, macOS through AVFoundation, Linux through V4L2. Windows has no camera yet, and shows the other side's.
+- Android films through CameraX, macOS through AVFoundation, Linux through V4L2. Windows has no camera yet, and shows the other side's.
+- On Android the service of the call films, so that the camera goes on when someone leaves Nemo. A dark screen is a pause.
+- A webcam on Linux may give one JPEG after the other. Nemo reads them itself (`jpeg.rs`), and only the kind that webcams make. Plain pictures (YUYV) come first, they are less work.
 
 ## Pros
 
@@ -30,7 +32,6 @@ ADR-0024 has voice only and left video for v1.2, after group calls. A 1:1 call n
 - The processor does all the work. Codecs in the hardware would use less battery.
 - The relay carries up to 1.3 Mbit/s more for each camera that is on.
 - The sizes of the packets follow what is filmed, unlike the voice with its constant rate.
-- Linux needs a camera that gives plain pictures (YUYV). Nearly all built-in ones do.
 
 ## Alternatives considered
 
@@ -49,3 +50,4 @@ Rejected: three interfaces with different limits, and a call between two of them
 ## History
 
 - 2027-01-01 — Accepted.
+- 2027-01-01 — The camera goes on outside Nemo on Android, and compressed cameras work on Linux.

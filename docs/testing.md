@@ -134,7 +134,7 @@ On **each** pane:
 3. **Connect to a server** comes next: `https://localhost:8443` → **Connect**. **Not now** skips it; the bar above the chat list and Settings lead back to it.
 4. **+** → **New chat** → **Copy one-time link** (or show the QR). Settings has the same button.
 
-Add the other pane: **+** → **New chat** → **Add by link** → **Paste** with the copied `nemo:1:…` URI (or **Scan QR** and pick a screenshot of the QR). Compare the fingerprint, set a name, **Add**.
+Add the other pane: **+** → **New chat** → **Add by link** → **Paste** with the copied `nemo:1:…` URI (or **Scan QR**: hold the code of a phone in front of the camera, or **Open a picture** with a screenshot of the QR). Compare the fingerprint, set a name, **Add**.
 
 Only the initiator needs the link. It adds one person and works for 30 minutes. After they send, the other pane can reply in the same chat (in-session contact capability). You do **not** need to add Left on Right for text to work both ways.
 
@@ -190,8 +190,8 @@ Create / unlock / **Connect** like desktop. Pair with the desktop **Right** pane
 - **Camera** works once the other side has answered, if it has 0.15.0 or later. Turn it on and off on
   both sides, also alone: the picture comes within a second, stands upright when the phone is turned,
   and the name is back when it is off. The sound moves to the loudspeaker, unless there is a headset.
-- Put Nemo in the background with the camera on: the other side sees the name, and the picture again
-  when Nemo is back.
+- Put Nemo in the background with the camera on: the other side goes on seeing you. Turn the screen
+  off: it sees the name, and the picture again when the screen is on.
 - On a wide window, press the picture on the card: it covers the window. The arrow puts it back.
 
 Wipe the vault: uninstall the app, or `adb uninstall org.nemo`.

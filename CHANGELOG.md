@@ -8,6 +8,51 @@ versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 > All code in this project was written by AI, using
 > Fable 5.1, Opus 4.8 / 5.6, Sol 5.6, Muse Spark 1.3, Grok 4.6 / 4.7 and Composer 2.5.
 
+## [Unreleased]
+
+Works together with 0.15.0, 0.14.0, 0.13.3, 0.13.2, 0.13.1, 0.13.0, 0.12.0, 0.11.0 and 0.10.0.
+Update the server as well: one of the fixes needs it.
+
+### Added
+
+- Mac and Linux: **Scan QR** looks through the camera and reads the code as soon as it is in
+  view. **Open a picture** is still there.
+- Android: Nemo's keyboard is in every text field, also for names, links and server addresses.
+  The setting is now called **Use everywhere**.
+- Android: room below the keys as in Gboard, with an arrow that closes the keyboard and a
+  globe that changes the language. Phones with three buttons at the bottom have them there.
+- Linux: cameras that only give compressed pictures work.
+
+### Changed
+
+- Android: the camera goes on in a call when you leave Nemo. It pauses while the screen is
+  dark.
+- Android: the space bar has the same width everywhere.
+- Android: **Vibration** in Settings → Keyboard says when vibration is off for the whole phone,
+  and opens the setting of the phone.
+- **Other…** for messages that delete themselves is on the page, not in a window.
+- Linux: the package installs `pulseaudio-utils` too, which lists wireless devices.
+
+### Fixed
+
+- A call on a bad connection no longer connects and stays silent.
+- When two people call each other at the same moment, they get one call. Both sides need this
+  version.
+- Mail that arrives while you move to another server comes along. What comes in the very last
+  moment needs this version on the old server too.
+
+### Known limits
+
+- Android: the microphone of wireless earbuds works only while the call is also heard on them.
+- Android: a passphrase with emoji, or with letters that Nemo's keyboard does not have,
+  cannot be typed.
+- Nemo's keyboard has no suggestions, autocorrect or swipe typing.
+- Windows: no camera yet. **Scan QR** opens a picture there.
+- Android: installs over 0.15.0, 0.14.0, 0.13.3, 0.13.2, 0.13.1, 0.13.0, 0.12.0, 0.11.0, 0.10.0
+  and 0.6.0, but not over 0.5.3 and earlier.
+- macOS: the app is not notarized. On the first start, choose **Open Anyway** in
+  **System Settings → Privacy & Security**.
+
 ## [0.15.0] - 2027-01-01
 
 Works together with 0.14.0, 0.13.3, 0.13.2, 0.13.1, 0.13.0, 0.12.0, 0.11.0 and 0.10.0. The

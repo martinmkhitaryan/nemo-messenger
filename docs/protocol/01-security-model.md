@@ -153,7 +153,7 @@ The key stays on the installation. Portability moves mailbox and published mater
 
 1. Register on server B: new mailbox capability, fresh one-time prekey stock.
 2. Sign a `HomeServerBinding` with `seq` higher than the current one; publish on B (and on A if reachable).
-3. **Whenever** a server observes a binding for that identity with `seq` higher than the one it stores, it MUST drop unused share tokens and the old prekey stock, revoke contact capabilities, and disable that mailbox — even if it learns this late ([ADR-0002](../decisions/0002-cryptographic-identity-no-registry.md)).
+3. **Whenever** a server observes a binding for that identity with `seq` higher than the one it stores, it MUST drop unused share tokens and the old prekey stock, revoke contact capabilities, and disable that mailbox — even if it learns this late ([ADR-0002](../decisions/0002-cryptographic-identity-no-registry.md)). Nothing new is accepted for it. Mail that arrived before stays until the owner has fetched it or it expires.
 4. The client sends the new binding and new contact capabilities over existing encrypted sessions.
 5. For each group, refresh fan-out `{delivery_capability, home_server}` under the member credential. This is not group migration (deferred).
 

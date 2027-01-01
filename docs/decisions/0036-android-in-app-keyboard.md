@@ -54,6 +54,13 @@ Where this differs from the decision above, this part counts.
 
 - **The passphrase follows the setting**, which is off at first. English and Russian always had the row there before. Without it, digits are behind `?123`, or a key of the first row is held.
 
+## Amendment 5: every text field
+
+- **All text fields open Nemo's keyboard**: names, links, server addresses and numbers as well as chats. The setting is called **Use everywhere** and is still on at first. What was chosen for chats counts for all. Turned off, the passphrase is the only field left.
+- **Each field gets the keys it needs.** Links have `/` and `.` next to the space bar and always English letters, numbers open the page with the digits.
+- **The room below the keys is that of Gboard**, with an arrow that closes the keyboard and a globe for the language. It is left out where the phone has its own three buttons there, and on a low screen. The space bar is as wide as four letters in every field.
+- **The switch for vibration shows the truth.** It is off while the phone does not vibrate at all, and then opens the setting of the phone.
+
 ## Pros
 
 - Removes one exposure vector: Gboard (or any third-party IME) no longer sees plaintext when the built-in is enabled.
