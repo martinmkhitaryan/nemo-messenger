@@ -3,10 +3,14 @@
 
 uniffi::setup_scaffolding!("nemo");
 
+mod camera;
+
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use camera::NoCamera;
+use nemo_core::video::CameraFrame;
 use nemo_core::{
     classify_binding_gossip, decode, encode, invite_ttl_bucket, mailbox,
     messages_lost, open_group_file, seal_group_file, AppBody, AppHeader, AppMessage,
@@ -171,6 +175,34 @@ pub struct CallView {
     pub peer_id: String,
     pub phase: String,
     pub expires_at: u64,
+    /// The other side can show pictures, and the camera can go on.
+    pub video: bool,
+}
+
+/// What a camera gives: brightness and two planes of colour with half the width and height, all
+/// from 0 to 255. A stride is the way from one row to the next, a step from one colour to the
+/// next, and `turn` says by how many degrees clockwise it has to be turned to stand upright.
+#[derive(uniffi::Record, Clone)]
+pub struct CameraPicture {
+    pub width: u32,
+    pub height: u32,
+    pub y: Vec<u8>,
+    pub u: Vec<u8>,
+    pub v: Vec<u8>,
+    pub y_stride: u32,
+    pub uv_stride: u32,
+    pub uv_step: u32,
+    pub turn: u32,
+}
+
+/// One picture to draw, four bytes for every pixel. Without any, that camera is off.
+#[derive(uniffi::Record, Clone)]
+pub struct VideoPicture {
+    /// Ask for what comes after this one.
+    pub number: u64,
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
 }
 
 /// Far more than a caller has.
@@ -244,6 +276,8 @@ pub struct NemoClient {
     /// The current call, for audio. `inner` stays locked during network
     /// requests, and sound cannot wait for those.
     audio: Mutex<Weak<Call>>,
+    /// Only one can use the camera at a time.
+    filming: Mutex<()>,
 }
 
 fn runtime() -> &'static tokio::runtime::Runtime {
@@ -285,6 +319,8 @@ fn pump_call(call: Arc<Call>) {
             return;
         }
         call.forget_capture();
+        let pictures = Arc::clone(&call);
+        runtime().spawn(async move { pictures.send_pictures().await });
         while !call.is_closed() {
             // A frame can fail while the network is switching.
             if call.send_capture_frames(5).await.is_err() {
@@ -2603,6 +2639,7 @@ impl NemoClient {
                 Some(export.mnemonic),
             ))),
             audio: Mutex::default(),
+            filming: Mutex::default(),
         }))
     }
 
@@ -2630,6 +2667,7 @@ impl NemoClient {
                 Some(export.mnemonic),
             ))),
             audio: Mutex::default(),
+            filming: Mutex::default(),
         }))
     }
 
@@ -2719,6 +2757,7 @@ impl NemoClient {
         let client = Arc::new(Self {
             inner: Arc::new(Mutex::new(inner)),
             audio: Mutex::default(),
+            filming: Mutex::default(),
         });
         spawn_restock(Arc::clone(&client.inner));
         Ok(client)
@@ -4039,6 +4078,7 @@ impl NemoClient {
                 peer_id: peer.clone(),
                 phase: if inner.call_connected { "live" } else { "calling" }.into(),
                 expires_at: if inner.call_connected { 0 } else { inner.dial_deadline },
+                video: inner.call_connected && call.has_video(),
             }));
         }
         let now = now_unix();
@@ -4052,6 +4092,7 @@ impl NemoClient {
                 peer_id: invite.peer.clone(),
                 phase: "ringing".into(),
                 expires_at: invite.expires_at,
+                video: false,
             }))
     }
 
@@ -4091,6 +4132,76 @@ impl NemoClient {
             .into_iter()
             .flat_map(i16::to_le_bytes)
             .collect())
+    }
+
+    /// It is off when a call starts, and off again when the call ends.
+    pub fn set_camera(&self, on: bool) -> Result<(), FfiError> {
+        if let Some(call) = self.audio_call()? {
+            call.set_camera(on);
+        }
+        Ok(())
+    }
+
+    /// Films with the camera of this computer until it is off again or the call is over, and
+    /// waits as long. Without pictures the camera is turned off, and the error says why.
+    pub fn film(&self) -> Result<(), FfiError> {
+        let Some(call) = self.audio_call()? else {
+            return Ok(());
+        };
+        let _one = self.filming.lock().map_err(|_| lock_err())?;
+        camera::film(&call).map_err(|why| {
+            call.set_camera(false);
+            FfiError::Core(
+                match why {
+                    NoCamera::Missing => "No camera was found.",
+                    NoCamera::NotAllowed => {
+                        "Nemo may not use the camera. Allow it in the system settings."
+                    }
+                    NoCamera::Failed => "The camera does not work. Another app may be using it.",
+                }
+                .into(),
+            )
+        })
+    }
+
+    /// What our camera sees. Nothing happens with it while the camera is off.
+    pub fn push_camera(&self, picture: CameraPicture) -> Result<(), FfiError> {
+        if let Some(call) = self.audio_call()? {
+            call.push_camera(&CameraFrame {
+                width: picture.width,
+                height: picture.height,
+                y: &picture.y,
+                u: &picture.u,
+                v: &picture.v,
+                y_stride: picture.y_stride as usize,
+                uv_stride: picture.uv_stride as usize,
+                uv_step: picture.uv_step as usize,
+                turn: picture.turn,
+            });
+        }
+        Ok(())
+    }
+
+    /// Waits for a picture of our camera or of theirs that is newer than `after`, at most
+    /// `timeout_ms`. The thread waits too, so not for the one that draws.
+    pub fn wait_picture(
+        &self,
+        ours: bool,
+        after: u64,
+        timeout_ms: u32,
+    ) -> Result<Option<VideoPicture>, FfiError> {
+        let timeout = std::time::Duration::from_millis(timeout_ms.into());
+        let Some(call) = self.audio_call()? else {
+            return Ok(None);
+        };
+        Ok(call
+            .wait_picture(ours, after, timeout)
+            .map(|(number, picture)| VideoPicture {
+                number,
+                width: picture.as_ref().map_or(0, |p| p.width),
+                height: picture.as_ref().map_or(0, |p| p.height),
+                rgba: picture.map(|p| p.to_rgba()).unwrap_or_default(),
+            }))
     }
 
     pub fn inbox(&self) -> Result<Vec<DisplayRow>, FfiError> {
@@ -6071,6 +6182,43 @@ mod tests {
             alice.push_capture_pcm(vec![0; 1920], 48_000, 1).unwrap();
             alice.pull_playback_pcm(960).unwrap();
         }
+
+        // Pictures go through as well, and the camera is off again when it says so.
+        assert!(alice.call_view().unwrap().unwrap().video);
+        assert!(bob.call_view().unwrap().unwrap().video);
+        let picture = CameraPicture {
+            width: 64,
+            height: 48,
+            y: vec![200; 64 * 48],
+            u: vec![128; 32 * 24],
+            v: vec![128; 32 * 24],
+            y_stride: 64,
+            uv_stride: 32,
+            uv_step: 1,
+            turn: 90,
+        };
+        alice.push_camera(picture.clone()).unwrap();
+        assert!(alice.wait_picture(true, 0, 50).unwrap().is_none());
+        alice.set_camera(true).unwrap();
+        let mut seen = 0;
+        wait_for(20, "a picture", &mut || {
+            alice.push_camera(picture.clone()).unwrap();
+            let Some(shown) = bob.wait_picture(false, seen, 20).unwrap() else {
+                return false;
+            };
+            seen = shown.number;
+            shown.rgba.len() == 48 * 64 * 4 && (shown.width, shown.height) == (48, 64)
+        });
+        let own = alice.wait_picture(true, 0, 0).unwrap().unwrap();
+        assert_eq!((own.width, own.height, &own.rgba[..4]), (48, 64, &[200, 200, 200, 255][..]));
+        alice.set_camera(false).unwrap();
+        wait_for(20, "the camera to be off", &mut || {
+            let shown = bob.wait_picture(false, seen, 20).unwrap();
+            seen = shown.as_ref().map_or(seen, |shown| shown.number);
+            shown.is_some_and(|shown| shown.rgba.is_empty() && shown.width == 0)
+        });
+        // Without the camera on there is nothing to film.
+        alice.film().unwrap();
 
         // Bob's app dies without a word.
         let call = bob.inner.lock().unwrap().live_call.take().unwrap();
