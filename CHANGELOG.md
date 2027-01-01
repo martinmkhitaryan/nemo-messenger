@@ -10,6 +10,10 @@ versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- People you pick for a group get a tick on their picture instead of a checkbox.
+
 ### Fixed
 
 - Someone who was removed from a group can come back with a new invite. Before, they were
