@@ -57,6 +57,18 @@ class CallLinesTest {
     }
 
     @Test
+    fun twoCallsAtOnceHaveOneLine() {
+        val ours = step("invite", 100UL, mine = true)
+        val theirs = ours.copy(emoji = "b".repeat(32), text = "b".repeat(32))
+        val steps = listOf(theirs, step("answer", 101UL, id = theirs.emoji, mine = true), step("end", 111UL, id = theirs.emoji))
+        val rows = mergeDisplayRows(listOf(ours), steps)
+        assertEquals("Call, 10 sec", bubbleText(fold(rows).single()))
+        val shown = mutableListOf(ours)
+        applyIncoming(shown, steps)
+        assertEquals(rows, shown)
+    }
+
+    @Test
     fun anExpiredCallIsOneRow() {
         val rows = listOf("invite", "answer", "end").mapIndexed { i, s ->
             step(s, 100UL + i.toULong()).copy(kind = "expired", hidden = true, text = "")

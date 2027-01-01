@@ -73,7 +73,11 @@ jobs:
           done
       - name: Desktop .deb
         working-directory: apps/compose
-        run: ./gradlew --no-daemon packageDeb
+        run: |
+          ./gradlew --no-daemon packageDeb
+          deps=$(dpkg-deb -f composeApp/build/compose/binaries/main/deb/*.deb Depends)
+          echo "$deps"
+          case "$deps" in *pulseaudio-utils*) ;; *) echo "::error::the package does not ask for pactl"; exit 1 ;; esac
       - name: Server release binary
         run: cargo build --release -p nemo-server
       - name: Keep the test build

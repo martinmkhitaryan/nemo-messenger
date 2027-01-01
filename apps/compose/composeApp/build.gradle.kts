@@ -12,7 +12,7 @@ plugins {
 }
 
 group = "org.nemo"
-version = "0.15.0"
+version = "0.16.0"
 
 val repoRoot = rootProject.projectDir.parentFile.parentFile
 val ffiDebugDir = repoRoot.resolve("target/debug")
@@ -128,7 +128,7 @@ compose.desktop {
             // From `./gradlew suggestRuntimeModules`.
             modules("java.instrument", "jdk.unsupported")
             packageName = if (onMac) "Nemo" else "nemo-messenger"
-            packageVersion = "0.15.0"
+            packageVersion = "0.16.0"
             description = "Nemo Messenger"
             vendor = "Nemo"
             copyright = "Copyright (c) 2026 Martin Mkhitaryan. AGPL-3.0-only."
@@ -139,7 +139,7 @@ compose.desktop {
             }
             macOS {
                 bundleID = "org.nemo.messenger"
-                // macOS does not accept a version that starts with 0: 0.15.0 becomes 1.15.0.
+                // macOS does not accept a version that starts with 0: 0.16.0 becomes 1.16.0.
                 packageVersion = version.toString().replaceFirst(Regex("^0\\."), "1.")
                 minimumSystemVersion = minMacVersion
                 appCategory = "public.app-category.social-networking"
@@ -150,7 +150,7 @@ compose.desktop {
                         <key>NSMicrophoneUsageDescription</key>
                         <string>Nemo uses the microphone for calls.</string>
                         <key>NSCameraUsageDescription</key>
-                        <string>Nemo uses the camera for video calls.</string>
+                        <string>Nemo uses the camera for video calls and to scan codes.</string>
                     """.trimIndent()
                 }
             }
@@ -335,6 +335,10 @@ afterEvaluate {
         // Without this, a change to the engine alone packages the old one again.
         inputs.dir(engineResources).withPropertyName("nemoEngine")
     }
+    // `pactl` lists the wireless devices and moves the sound of a call to them.
+    tasks.withType<org.jetbrains.compose.desktop.application.tasks.AbstractJPackageTask>()
+        .matching { it.name == "packageDeb" || it.name == "packageReleaseDeb" }
+        .configureEach { freeArgs.addAll("--linux-package-deps", "pulseaudio-utils") }
     // `run` needs this task too, but not a release build of the engine.
     tasks.named("prepareAppResources") { mustRunAfter(stageEngine) }
     tasks.matching { it.name.contains("AndroidTest") && it.name.startsWith("connected") }.configureEach {

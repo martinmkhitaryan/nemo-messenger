@@ -315,6 +315,48 @@ async fn interrupted_move_can_be_repeated_and_finishes_later() {
 }
 
 #[tokio::test]
+async fn a_move_takes_the_last_mail_along() {
+    let (_states, [a, b]) = two_homes();
+    let now = now_unix();
+    let text = [7u8; 20];
+    for down in [false, true] {
+        let mut people = Vec::new();
+        for _ in 0..2 {
+            let (inst, _) = Installation::create().unwrap();
+            let (mut person, _) = HomeSession::register(a.clone(), inst, now).await.unwrap();
+            person.set_home_base("http://home-a");
+            person.publish_prekey().await.unwrap();
+            people.push(person);
+        }
+        let (mut bob, mut alice) = (people.pop().unwrap(), people.pop().unwrap());
+        let card = alice.mint_share_card(now).await.unwrap();
+        let cap = alice.mint_contact().await.unwrap();
+        bob.add_contact(&card, cap, now).await.unwrap();
+        bob.send_to_now(&alice.identity_id(), TtlBucket::DEFAULT, &text, now)
+            .await
+            .unwrap();
+
+        // The old home may be the reason for the move, and come back later.
+        if down {
+            a.lose_next("/v1/mailbox/fetch");
+        }
+        alice.rehome(b.clone(), "http://home-b", now).await.unwrap();
+        if down {
+            assert!(alice.take_left().is_empty());
+            alice.maintain_home(now + 3600).await.unwrap();
+        }
+        assert_eq!(alice.snapshot().move_todo, Default::default());
+        let left = alice.take_left();
+        assert_eq!((left.len(), left[0].mail.len()), (1, 1));
+        let from = [bob.identity_id()];
+        let row = &left[0].mail[0].inner;
+        let (_, read) = alice.install.decrypt_incoming(row, &from).await.unwrap();
+        assert_eq!(read, text);
+        left[0].ack(&alice.install).await.unwrap();
+    }
+}
+
+#[tokio::test]
 async fn move_to_a_home_the_group_host_does_not_know_yet() {
     let ([a_state, b_state], [a, b]) = two_homes();
     let now = now_unix();

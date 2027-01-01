@@ -69,7 +69,7 @@ IDs match reading order (foundations first). New records take the next free numb
 | ID | Date | Title | Status |
 | --- | --- | --- | --- |
 | [ADR-0024](0024-voice-call-architecture.md) | 2026-09-19 | Voice call architecture: E2EE signaling, WebRTC media, SFrame keyed from MLS for groups | Accepted |
-| [ADR-0036](0036-android-in-app-keyboard.md) | 2026-10-04 | Android in-app keyboard: always for the passphrase, on by default in chats | Accepted |
+| [ADR-0036](0036-android-in-app-keyboard.md) | 2026-10-04 | Android in-app keyboard: always for the passphrase, on by default in all other fields | Accepted |
 
 ### Product and process
 

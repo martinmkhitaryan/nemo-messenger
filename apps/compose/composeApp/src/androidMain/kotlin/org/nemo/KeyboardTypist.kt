@@ -1,13 +1,26 @@
 package org.nemo
 
+import android.content.Context
+import android.content.Intent
+import android.database.ContentObserver
+import android.os.Handler
+import android.os.Looper
 import android.os.VibrationAttributes
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import android.provider.Settings
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.ExtractedTextRequest
 import android.view.inputmethod.InputConnection
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.PlatformTextInputMethodRequest
 import java.io.File
 
@@ -26,6 +39,25 @@ internal actual fun vibrateKey() {
         VibrationAttributes.createForUsage(VibrationAttributes.USAGE_HARDWARE_FEEDBACK),
     )
 }
+
+@Composable
+internal actual fun rememberPhoneVibration(): PhoneVibration {
+    val ctx = LocalContext.current
+    var on by remember { mutableStateOf(ctx.vibrationIsOn()) }
+    DisposableEffect(ctx) {
+        val watch = object : ContentObserver(Handler(Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) {
+                on = ctx.vibrationIsOn()
+            }
+        }
+        ctx.contentResolver.registerContentObserver(Settings.System.getUriFor(Settings.System.VIBRATE_ON), false, watch)
+        onDispose { ctx.contentResolver.unregisterContentObserver(watch) }
+    }
+    // Only the user can change it, and Android has no page with just this.
+    return PhoneVibration(on) { runCatching { ctx.startActivity(Intent(Settings.ACTION_SOUND_SETTINGS)) } }
+}
+
+private fun Context.vibrationIsOn(): Boolean = Settings.System.getInt(contentResolver, Settings.System.VIBRATE_ON, 1) != 0
 
 /** The same connection that a keyboard app would get, but it stays inside Nemo. */
 @OptIn(ExperimentalComposeUiApi::class)

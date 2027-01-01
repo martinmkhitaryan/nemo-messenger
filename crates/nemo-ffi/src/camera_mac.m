@@ -4,16 +4,21 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-typedef bool (*GoesOn)(void *);
-typedef void (*Frame)(void *, uint32_t, uint32_t, const uint8_t *, const uint8_t *, const uint8_t *,
-                      size_t, size_t, size_t);
+/// Who gets the pictures. The same as `Hooks` in camera.rs.
+struct Viewer {
+    const void *to;
+    bool exact;
+    bool (*looks)(const void *);
+    void (*frame)(const void *, uint32_t, uint32_t, const uint8_t *, const uint8_t *, const uint8_t *,
+                  size_t, size_t, size_t);
+    bool (*packed)(const void *, const uint8_t *, size_t);
+};
 
 enum { ENDED = 0, NO_CAMERA = 1, NOT_ALLOWED = 2, FAILED = 3 };
 
 @interface NemoFrames : NSObject <AVCaptureVideoDataOutputSampleBufferDelegate> {
 @public
-    Frame frame;
-    void *to;
+    const struct Viewer *viewer;
     _Atomic uint64_t count;
 }
 @end
@@ -28,9 +33,10 @@ enum { ENDED = 0, NO_CAMERA = 1, NOT_ALLOWED = 2, FAILED = 3 };
     const uint8_t *y = CVPixelBufferGetBaseAddressOfPlane(image, 0);
     const uint8_t *colour = CVPixelBufferGetBaseAddressOfPlane(image, 1);
     if (y != NULL && colour != NULL) {
-        frame(to, (uint32_t)CVPixelBufferGetWidth(image), (uint32_t)CVPixelBufferGetHeight(image), y,
-              colour, colour + 1, CVPixelBufferGetBytesPerRowOfPlane(image, 0),
-              CVPixelBufferGetBytesPerRowOfPlane(image, 1), 2);
+        viewer->frame(viewer->to, (uint32_t)CVPixelBufferGetWidth(image),
+                      (uint32_t)CVPixelBufferGetHeight(image), y, colour, colour + 1,
+                      CVPixelBufferGetBytesPerRowOfPlane(image, 0),
+                      CVPixelBufferGetBytesPerRowOfPlane(image, 1), 2);
         atomic_fetch_add(&count, 1);
     }
     CVPixelBufferUnlockBaseAddress(image, kCVPixelBufferLock_ReadOnly);
@@ -38,13 +44,13 @@ enum { ENDED = 0, NO_CAMERA = 1, NOT_ALLOWED = 2, FAILED = 3 };
 @end
 
 /// The user is asked once, and may take any time to answer.
-static bool allowed(void *to, GoesOn goes_on) {
+static bool allowed(const struct Viewer *viewer) {
     AVAuthorizationStatus now = [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeVideo];
     if (now == AVAuthorizationStatusNotDetermined) {
         [AVCaptureDevice requestAccessForMediaType:AVMediaTypeVideo
                                  completionHandler:^(__unused BOOL yes){
                                  }];
-        while (now == AVAuthorizationStatusNotDetermined && goes_on(to)) {
+        while (now == AVAuthorizationStatusNotDetermined && viewer->looks(viewer->to)) {
             [NSThread sleepForTimeInterval:0.1];
             now = [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeVideo];
         }
@@ -65,10 +71,10 @@ static void slow_down(AVCaptureDevice *camera) {
     }
 }
 
-int nemo_camera_run(void *to, GoesOn goes_on, Frame frame) {
+int nemo_camera_run(const struct Viewer *viewer) {
     @autoreleasepool {
-        if (!goes_on(to)) return ENDED;
-        if (!allowed(to, goes_on)) return goes_on(to) ? NOT_ALLOWED : ENDED;
+        if (!viewer->looks(viewer->to)) return ENDED;
+        if (!allowed(viewer)) return viewer->looks(viewer->to) ? NOT_ALLOWED : ENDED;
         AVCaptureDevice *camera = [AVCaptureDevice defaultDeviceWithMediaType:AVMediaTypeVideo];
         if (camera == nil) return NO_CAMERA;
         AVCaptureDeviceInput *input = [AVCaptureDeviceInput deviceInputWithDevice:camera error:nil];
@@ -77,8 +83,7 @@ int nemo_camera_run(void *to, GoesOn goes_on, Frame frame) {
         if (input == nil || ![session canAddInput:input] || ![session canAddOutput:output]) return FAILED;
 
         NemoFrames *frames = [[NemoFrames alloc] init];
-        frames->frame = frame;
-        frames->to = to;
+        frames->viewer = viewer;
         dispatch_queue_t queue = dispatch_queue_create("nemo-camera", DISPATCH_QUEUE_SERIAL);
         output.alwaysDiscardsLateVideoFrames = YES;
         output.videoSettings = @{
@@ -87,8 +92,14 @@ int nemo_camera_run(void *to, GoesOn goes_on, Frame frame) {
         [output setSampleBufferDelegate:frames queue:queue];
 
         [session beginConfiguration];
-        if ([session canSetSessionPreset:AVCaptureSessionPreset640x480])
-            session.sessionPreset = AVCaptureSessionPreset640x480;
+        NSArray<AVCaptureSessionPreset> *sizes =
+            viewer->exact ? @[ AVCaptureSessionPreset1920x1080, AVCaptureSessionPreset1280x720 ]
+                          : @[ AVCaptureSessionPreset640x480 ];
+        for (AVCaptureSessionPreset size in sizes) {
+            if (![session canSetSessionPreset:size]) continue;
+            session.sessionPreset = size;
+            break;
+        }
         [session addInput:input];
         [session addOutput:output];
         [session commitConfiguration];
@@ -99,7 +110,7 @@ int nemo_camera_run(void *to, GoesOn goes_on, Frame frame) {
         int result = ENDED;
         uint64_t seen = 0;
         int quiet = 0;
-        while (goes_on(to)) {
+        while (viewer->looks(viewer->to)) {
             [NSThread sleepForTimeInterval:0.05];
             uint64_t now = atomic_load(&frames->count);
             quiet = now == seen ? quiet + 1 : 0;
@@ -111,7 +122,7 @@ int nemo_camera_run(void *to, GoesOn goes_on, Frame frame) {
         }
         [session stopRunning];
         [output setSampleBufferDelegate:nil queue:NULL];
-        // One may still be on its way, and `to` is gone after this.
+        // One may still be on its way, and `viewer` is gone after this.
         dispatch_sync(queue, ^{});
         return result;
     }

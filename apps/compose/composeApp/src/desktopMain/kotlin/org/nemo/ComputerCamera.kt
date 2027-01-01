@@ -19,9 +19,6 @@ internal actual fun pictureOf(width: Int, height: Int, rgba: ByteArray): ImageBi
 
 internal actual fun film(client: NemoClient) = client.film()
 
-@Composable
-internal actual fun CameraFeed(store: NemoVaultStore) = Unit
-
 /** A Mac has a program for it. */
 @Composable
 internal actual fun StayAwake() {

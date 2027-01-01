@@ -302,7 +302,7 @@ internal fun CardButtons(buttons: @Composable () -> Unit) = Layout(buttons) { al
 internal fun CopyLinkButton(enabled: Boolean, onClick: () -> Unit) = CardButton("Copy one-time link", enabled, onClick = onClick)
 
 @Composable
-private fun CardButton(text: String, enabled: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
+internal fun CardButton(text: String, enabled: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
     val ink = LocalNemoPalette.current.cardInk
     Button(
         onClick = onClick,
@@ -581,16 +581,18 @@ private fun ServerPage(state: SettingsState, actions: SettingsActions) {
         ) { Text("Move to another server") }
         return
     }
-    OutlinedTextField(
-        value = address,
-        onValueChange = { address = it },
-        label = { Text("New server address") },
-        placeholder = { Text("https://") },
-        singleLine = true,
-        shape = RoundedCornerShape(14.dp),
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Done),
-        modifier = Modifier.fillMaxWidth(),
-    )
+    NemoKeys(FieldUse.Link) {
+        OutlinedTextField(
+            value = address,
+            onValueChange = { address = it },
+            label = { Text("New server address") },
+            placeholder = { Text("https://") },
+            singleLine = true,
+            shape = RoundedCornerShape(14.dp),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Done),
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
     Hint("You can't go back to the old server.")
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         Button(

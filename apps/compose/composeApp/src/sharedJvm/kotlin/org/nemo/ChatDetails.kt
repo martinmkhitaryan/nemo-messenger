@@ -23,6 +23,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.outlined.Fingerprint
 import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -33,6 +34,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -41,6 +43,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -180,21 +184,23 @@ private fun Nickname(state: ChatDetailsState, actions: ChatDetailsActions) {
     var name by remember(state.id, state.nickname) { mutableStateOf(state.nickname) }
     val changed = name.trim() != state.nickname && !state.busy
     val save = { if (changed) actions.onNickname(name.trim()) }
-    OutlinedTextField(
-        value = name,
-        onValueChange = { name = it },
-        label = { Text("Name") },
-        singleLine = true,
-        shape = RoundedCornerShape(14.dp),
-        trailingIcon = if (changed) {
-            { TextButton(onClick = save) { Text("Save") } }
-        } else {
-            null
-        },
-        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-        keyboardActions = KeyboardActions(onDone = { save() }),
-        modifier = Modifier.fillMaxWidth().testTag("nickname"),
-    )
+    NemoKeys(FieldUse.Name) {
+        OutlinedTextField(
+            value = name,
+            onValueChange = { name = it },
+            label = { Text("Name") },
+            singleLine = true,
+            shape = RoundedCornerShape(14.dp),
+            trailingIcon = if (changed) {
+                { TextButton(onClick = save) { Text("Save") } }
+            } else {
+                null
+            },
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+            keyboardActions = KeyboardActions(onDone = { save() }),
+            modifier = Modifier.fillMaxWidth().testTag("nickname"),
+        )
+    }
 }
 
 internal fun timerChoice(seconds: ULong): String =
@@ -206,40 +212,47 @@ private fun TimerChoices(current: ULong, onPick: (ULong) -> Unit) {
     val own = TIMERS.none { it.first == current }
     SettingsCard {
         Column(Modifier.selectableGroup()) {
-            TIMERS.forEach { (seconds, _) -> Choice(timerChoice(seconds), current == seconds, { onPick(seconds) }) }
-            Choice(if (own) timerChoice(current) else "Other…", own, { custom = true })
+            TIMERS.forEach { (seconds, _) -> Choice(timerChoice(seconds), current == seconds && !custom, { onPick(seconds) }) }
+            Choice(if (own) timerChoice(current) else "Other…", own || custom, { custom = true })
         }
     }
-    if (custom) CustomTimer(onDismiss = { custom = false }, onSet = onPick)
+    if (custom) CustomTimer(onPick)
 }
 
+/** On the page and not in a window of its own, which would cover the keyboard. */
 @Composable
-private fun CustomTimer(onDismiss: () -> Unit, onSet: (ULong) -> Unit) {
+private fun CustomTimer(onSet: (ULong) -> Unit) {
     var count by remember { mutableStateOf("") }
     var unit by remember { mutableStateOf(UNITS[1].first) }
     val seconds = (count.toULongOrNull() ?: 0UL) * unit
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Delete messages after") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                OutlinedTextField(
-                    value = count,
-                    onValueChange = { text -> count = text.filter { it.isDigit() }.take(3) },
-                    label = { Text("Number") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    UNITS.forEach { (size, name) ->
-                        FilterChip(selected = unit == size, onClick = { unit = size }, label = { Text(name) })
-                    }
-                }
+    val set = { if (seconds > 0UL) onSet(seconds) }
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { focus.requestShown() }
+    SettingsCard(padding = 16.dp) {
+        NemoKeys(FieldUse.Number) {
+            OutlinedTextField(
+                value = count,
+                onValueChange = { text -> count = text.filter { it.isDigit() }.take(3) },
+                label = { Text("Number") },
+                singleLine = true,
+                shape = RoundedCornerShape(14.dp),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { set() }),
+                modifier = Modifier.fillMaxWidth().focusRequester(focus).testTag("timer"),
+            )
+        }
+        Row(Modifier.padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            UNITS.forEach { (size, name) ->
+                FilterChip(selected = unit == size, onClick = { unit = size }, label = { Text(name) })
             }
-        },
-        confirmButton = { TextButton(onClick = { onSet(seconds) }, enabled = seconds > 0UL) { Text("Set") } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
-    )
+        }
+        Button(
+            onClick = set,
+            enabled = seconds > 0UL,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+            shape = RoundedCornerShape(14.dp),
+        ) { Text("Set") }
+    }
 }
 
 @Composable

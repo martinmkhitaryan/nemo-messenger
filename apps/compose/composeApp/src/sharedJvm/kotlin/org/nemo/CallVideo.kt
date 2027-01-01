@@ -47,12 +47,8 @@ internal fun NemoClient.pictures(ours: Boolean): Flow<ImageBitmap?> = flow {
 /** Four bytes for every pixel: red, green, blue and 255. */
 internal expect fun pictureOf(width: Int, height: Int, rgba: ByteArray): ImageBitmap
 
-/** Films until the camera is off, on a computer. A phone does it in [CameraFeed]. */
+/** Films until the camera is off, on a computer. On a phone the service of the call does it. */
 internal expect fun film(client: NemoClient)
-
-/** Films while the camera is on and Nemo is in view, on a phone. A computer does it in [film]. */
-@Composable
-internal expect fun CameraFeed(store: NemoVaultStore)
 
 /** The screen does not go dark while this is shown. */
 @Composable

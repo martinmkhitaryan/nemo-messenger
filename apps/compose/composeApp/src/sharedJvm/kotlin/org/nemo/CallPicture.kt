@@ -51,7 +51,7 @@ internal fun pictureIn(box: Size, width: Int, height: Int, fill: Boolean = false
 
 /** Only drawn again for a new picture. [mirrored] is how people know themselves. */
 @Composable
-private fun Picture(name: String, mirrored: Boolean, modifier: Modifier, fill: Boolean = false, picture: () -> ImageBitmap?) {
+internal fun Picture(name: String, mirrored: Boolean, modifier: Modifier, fill: Boolean = false, picture: () -> ImageBitmap?) {
     Canvas(modifier.clipToBounds().semantics { contentDescription = name }) {
         val now = picture() ?: return@Canvas
         val at = pictureIn(size, now.width, now.height, fill)

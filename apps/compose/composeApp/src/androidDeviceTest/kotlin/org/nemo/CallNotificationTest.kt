@@ -13,6 +13,8 @@ import androidx.compose.ui.test.performClick
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
+import androidx.test.runner.lifecycle.Stage
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -138,7 +140,7 @@ class CallNotificationTest {
         }
     }
 
-    /** The emulator has a camera of its own. The other side sees what it films, upright, and only while it is on. */
+    /** The emulator has a camera of its own. The other side sees what it films, upright, also while Nemo is not in view. */
     @Test
     fun theCameraShowsTheOtherSideAPicture() = twoClients { caller, peer, store ->
         InstrumentationRegistry.getInstrumentation().uiAutomation.grantRuntimePermission(ctx.packageName, Manifest.permission.CAMERA)
@@ -177,7 +179,21 @@ class CallNotificationTest {
         compose.onNodeWithContentDescription("Turn the camera on").performClick()
         theySee("a second picture") { it.rgba.isNotEmpty() }
         shell("input keyevent KEYCODE_HOME")
-        theySee("that Nemo is not in view") { it.rgba.isEmpty() }
+        compose.waitUntil(20_000) { !inView() }
+        var before: ULong? = null
+        // More than what was on its way already.
+        theySee("new pictures while Nemo is not in view") {
+            val first = before ?: it.number.also { number -> before = number }
+            it.rgba.isNotEmpty() && it.number > first + 40UL
+        }
+
+        shell("input keyevent KEYCODE_SLEEP")
+        try {
+            theySee("that the screen is off") { it.rgba.isEmpty() }
+        } finally {
+            unlock(ctx.getSystemService(KeyguardManager::class.java))
+        }
+        theySee("a picture when the screen is on again") { it.rgba.isNotEmpty() }
         caller.endCall()
         store.refresh()
         withTimeout(10_000) { store.call.first { it == null } }
@@ -194,6 +210,14 @@ class CallNotificationTest {
             shell("input keyevent KEYCODE_MENU")
         }
         fail("The phone stays locked: $said")
+    }
+
+    private fun inView(): Boolean {
+        var any = false
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            any = ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED).isNotEmpty()
+        }
+        return any
     }
 
     private fun shows(label: String): Boolean =

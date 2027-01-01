@@ -26,8 +26,13 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.platform.LocalView
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import org.nemo.shared.R
 import uniffi.nemo.CallView
@@ -221,8 +226,11 @@ internal class CallActionReceiver : BroadcastReceiver() {
     }
 }
 
-/** Keep Android microphone access and the Hang up action while the user switches apps. */
+/** Keep Android's access to the microphone and the camera, and the Hang up action, while the user switches apps. */
 internal class CallService : Service() {
+    private val scope = MainScope()
+    private var camera: Job? = null
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -235,7 +243,13 @@ internal class CallService : Service() {
             startForeground(ACTIVE_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
             starting.decrementAndGet()
             // Only now: whoever ended the call before this has left it to us.
-            if (store == null || call() == null) stopSelf(startId) else CallAudio.start(this, store.client, store.sound)
+            if (store == null || call() == null) {
+                stopSelf(startId)
+            } else {
+                CallAudio.start(this, store.client, store.sound)
+                camera?.cancel()
+                camera = scope.launch { store.video.camera.collectLatest { on -> if (on) film(store, notification) } }
+            }
         } catch (_: RuntimeException) {
             starting.set(0)
             if (store != null && asked != null) stopFailedCall(applicationContext, store, asked)
@@ -244,7 +258,23 @@ internal class CallService : Service() {
         return START_NOT_STICKY
     }
 
+    /** Goes on outside Nemo, which Android wants to know while Nemo is still in view. A dark screen is a pause. */
+    private suspend fun film(store: NemoVaultStore, notification: Notification) {
+        try {
+            val both = ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
+            startForeground(ACTIVE_ID, notification, both)
+            screenIsOn(this).collectLatest { on -> if (on) filmWithPhone(this, store.client) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("CallService", "Could not open the camera", e)
+            Toast.makeText(this, "Could not open the camera", Toast.LENGTH_SHORT).show()
+            store.video.camera.value = false
+        }
+    }
+
     override fun onDestroy() {
+        scope.cancel()
         CallAudio.stop()
         stopForeground(STOP_FOREGROUND_REMOVE)
         super.onDestroy()

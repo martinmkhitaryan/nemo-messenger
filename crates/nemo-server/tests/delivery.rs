@@ -886,6 +886,21 @@ fn higher_binding_seq_disables_old_mailbox() {
     old.observe_binding(id, &migrated).unwrap();
     assert!(old.mailbox_disabled(id));
     assert!(old.mint_contact_capability(id).is_err());
+    let late = wrap(
+        &old.hpke_public(),
+        cap,
+        TtlBucket::DEFAULT,
+        MessageType::DoubleRatchet,
+        vec![2],
+    );
+    assert!(old.ingest(&late).is_err());
+
+    // What came before the move is still there for its owner, and goes when it has it.
+    let (now, sid) = (old.now, old.server_id());
+    let fetch = || fetch_auth(&sk, id, 0, 10, now, sid);
+    assert_eq!(old.fetch(id, &fetch(), now).unwrap().len(), 1);
+    old.ack(id, &ack_auth(&sk, id, 1, now, sid), now).unwrap();
+    assert!(old.fetch(id, &fetch(), now).unwrap().is_empty());
     let row = old.discovery(id).unwrap();
     assert_eq!(row.binding.seq, 2);
 }

@@ -122,7 +122,7 @@ impl Yuv {
 
 impl CameraFrame<'_> {
     /// Upright and no larger than it is sent. `None` if the planes are shorter than they should be.
-    fn upright(&self) -> Option<Yuv> {
+    pub fn upright(&self) -> Option<Yuv> {
         // Colour has half the size, so the last column of an odd number is left out.
         let (w, h) = (self.width as usize & !1, self.height as usize & !1);
         let end = |stride: usize, step: usize, w: usize, h: usize| {

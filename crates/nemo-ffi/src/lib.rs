@@ -4,12 +4,13 @@
 uniffi::setup_scaffolding!("nemo");
 
 mod camera;
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
+mod jpeg;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use camera::NoCamera;
 use nemo_core::video::CameraFrame;
 use nemo_core::{
     classify_binding_gossip, decode, encode, invite_ttl_bucket, mailbox,
@@ -215,6 +216,22 @@ struct PendingInvite {
     expires_at: u64,
 }
 
+/// Two people called each other at once, and the other side's call is the one that stays.
+#[derive(Clone)]
+struct Crossed {
+    ours: String,
+    theirs: String,
+    answer: CrossedAnswer,
+}
+
+/// What [`NemoClient::answer_crossed_call`] has done. Only after that it may ring.
+#[derive(Clone, Copy, PartialEq)]
+enum CrossedAnswer {
+    Due,
+    UnderWay,
+    Done,
+}
+
 enum ClientState {
     Local(Installation),
     Registered(HomeSession<HttpHome>),
@@ -254,6 +271,9 @@ struct Inner {
     call_peer: Option<String>,
     call_connected: bool,
     dial_deadline: u64,
+    crossed: Option<Crossed>,
+    /// A call that crossed ours and gave way to it. That it is taken back is no missed call.
+    passed_over: Option<String>,
     group_discovery_at: HashMap<[u8; KEY_LEN], u64>,
     /// Peers we already sent a capability intro to (avoid minting a token every send).
     intro_sent: std::collections::HashSet<[u8; KEY_LEN]>,
@@ -1023,6 +1043,8 @@ fn empty_inner(
         call_peer: None,
         call_connected: false,
         dial_deadline: 0,
+        crossed: None,
+        passed_over: None,
         group_discovery_at: HashMap::new(),
         intro_sent: std::collections::HashSet::new(),
         gossip_sent: HashMap::new(),
@@ -1741,7 +1763,58 @@ fn prepare_group_send(inner: &mut Inner, group_id_hex: &str) -> Result<(), FfiEr
 /// Fetch and apply one batch of mailbox rows, save them, then acknowledge them.
 /// The flag is true when the mailbox had nothing more.
 fn fetch_mailbox_rows(inner: &mut Inner) -> Result<(Vec<DisplayRow>, bool), FfiError> {
-    let (new_rows, ack_needed, acks, gossip, ringing) = {
+    let session = inner.registered()?;
+    let last_acked = session.cursor;
+    let _ = block_on(session.pump_cover());
+    let rows = block_on(session.fetch_mailbox())?;
+    if rows.is_empty() {
+        return Ok((Vec::new(), true));
+    }
+    let (new_rows, ack_upto) = take_mail(inner, &rows, last_acked, false)?;
+    // The server deletes acknowledged rows, so the durable copy must exist
+    // first. The saved cursor already skips these rows if the ack is lost,
+    // and the next successful ack covers them.
+    if ack_upto > last_acked {
+        if let Some(ClientState::Registered(session)) = inner.state.as_ref() {
+            let _ = block_on(session.ack());
+        }
+    }
+    Ok((new_rows, false))
+}
+
+/// Mail that was still in a home that we left.
+fn read_left_mail(inner: &mut Inner) -> Result<Vec<DisplayRow>, FfiError> {
+    let mut shown = Vec::new();
+    for mut left in inner.registered()?.take_left() {
+        // The numbers of that home have nothing to do with those of this one.
+        let retries = std::mem::take(&mut inner.mailbox_retries);
+        let mut done = left.mail.first().map_or(0, |row| row.seq.saturating_sub(1));
+        while !left.mail.is_empty() {
+            let before = done;
+            let (rows, upto) = take_mail(inner, &left.mail, done, true)?;
+            shown.extend(rows);
+            done = upto;
+            left.mail.retain(|row| row.seq > done);
+            if done == before {
+                // A message that waits for another one, as in `drain_mailbox_before_move`.
+                std::thread::sleep(std::time::Duration::from_millis(250));
+            }
+        }
+        inner.mailbox_retries = retries;
+        let _ = block_on(left.ack(&inner.registered()?.install));
+    }
+    Ok(shown)
+}
+
+/// Read `rows` and save what they say, with the cursor behind the last one that was read. Mail
+/// of a home that we `left` leaves the cursor alone. Returns what is new, and that last one.
+fn take_mail(
+    inner: &mut Inner,
+    rows: &[nemo_core::MailboxRow],
+    last_acked: u64,
+    left: bool,
+) -> Result<(Vec<DisplayRow>, u64), FfiError> {
+    let (new_rows, ack_upto, acks, gossip, replies) = {
         let Inner {
             state,
             groups,
@@ -1758,6 +1831,8 @@ fn fetch_mailbox_rows(inner: &mut Inner) -> Result<(Vec<DisplayRow>, bool), FfiE
             live_call,
             call_peer,
             call_connected,
+            crossed,
+            passed_over,
             joining,
             mailbox_retries,
             ..
@@ -1768,22 +1843,16 @@ fn fetch_mailbox_rows(inner: &mut Inner) -> Result<(Vec<DisplayRow>, bool), FfiE
             None => return Err(FfiError::Core("busy".into())),
         };
         let self_hex = ids::to_hex(&session.identity_id());
-        let last_acked = session.cursor;
-        let _ = block_on(session.pump_cover());
-        let rows = block_on(session.fetch_mailbox())?;
-        if rows.is_empty() {
-            return Ok((Vec::new(), true));
-        }
         {
             let contacts: Vec<_> = session.contacts.keys().copied().collect();
             let mut new_rows = Vec::new();
             if let Some(first) = rows.first() {
-                if messages_lost(last_acked, first.seq) {
+                if !left && messages_lost(last_acked, first.seq) {
                     new_rows.push(lost_marker(inbox, next_seq));
                 }
             }
             let mut ack_upto = last_acked;
-            for row in &rows {
+            for row in rows {
                 match apply_group_mailbox_row(
                     session,
                     groups,
@@ -1808,7 +1877,10 @@ fn fetch_mailbox_rows(inner: &mut Inner) -> Result<(Vec<DisplayRow>, bool), FfiE
                         *n = n.saturating_add(1);
                         if *n >= MAILBOX_MLS_RETRIES {
                             mailbox_retries.remove(&row.seq);
-                            new_rows.push(lost_marker(inbox, next_seq));
+                            // It may have been read before we left.
+                            if !left {
+                                new_rows.push(lost_marker(inbox, next_seq));
+                            }
                             ack_upto = row.seq;
                         } else {
                             break;
@@ -1821,12 +1893,12 @@ fn fetch_mailbox_rows(inner: &mut Inner) -> Result<(Vec<DisplayRow>, bool), FfiE
             // outrun the inbox rows this fetch is saving.
             let mut gossip: Vec<[u8; KEY_LEN]> = Vec::new();
             let mut acks: HashMap<[u8; KEY_LEN], u64> = HashMap::new();
-            // FFI-RING: ringing replies to call invites are collected here and
+            // FFI-RING: replies to call invites are collected here and
             // sent only after the batch persist below (in send_acks_and_gossip),
             // like acks/gossip — a send's persist_home must not make the ratchet
             // durable ahead of inbox rows this fetch has not saved yet (B1).
-            let mut ringing: Vec<([u8; 16], String)> = Vec::new();
-            for row in &rows {
+            let mut replies: Vec<(String, AppBody)> = Vec::new();
+            for row in rows {
                 if row.seq > ack_upto {
                     continue;
                 }
@@ -2071,7 +2143,19 @@ fn fetch_mailbox_rows(inner: &mut Inner) -> Result<(Vec<DisplayRow>, bool), FfiE
                         }) => {
                             let hex = ids::to_hex(&call_id);
                             let peer_hex = ids::to_hex(&peer);
-                            if expires_at > now_unix() && session.calls_allowed() {
+                            let rings = expires_at > now_unix() && session.calls_allowed();
+                            // Both called each other at once. Both sides keep the call with
+                            // the lower id, and its callee answers it without ringing.
+                            let ours = live_call
+                                .as_ref()
+                                .filter(|call| rings && !*call_connected && !call.is_closed())
+                                .filter(|_| call_peer.as_ref() == Some(&peer_hex))
+                                .map(|call| call.call_id());
+                            if ours.is_some_and(|ours| ours < call_id) {
+                                *passed_over = Some(hex);
+                                continue;
+                            }
+                            if rings {
                                 pending_invites.insert(
                                     hex.clone(),
                                     PendingInvite {
@@ -2085,11 +2169,37 @@ fn fetch_mailbox_rows(inner: &mut Inner) -> Result<(Vec<DisplayRow>, bool), FfiE
                                         expires_at,
                                     },
                                 );
-                                // FFI-RING: defer the ringing reply past the
+                                // FFI-RING: defer the reply past the
                                 // batch persist (sent from send_acks_and_gossip),
                                 // so a crash cannot leave the ratchet durable past
                                 // inbox rows this fetch has not yet saved.
-                                ringing.push((call_id, peer_hex.clone()));
+                                let reply = match ours {
+                                    Some(ours) => AppBody::CallCancel { call_id: ours },
+                                    None => AppBody::CallRinging { call_id },
+                                };
+                                replies.push((peer_hex.clone(), reply));
+                            }
+                            if let Some(ours) = ours {
+                                if let Some(call) = live_call.take() {
+                                    let _ = block_on(call.close());
+                                }
+                                *call_peer = None;
+                                let ours = ids::to_hex(&ours);
+                                // The chat has one line for the two calls: ours, which is theirs now.
+                                let line = inbox.iter_mut().rev().find(|row| {
+                                    row.kind == "call_invite" && row.emoji == ours
+                                });
+                                if let Some(row) = line {
+                                    row.emoji.clone_from(&hex);
+                                    row.text.clone_from(&hex);
+                                    new_rows.push(row.clone());
+                                }
+                                *crossed = Some(Crossed {
+                                    ours,
+                                    theirs: hex,
+                                    answer: CrossedAnswer::Due,
+                                });
+                                continue;
                             }
                             new_rows.push(push_control(
                                 inbox,
@@ -2210,6 +2320,10 @@ fn fetch_mailbox_rows(inner: &mut Inner) -> Result<(Vec<DisplayRow>, bool), FfiE
                             header,
                             body: AppBody::CallCancel { call_id },
                         }) => {
+                            if passed_over.as_ref() == Some(&ids::to_hex(&call_id)) {
+                                *passed_over = None;
+                                continue;
+                            }
                             finish_matching_call(
                                 &ids::to_hex(&peer), &call_id, pending_invites,
                                 live_call, call_peer, call_connected,
@@ -2259,8 +2373,10 @@ fn fetch_mailbox_rows(inner: &mut Inner) -> Result<(Vec<DisplayRow>, bool), FfiE
             // inbox rows and this advanced cursor together, atomically. No send
             // runs inside the decrypt loop any more — acks, gossip and ringing
             // replies are all deferred past the persist below.
-            session.cursor = ack_upto;
-            (new_rows, ack_upto > last_acked, acks, gossip, ringing)
+            if !left {
+                session.cursor = ack_upto;
+            }
+            (new_rows, ack_upto, acks, gossip, replies)
         }
     };
     persist(inner)?;
@@ -2268,16 +2384,8 @@ fn fetch_mailbox_rows(inner: &mut Inner) -> Result<(Vec<DisplayRow>, bool), FfiE
     // send acks/gossip — each snapshots the home cursor via persist_home, so
     // doing it before the persist above could store a cursor ahead of rows a
     // crash would then drop.
-    send_acks_and_gossip(inner, acks, gossip, ringing);
-    // The server deletes acknowledged rows, so the durable copy must exist
-    // first. The saved cursor already skips these rows if the ack is lost,
-    // and the next successful ack covers them.
-    if ack_needed {
-        if let Some(ClientState::Registered(session)) = inner.state.as_ref() {
-            let _ = block_on(session.ack());
-        }
-    }
-    Ok((new_rows, false))
+    send_acks_and_gossip(inner, acks, gossip, replies);
+    Ok((new_rows, ack_upto))
 }
 
 /// Best-effort. Each send saves the advanced ratchet before it posts.
@@ -2285,7 +2393,7 @@ fn send_acks_and_gossip(
     inner: &mut Inner,
     acks: HashMap<[u8; KEY_LEN], u64>,
     gossip: Vec<[u8; KEY_LEN]>,
-    ringing: Vec<([u8; 16], String)>,
+    replies: Vec<(String, AppBody)>,
 ) {
     let Inner {
         state,
@@ -2300,17 +2408,17 @@ fn send_acks_and_gossip(
         return;
     };
     let now = now_unix();
-    // FFI-RING: ringing replies to call invites, deferred here from the decrypt
+    // FFI-RING: replies to call invites, deferred here from the decrypt
     // loop so the batch's ratchet, cursor and inbox commit atomically first.
     // Calls are latency-sensitive, so send these before acks/gossip.
-    for (call_id, peer_hex) in ringing {
+    for (peer_hex, body) in replies {
         let _ = emit_call(
             session,
             inbox,
             next_seq,
             peer_hex,
-            AppBody::CallRinging { call_id },
-            "call_ringing",
+            body,
+            "call_reply",
             now,
             vault.as_ref(),
             false,
@@ -2401,22 +2509,22 @@ fn idle_maintenance(inner: &mut Inner) -> Vec<DisplayRow> {
     for group_id in group_ids {
         let _ = maintain_group(inner, &group_id, &revoked);
     }
-    newly
-        .iter()
-        .map(|id| {
-            push_control(
-                &mut inner.inbox,
-                &mut inner.next_seq,
-                ids::to_hex(id),
-                0,
-                now,
-                "revoked",
-                String::new(),
-                0,
-                false,
-            )
-        })
-        .collect()
+    // A home that was down when we left it may be back, with mail.
+    let mut rows = read_left_mail(inner).unwrap_or_default();
+    rows.extend(newly.iter().map(|id| {
+        push_control(
+            &mut inner.inbox,
+            &mut inner.next_seq,
+            ids::to_hex(id),
+            0,
+            now,
+            "revoked",
+            String::new(),
+            0,
+            false,
+        )
+    }));
+    rows
 }
 
 fn maintain_group(
@@ -2914,7 +3022,11 @@ impl NemoClient {
                             }
                         }
                         inner.state = Some(ClientState::Registered(session));
+                        inner.mailbox_retries.clear();
                         persist(&inner)?;
+                        // What came in while we moved.
+                        let rows = read_left_mail(&mut inner)?;
+                        inner.fresh.extend(rows);
                         let _ = restock(&mut inner, SYNC_PREKEY_STOCK);
                         {
                             let Inner {
@@ -3881,6 +3993,17 @@ impl NemoClient {
             let _ = block_on(call.close());
             return Err(CoreError::CallsUnavailable.into());
         }
+        // They called us in the meantime, so the two of us want to talk.
+        let theirs = inner
+            .pending_invites
+            .iter()
+            .find(|(_, invite)| invite.peer == peer_id_hex && invite.expires_at > now)
+            .map(|(id, _)| id.clone());
+        if let Some(theirs) = theirs {
+            drop(inner);
+            let _ = block_on(call.close());
+            return self.answer_call(theirs);
+        }
         let expires_at = now + 60;
         let seq = bump_seq(&mut inner.next_seq, &peer_id_hex);
         let ptext = encode(&AppMessage {
@@ -4019,6 +4142,27 @@ impl NemoClient {
         ))
     }
 
+    /// Two people called each other at once: answer the call that stays, without ringing.
+    /// For after every [`fetch_now`](Self::fetch_now). If it cannot be answered, it rings.
+    pub fn answer_crossed_call(&self) -> Result<Option<DisplayRow>, FfiError> {
+        let theirs = {
+            let mut inner = self.inner.lock().map_err(|_| lock_err())?;
+            match inner.crossed.as_mut() {
+                Some(crossed) if crossed.answer == CrossedAnswer::Due => {
+                    crossed.answer = CrossedAnswer::UnderWay;
+                    crossed.theirs.clone()
+                }
+                _ => return Ok(None),
+            }
+        };
+        let answered = self.answer_call(theirs.clone());
+        let mut inner = self.inner.lock().map_err(|_| lock_err())?;
+        if let Some(crossed) = inner.crossed.as_mut().filter(|c| c.theirs == theirs) {
+            crossed.answer = CrossedAnswer::Done;
+        }
+        answered.map(Some)
+    }
+
     pub fn reject_call(&self, call_id_hex: String) -> Result<DisplayRow, FfiError> {
         let mut inner = self.inner.lock().map_err(|_| lock_err())?;
         let pending = inner
@@ -4053,6 +4197,21 @@ impl NemoClient {
             let _ = block_on(call.close());
         }
         let mut inner = self.inner.lock().map_err(|_| lock_err())?;
+        // The app may not know yet that another call took the place of this one.
+        let crossed = inner
+            .crossed
+            .clone()
+            .filter(|crossed| [&crossed.ours, &crossed.theirs].contains(&&call_id_hex));
+        if let Some(crossed) = crossed {
+            if inner.pending_invites.contains_key(&crossed.theirs) {
+                drop(inner);
+                return self.reject_call(crossed.theirs);
+            }
+            if crossed.ours == call_id_hex {
+                drop(inner);
+                return self.end_call_by_id(crossed.theirs);
+            }
+        }
         if !inner.live_call.as_ref().is_some_and(ours) {
             // Whoever had the lock saw that the call is over, and has told the other side.
             let ended = inner.inbox.iter().rev().find(|r| {
@@ -4082,15 +4241,17 @@ impl NemoClient {
             }));
         }
         let now = now_unix();
+        let crossed = inner.crossed.as_ref().filter(|c| c.answer != CrossedAnswer::Done);
+        let quiet = |id: &String| crossed.is_some_and(|c| c.theirs == *id);
         Ok(inner
             .pending_invites
             .iter()
             .filter(|(_, invite)| invite.expires_at > now)
-            .min_by_key(|(id, invite)| (invite.expires_at, *id))
+            .min_by_key(|(id, invite)| (!quiet(id), invite.expires_at, *id))
             .map(|(id, invite)| CallView {
                 call_id: id.clone(),
                 peer_id: invite.peer.clone(),
-                phase: "ringing".into(),
+                phase: if quiet(id) { "calling" } else { "ringing" }.into(),
                 expires_at: invite.expires_at,
                 video: false,
             }))
@@ -4149,18 +4310,9 @@ impl NemoClient {
             return Ok(());
         };
         let _one = self.filming.lock().map_err(|_| lock_err())?;
-        camera::film(&call).map_err(|why| {
+        camera::film(&*call).map_err(|why| {
             call.set_camera(false);
-            FfiError::Core(
-                match why {
-                    NoCamera::Missing => "No camera was found.",
-                    NoCamera::NotAllowed => {
-                        "Nemo may not use the camera. Allow it in the system settings."
-                    }
-                    NoCamera::Failed => "The camera does not work. Another app may be using it.",
-                }
-                .into(),
-            )
+            why.into()
         })
     }
 
@@ -5026,6 +5178,39 @@ mod tests {
         bob.send_text(peer, "hi".into()).unwrap();
         assert!(again.fetch_now().unwrap().iter().any(|r| r.text == "hi"));
         for d in [dir, bob_dir] {
+            let _ = fs::remove_dir_all(d);
+        }
+    }
+
+    #[test]
+    fn what_is_sent_during_a_move_arrives() {
+        let (a_base, a_state) = serve_home_state();
+        let (b_base, b_state) = serve_home_state();
+        pin_servers(&a_state, &b_state);
+        let dirs = ["a", "b"].map(|n| temp_dir(&format!("nemo-ffi-during-{n}")));
+        let [alice, bob] = [0, 1].map(|i| client_at(&dirs[i]));
+        alice.register(a_base.clone()).unwrap();
+        bob.register(a_base).unwrap();
+        let peer = bob
+            .add_contact(alice.mint_share_uri().unwrap(), "A".into())
+            .unwrap();
+        bob.send_text(peer.clone(), "before".into()).unwrap();
+        // The new home takes its time, and by then the old one has been emptied.
+        let slow = block_on(Arc::clone(&b_state.home).lock_owned());
+        let moving = {
+            let alice = Arc::clone(&alice);
+            std::thread::spawn(move || alice.register(b_base))
+        };
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        for n in 0..3 {
+            bob.send_text(peer.clone(), format!("during {n}")).unwrap();
+        }
+        drop(slow);
+        moving.join().unwrap().unwrap();
+        let rows = alice.fetch_now().unwrap();
+        let shown: Vec<_> = rows.iter().map(|r| r.text.as_str()).collect();
+        assert_eq!(shown, ["before", "during 0", "during 1", "during 2"]);
+        for d in dirs {
             let _ = fs::remove_dir_all(d);
         }
     }
@@ -6230,6 +6415,90 @@ mod tests {
         });
         assert!(alice.call_view().unwrap().is_none());
         assert!(alice.audio_call().unwrap().is_none());
+        cleanup(dirs);
+    }
+
+    /// Needs a relay, like the test above.
+    #[test]
+    fn two_who_call_each_other_at_once_get_one_call() {
+        if std::env::var("NEMO_TEST_TURN").is_err() {
+            eprintln!("skip relay call test: NEMO_TEST_TURN is not set");
+            return;
+        }
+        let (_server, [alice, bob], [alice_id, bob_id], dirs) = friends("crossed");
+        // Both have called, and neither has heard of it. The one whose call stays comes first.
+        let cross = || {
+            let hers = alice.start_call(bob_id.clone()).unwrap().text;
+            let his = bob.start_call(alice_id.clone()).unwrap().text;
+            if hers < his {
+                ([&alice, &bob], [hers, his])
+            } else {
+                ([&bob, &alice], [his, hers])
+            }
+        };
+        let view = |client: &NemoClient| client.call_view().unwrap().map(|v| (v.phase, v.call_id));
+        let calling = |id: &String| Some(("calling".to_string(), id.clone()));
+        let lines = |client: &NemoClient, id: &String| {
+            let rows = client.inbox().unwrap().into_iter();
+            rows.filter(|r| r.emoji == *id).map(|r| r.kind).collect::<Vec<_>>()
+        };
+
+        let ([stays, gives_way], [id, other]) = cross();
+        assert!(stays.fetch_now().unwrap().is_empty());
+        assert_eq!(view(stays), calling(&id));
+        assert!(stays.answer_crossed_call().unwrap().is_none());
+        // No ringing on the other side, and its chat still has one line.
+        let changed = gives_way.fetch_now().unwrap();
+        assert_eq!(changed.len(), 1);
+        assert!(changed[0].outgoing && changed[0].emoji == id);
+        assert_eq!(view(gives_way), calling(&id));
+        let answer = gives_way.answer_crossed_call().unwrap().unwrap();
+        assert_eq!((answer.kind.as_str(), &answer.text), ("call_answer", &id));
+        assert!(gives_way.answer_crossed_call().unwrap().is_none());
+        let rows = stays.fetch_now().unwrap();
+        assert_eq!(rows.iter().map(|r| r.kind.as_str()).collect::<Vec<_>>(), ["call_answer"]);
+        for client in [stays, gives_way] {
+            assert_eq!(view(client), Some(("live".into(), id.clone())));
+            assert!(lines(client, &other).is_empty());
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            while client.received_rtp().unwrap() == 0 {
+                assert!(std::time::Instant::now() < end, "no audio");
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+        }
+        // Its app may still know only the call that it started.
+        gives_way.end_call_by_id(other).unwrap();
+        stays.fetch_now().unwrap();
+        assert!(view(stays).is_none() && view(gives_way).is_none());
+        for client in [stays, gives_way] {
+            assert_eq!(lines(client, &id), ["call_invite", "call_answer", "call_end"]);
+        }
+
+        // Hung up before the other call was answered.
+        let ([stays, gives_way], [_, other]) = cross();
+        gives_way.fetch_now().unwrap();
+        assert_eq!(gives_way.end_call_by_id(other).unwrap().kind, "call_reject");
+        assert!(gives_way.answer_crossed_call().is_err());
+        stays.fetch_now().unwrap();
+        assert!(view(stays).is_none() && view(gives_way).is_none());
+
+        // The one whose call stays hangs up before the other one hears of anything.
+        let ([stays, gives_way], [_, _]) = cross();
+        stays.end_call().unwrap();
+        gives_way.fetch_now().unwrap();
+        stays.fetch_now().unwrap();
+        assert!(gives_way.answer_crossed_call().is_err());
+        assert!(view(stays).is_none() && view(gives_way).is_none());
+
+        // It rings already, and then the button for a call of one's own is pressed.
+        let hers = alice.start_call(bob_id.clone()).unwrap().text;
+        bob.fetch_now().unwrap();
+        assert_eq!(view(&bob), Some(("ringing".into(), hers.clone())));
+        let answer = bob.start_call(alice_id.clone()).unwrap();
+        assert_eq!((answer.kind.as_str(), &answer.text), ("call_answer", &hers));
+        alice.fetch_now().unwrap();
+        assert_eq!(view(&alice), Some(("live".into(), hers)));
+        alice.end_call().unwrap();
         cleanup(dirs);
     }
 

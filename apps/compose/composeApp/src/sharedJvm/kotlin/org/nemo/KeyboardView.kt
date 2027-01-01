@@ -30,6 +30,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.KeyboardReturn
 import androidx.compose.material.icons.automirrored.outlined.Backspace
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.EmojiEmotions
 import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material3.Icon
@@ -53,6 +54,7 @@ import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.FocusManager
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
@@ -69,7 +71,9 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.InterceptPlatformTextInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.PlatformTextInputInterceptor
+import androidx.compose.ui.platform.SoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -94,6 +98,13 @@ private const val LEFT_MS = 80L
 
 /** More of the screen is never covered, also when the phone is turned or the keys are large. */
 private const val MOST_OF_SCREEN = 0.5f
+
+/** From the lowest keys to the edge of the screen, as in Gboard. Less where the screen is low. */
+private val BELOW_KEYS = 60.dp
+private const val BELOW_KEYS_SHARE = 0.19f
+
+/** The lowest part of that, where Android has an arrow and a globe for other keyboards. */
+private val EDGE = 48.dp
 
 /** Null where Nemo has no keyboard of its own. */
 internal val LocalNemoKeyboard = staticCompositionLocalOf<NemoKeyboard?> { null }
@@ -172,6 +183,7 @@ private fun AboveKeyboard(keyboard: NemoKeyboard, content: @Composable () -> Uni
         ) { content() }
         if (shown || rise.value > 0f) {
             val focus = LocalFocusManager.current
+            SideEffect { keyboard.hide = { focus.clearFocus() } }
             NemoBackHandler(enabled = shown) { focus.clearFocus() }
             KeyboardPanel(
                 keyboard,
@@ -186,19 +198,24 @@ private fun AboveKeyboard(keyboard: NemoKeyboard, content: @Composable () -> Uni
 }
 
 /**
- * A text [field] that is typed with Nemo's keyboard: always when it is [secret], else when
- * the user wants it in chats. Other fields use the keyboard of the phone.
+ * A text [field] that is typed with Nemo's keyboard: always when it is a passphrase, else
+ * unless the user wants the one of the phone. Every field of the app is in one of these.
+ * [behind] is the color of its page.
  */
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
-internal fun NemoKeys(secret: Boolean = false, field: @Composable () -> Unit) {
+internal fun NemoKeys(use: FieldUse, behind: Color = pageOf(use), field: @Composable () -> Unit) {
     val keyboard = LocalNemoKeyboard.current ?: return field()
-    val own = secret || (keyboard.prefs.inChats && !keyboard.phone)
-    val interceptor = remember(keyboard, own, secret) {
+    val own = use == FieldUse.Passphrase || (keyboard.prefs.everywhere && !keyboard.phone)
+    val focus = LocalFocusManager.current
+    val phones = LocalSoftwareKeyboardController.current
+    val controller = remember(focus, phones) { KeysController(focus, phones) }
+    SideEffect { controller.own = own }
+    val interceptor = remember(keyboard, own, use, behind) {
         PlatformTextInputInterceptor { request, phone ->
             if (own) {
                 val typist = request.typist()
-                keyboard.start(typist, secret)
+                keyboard.start(typist, use, behind)
                 try {
                     awaitCancellation()
                 } finally {
@@ -213,7 +230,30 @@ internal fun NemoKeys(secret: Boolean = false, field: @Composable () -> Unit) {
             }
         }
     }
-    InterceptPlatformTextInput(interceptor) { field() }
+    InterceptPlatformTextInput(interceptor) {
+        CompositionLocalProvider(LocalSoftwareKeyboardController provides controller) { field() }
+    }
+}
+
+/** A field that is done closes the keyboard. Nemo's own is open for as long as a field has the focus. */
+private class KeysController(private val focus: FocusManager, private val phones: SoftwareKeyboardController?) :
+    SoftwareKeyboardController {
+    var own = false
+
+    override fun show() {
+        if (!own) phones?.show()
+    }
+
+    override fun hide() {
+        if (own) focus.clearFocus() else phones?.hide()
+    }
+}
+
+@Composable
+private fun pageOf(use: FieldUse): Color = when (use) {
+    FieldUse.Message -> LocalNemoPalette.current.chat
+    FieldUse.Passphrase -> LocalNemoPalette.current.onboardGradient.last()
+    else -> LocalNemoPalette.current.list
 }
 
 /** The keyboard. Without [live] it is only a picture of it, for Settings. */
@@ -221,28 +261,48 @@ internal fun NemoKeys(secret: Boolean = false, field: @Composable () -> Unit) {
 internal fun KeyboardPanel(keyboard: NemoKeyboard, most: Dp, modifier: Modifier = Modifier, live: Boolean = true) {
     val look = lookOf(keyboard.prefs.style)
     val colors = MaterialTheme.colorScheme
+    val edge = if (look.floating) 8.dp else 0.dp
     val bar = if (live) WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() else 0.dp
+    val below = if (live) maxOf(bar + edge, minOf(BELOW_KEYS, most * BELOW_KEYS_SHARE) - look.ends) else edge
     Box(modifier.fillMaxWidth().then(if (live) Modifier else Modifier.clearAndSetSemantics {}), Alignment.BottomCenter) {
         if (look.floating) {
             // No clipping: the menu of a held key opens above the card.
             val card = RoundedCornerShape(24.dp)
-            val palette = LocalNemoPalette.current
             Box(
-                Modifier.fillMaxWidth().background(if (keyboard.secret) palette.onboardGradient.last() else palette.chat)
-                    .padding(start = 8.dp, end = 8.dp, bottom = bar + 8.dp),
+                Modifier.fillMaxWidth().background(if (live) keyboard.behind else LocalNemoPalette.current.chat)
+                    .padding(start = edge, end = edge, bottom = below),
                 Alignment.Center,
             ) {
                 Box(Modifier.widthIn(max = 640.dp).fillMaxWidth().shadow(8.dp, card, clip = false).background(colors.surface, card)) {
-                    Keys(keyboard, look, most - bar - 8.dp, live)
+                    Keys(keyboard, look, most - below, live)
                 }
             }
         } else {
             val back = if (look.tiles) colors.surfaceContainerLow else colors.surface
-            Box(Modifier.fillMaxWidth().background(back).padding(bottom = bar), Alignment.Center) {
-                Box(Modifier.widthIn(max = 640.dp).fillMaxWidth()) { Keys(keyboard, look, most - bar, live) }
+            Box(Modifier.fillMaxWidth().background(back).padding(bottom = below), Alignment.Center) {
+                Box(Modifier.widthIn(max = 640.dp).fillMaxWidth()) { Keys(keyboard, look, most - below, live) }
             }
         }
+        // Three buttons of the phone fill all of it.
+        if (live && below >= EDGE && bar < EDGE) EdgeKeys(keyboard)
     }
+}
+
+@Composable
+private fun EdgeKeys(keyboard: NemoKeyboard) = BoxWithConstraints(Modifier.widthIn(max = 640.dp).fillMaxWidth()) {
+    val density = LocalDensity.current
+    val width = constraints.maxWidth.toFloat()
+    val spots = remember(width, density) {
+        with(density) {
+            val (side, wide, high) = listOf(15.dp, 56.dp, 40.dp).map { it.toPx() }
+            val top = (EDGE.toPx() - high) / 2
+            listOf(
+                KeySpot(Key(KeyJob.Hide), side, top, wide, high),
+                KeySpot(Key(KeyJob.Language), width - side - wide, top, wide, high),
+            )
+        }
+    }
+    KeyField(keyboard, lookOf(KeyStyle.Flat), spots, with(density) { EDGE.toPx() }, live = true, reach = 0f)
 }
 
 /** Every page is as high as the letters, so that the chat does not move. */
@@ -258,9 +318,9 @@ internal fun Density.sizesOf(look: KeyLook, prefs: KeyboardPrefs, rows: List<Key
 private fun Keys(keyboard: NemoKeyboard, look: KeyLook, most: Dp, live: Boolean) = BoxWithConstraints {
     val density = LocalDensity.current
     val prefs = keyboard.shown
-    val secret = keyboard.secret
+    val use = keyboard.use
     val page = keyboard.page
-    val letters = remember(prefs, secret) { keyRows(KeyPage.Letters, prefs, Shift.Off, secret) }
+    val letters = remember(prefs, use) { keyRows(KeyPage.Letters, prefs, Shift.Off, use) }
     val width = constraints.maxWidth.toFloat()
     val sizes = with(density) { sizesOf(look, prefs, letters, width, most.toPx()) }
     val total = placeKeys(letters, sizes).last().bottom + sizes.ends
@@ -269,7 +329,7 @@ private fun Keys(keyboard: NemoKeyboard, look: KeyLook, most: Dp, live: Boolean)
         val spots = remember(sizes.width, sizes.key, look) { placeKeys(groups, sizes) }
         EmojiPage(keyboard, look, spots, total)
     } else {
-        val rows = remember(page, prefs, keyboard.shift, secret) { keyRows(page, prefs, keyboard.shift, secret) }
+        val rows = remember(page, prefs, keyboard.shift, use) { keyRows(page, prefs, keyboard.shift, use) }
         // A page with fewer rows gets higher keys.
         val own = if (rows.size == letters.size) sizes else sizes.filling(rows, total)
         KeyField(keyboard, look, placeKeys(rows, own), total, live)
@@ -288,6 +348,7 @@ private fun KeyField(
     spots: List<KeySpot>,
     total: Float,
     live: Boolean,
+    reach: Float = Float.POSITIVE_INFINITY,
     onGroup: (String) -> Unit = {},
 ) {
     val density = LocalDensity.current
@@ -295,6 +356,7 @@ private fun KeyField(
     val touches = remember(keyboard, density) { KeyTouches(scope, keyboard, density.density) }
     SideEffect {
         touches.spots = spots
+        touches.reach = reach
         touches.onGroup = onGroup
         touches.onTap = { if (keyboard.prefs.vibration) vibrateKey() }
     }
@@ -335,7 +397,7 @@ private fun KeyFace(keyboard: NemoKeyboard, look: KeyLook, spot: KeySpot, touche
     val colors = MaterialTheme.colorScheme
     val key = spot.key
     val pressed by remember(touches, spot, keyboard) { derivedStateOf { touches.isDown(spot) } }
-    val go = key.job == KeyJob.Enter && keyboard.secret
+    val go = key.job == KeyJob.Enter && keyboard.use != FieldUse.Message
     val quiet = key.job != KeyJob.Type && key.job != KeyJob.Space
     val lit = pressed || go || (key.job == KeyJob.Shift && keyboard.shift == Shift.Locked)
     val fill = when {
@@ -369,7 +431,7 @@ private fun KeyFace(keyboard: NemoKeyboard, look: KeyLook, spot: KeySpot, touche
             },
         contentAlignment = Alignment.Center,
     ) {
-        val icon = iconOf(key, keyboard.secret)
+        val icon = iconOf(key, go)
         // Keys have a fixed size, so their letters do not follow the text size of the phone.
         val side = with(density) { minOf(spot.height * 0.48f, 30.dp.toPx()).toSp() }
         when {
@@ -409,11 +471,12 @@ private fun labelOf(key: Key, language: KeyLanguage): String = when (key.job) {
     else -> key.text
 }
 
-private fun iconOf(key: Key, secret: Boolean): ImageVector? = when (key.job) {
+private fun iconOf(key: Key, go: Boolean): ImageVector? = when (key.job) {
     KeyJob.Shift -> ShiftIcon
     KeyJob.Delete -> Icons.AutoMirrored.Outlined.Backspace
     KeyJob.Language -> Icons.Outlined.Language
-    KeyJob.Enter -> if (secret) Icons.AutoMirrored.Filled.ArrowForward else Icons.AutoMirrored.Filled.KeyboardReturn
+    KeyJob.Hide -> Icons.Filled.KeyboardArrowDown
+    KeyJob.Enter -> if (go) Icons.AutoMirrored.Filled.ArrowForward else Icons.AutoMirrored.Filled.KeyboardReturn
     KeyJob.Page -> Icons.Outlined.EmojiEmotions.takeIf { key.page == KeyPage.Emoji }
     else -> null
 }
@@ -429,7 +492,9 @@ private fun spokenName(key: Key, keyboard: NemoKeyboard): String = when (key.job
 
     KeyJob.Language -> "Language"
 
-    KeyJob.Enter -> if (keyboard.secret) "Done" else "New line"
+    KeyJob.Hide -> "Hide keyboard"
+
+    KeyJob.Enter -> if (keyboard.use == FieldUse.Message) "New line" else "Done"
 
     KeyJob.Group -> EMOJI_GROUPS.first { it.emoji.first() == key.text }.name
 
