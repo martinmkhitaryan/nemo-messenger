@@ -5,6 +5,7 @@ import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationManager
 import android.app.PendingIntent
+import androidx.compose.ui.test.ComposeTimeoutException
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -145,20 +146,23 @@ class CallNotificationTest {
         store.refresh()
         awaitNotification { it.actions.any { action -> action.title == "Answer" } }.button("Answer").send()
         compose.waitUntil(25_000) { store.call.value?.video == true && shows("Turn the camera on") }
-        caller.fetchNow()
+        assertTrue(caller.fetchNow().any { it.kind == "call_answer" })
 
         val seen = mutableMapOf(caller to 0UL, store.client to 0UL)
         fun see(client: NemoClient, what: String, matches: (VideoPicture) -> Boolean) {
-            val end = System.nanoTime() + 40_000_000_000
             var last = "nothing"
-            while (System.nanoTime() < end) {
-                val next = client.waitPicture(client !== caller, seen.getValue(client), 250u) ?: continue
-                seen[client] = next.number
-                if (matches(next)) return
-                last = "${next.width} x ${next.height}, number ${next.number}"
+            try {
+                // The screen of the app stands still unless a test waits like this.
+                compose.waitUntil(40_000) {
+                    val next = client.waitPicture(client !== caller, seen.getValue(client), 20u) ?: return@waitUntil false
+                    seen[client] = next.number
+                    last = "${next.width} x ${next.height}, number ${next.number}"
+                    matches(next)
+                }
+            } catch (e: ComposeTimeoutException) {
+                val side = if (client === caller) "The other side" else "Our side"
+                throw AssertionError("$side does not see $what, but $last. The camera is on: ${store.video.camera.value}", e)
             }
-            val side = if (client === caller) "The other side" else "Our side"
-            fail("$side does not see $what, but $last. The camera is on: ${store.video.camera.value}")
         }
         fun theySee(what: String, matches: (VideoPicture) -> Boolean) = see(caller, what, matches)
 
