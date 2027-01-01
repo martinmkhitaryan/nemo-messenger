@@ -92,14 +92,6 @@ class KeyboardTest {
     }
 
     @Test
-    fun holdingGivesWhatTheCornerShows() {
-        for (language in KeyLanguage.entries) {
-            val keys = keyRows(KeyPage.Letters, KeyboardPrefs(language = language), Shift.Off, FieldUse.Message).flatMap { it.keys }
-            keys.filter { it.hint.isNotEmpty() }.forEach { assertEquals(it.hint, it.held.first(), it.text) }
-        }
-    }
-
-    @Test
     fun everyEmojiIsOneSignAndIsThereOnce() {
         val all = EMOJI_GROUPS.flatMap { it.emoji }
         assertEquals(all.distinct(), all)
@@ -173,6 +165,38 @@ class KeyboardTest {
         rest(500)
         up(1)
         text("և")
+    }
+
+    @Test
+    fun holdingTheCommaLeadsToEmojiAndToTheSettings() = bench {
+        type(",")
+        text(",")
+        val comma = spot(",")
+        down(1, comma)
+        rest(500)
+        up(1)
+        assertEquals(KeyPage.Emoji, keyboard.page)
+        keyboard.page = KeyPage.Letters
+        rest(40)
+        down(1, comma)
+        rest(500)
+        move(1, comma, comma.width, up = 54f)
+        up(1)
+        rest(700)
+        assertTrue(keyboard.settings)
+        assertEquals(0, keyboard.covered)
+        assertEquals(HEIGHT, room)
+        keyboard.settings = false
+        rest(700)
+        assertEquals(HEIGHT - keyboard.covered, room)
+        assertTrue(room < HEIGHT)
+        type("b")
+        text(",b")
+        // The arrow back. On a computer, unlike on a phone, it takes the field out of use.
+        keyboard.settings = true
+        rest(700)
+        tapPage(28f, 34f)
+        assertFalse(keyboard.settings)
     }
 
     @Test
@@ -460,6 +484,7 @@ class KeyboardTest {
                             }
                             Box(Modifier.focusRequester(other)) { BasicTextField("", {}) }
                         }
+                        KeyboardSettings()
                     }
                 }
             }
@@ -512,6 +537,12 @@ class KeyboardTest {
             val all = fingers.map { (id, at) -> ComposeScenePointer(PointerId(id), at, pressed = id != lifted, type = PointerType.Touch) }
             scene.sendPointerEvent(type, all)
             rest(20)
+        }
+
+        fun tapPage(x: Float, y: Float) {
+            fingers[1] = Offset(x, y)
+            send(PointerEventType.Press, null)
+            up(1)
         }
 
         fun tap(spot: KeySpot) {

@@ -33,6 +33,7 @@ import androidx.compose.material.icons.automirrored.outlined.Backspace
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.EmojiEmotions
 import androidx.compose.material.icons.outlined.Language
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -48,6 +49,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
@@ -74,9 +76,11 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.PlatformTextInputInterceptor
 import androidx.compose.ui.platform.SoftwareKeyboardController
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
@@ -88,6 +92,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
@@ -160,7 +165,7 @@ internal fun KeyboardSurface(modifier: Modifier = Modifier, content: @Composable
 @Composable
 private fun AboveKeyboard(keyboard: NemoKeyboard, content: @Composable () -> Unit) {
     var shown by remember { mutableStateOf(false) }
-    val wanted = keyboard.typist != null
+    val wanted = keyboard.typist != null && !keyboard.settings
     LaunchedEffect(wanted) {
         if (!wanted) delay(LEFT_MS)
         shown = wanted
@@ -222,6 +227,8 @@ internal fun NemoKeys(use: FieldUse, behind: Color = pageOf(use), field: @Compos
                     if (keyboard.typist === typist) keyboard.typist = null
                 }
             } else {
+                // The switch for this is in the settings, which the phone's keyboard must not cover.
+                snapshotFlow { keyboard.settings }.first { !it }
                 try {
                     phone.startInputMethod(request)
                 } finally {
@@ -428,14 +435,28 @@ private fun KeyFace(keyboard: NemoKeyboard, look: KeyLook, spot: KeySpot, touche
                     if (key.job == KeyJob.Group) touches.onGroup(key.text) else keyboard.press(key)
                     true
                 }
+                // For a screen reader, which cannot hold a key and slide.
+                customActions = key.tools.map { tool ->
+                    CustomAccessibilityAction(spokenName(tool, keyboard)) {
+                        keyboard.press(tool)
+                        true
+                    }
+                }
             },
         contentAlignment = Alignment.Center,
     ) {
         val icon = iconOf(key, go)
         // Keys have a fixed size, so their letters do not follow the text size of the phone.
         val side = with(density) { minOf(spot.height * 0.48f, 30.dp.toPx()).toSp() }
+        val tool = key.tools.firstOrNull()?.let { iconOf(it, go = false) }
         when {
             icon != null -> Icon(icon, null, Modifier.size(with(density) { minOf(spot.height * 0.5f, 26.dp.toPx()).toDp() }), tint = ink)
+
+            tool != null -> {
+                val (small, up, down) = with(density) { listOf(0.37f, 0.18f, 0.12f).map { (spot.height * it).toDp() } }
+                Icon(tool, null, Modifier.offset(y = -up).size(small), tint = ink)
+                Text(label, Modifier.offset(y = down), color = ink, fontSize = side, maxLines = 1)
+            }
 
             label.length > 2 && key.job != KeyJob.Group -> Text(
                 label,
@@ -477,6 +498,7 @@ private fun iconOf(key: Key, go: Boolean): ImageVector? = when (key.job) {
     KeyJob.Language -> Icons.Outlined.Language
     KeyJob.Hide -> Icons.Filled.KeyboardArrowDown
     KeyJob.Enter -> if (go) Icons.AutoMirrored.Filled.ArrowForward else Icons.AutoMirrored.Filled.KeyboardReturn
+    KeyJob.Settings -> Icons.Outlined.Settings
     KeyJob.Page -> Icons.Outlined.EmojiEmotions.takeIf { key.page == KeyPage.Emoji }
     else -> null
 }
@@ -493,6 +515,8 @@ private fun spokenName(key: Key, keyboard: NemoKeyboard): String = when (key.job
     KeyJob.Language -> "Language"
 
     KeyJob.Hide -> "Hide keyboard"
+
+    KeyJob.Settings -> "Keyboard settings"
 
     KeyJob.Enter -> if (keyboard.use == FieldUse.Message) "New line" else "Done"
 
@@ -525,16 +549,22 @@ private fun HeldMenu(touch: Touch) {
         val offers = @Composable {
             menu.items.forEachIndexed { i, offer ->
                 val chosen = i == touch.choice
+                val ink = if (chosen) colors.onPrimary else colors.onSurface
+                val icon = if (menu.list) null else iconOf(offer, go = false)
                 Box(
                     item.clip(RoundedCornerShape(12.dp)).background(if (chosen) colors.primary else Color.Transparent),
                     if (menu.list) Alignment.CenterStart else Alignment.Center,
                 ) {
-                    Text(
-                        offer,
-                        if (menu.list) Modifier.padding(horizontal = 16.dp) else Modifier,
-                        color = if (chosen) colors.onPrimary else colors.onSurface,
-                        fontSize = with(density) { (if (menu.list) 16.dp else 22.dp).toSp() },
-                    )
+                    if (icon != null) {
+                        Icon(icon, null, Modifier.size(24.dp), tint = ink)
+                    } else {
+                        Text(
+                            offer.text,
+                            if (menu.list) Modifier.padding(horizontal = 16.dp) else Modifier,
+                            color = ink,
+                            fontSize = with(density) { (if (menu.list) 16.dp else 22.dp).toSp() },
+                        )
+                    }
                 }
             }
         }
