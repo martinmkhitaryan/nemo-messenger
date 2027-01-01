@@ -28,6 +28,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -64,7 +65,8 @@ internal fun KeyboardPage(keyboard: NemoKeyboard) {
             modifier = Modifier.padding(horizontal = 18.dp).semantics { contentDescription = "Size" },
         )
         // Below the slider: a growing picture above it would move it away from the finger.
-        KeyboardPanel(keyboard, most = 400.dp, live = false)
+        // A keyboard of its own: the real one may still have the keys of the passphrase.
+        KeyboardPanel(remember(prefs) { NemoKeyboard(prefs) }, most = 400.dp, live = false)
     }
     SettingsCard(padding = 0.dp) {
         for (language in KeyLanguage.entries) {

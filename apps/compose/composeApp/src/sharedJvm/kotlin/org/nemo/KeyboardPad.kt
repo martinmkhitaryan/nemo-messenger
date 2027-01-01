@@ -70,10 +70,15 @@ internal class NemoKeyboard(
 
     var typist by mutableStateOf<Typist?>(null)
 
-    /** The field is a passphrase: no key shows that it was pressed. */
+    /** The field is a passphrase: there is no way from it to the keyboard of the phone. */
     var secret by mutableStateOf(false)
+    private var secretLanguage by mutableStateOf<KeyLanguage?>(null)
 
-    /** The phone's own keyboard was asked for. It stays until the field is left. */
+    /** A passphrase has all languages. Whoever turned one off could not get to the settings to turn it on again. */
+    val shown: KeyboardPrefs
+        get() = if (secret) prefs.copy(languages = KeyLanguage.entries.toSet(), language = secretLanguage ?: prefs.language) else prefs
+
+    /** The phone's own keyboard was asked for in a chat. It stays until the field is left. */
     var phone by mutableStateOf(false)
 
     /** Height of the screen that is covered, in pixels. */
@@ -91,8 +96,14 @@ internal class NemoKeyboard(
     fun start(typist: Typist, secret: Boolean) {
         this.typist = typist
         this.secret = secret
+        if (!secret) secretLanguage = null
         page = KeyPage.Letters
         shift = Shift.Off
+    }
+
+    /** The language of a passphrase is not kept: it would say something about it. */
+    fun speak(language: KeyLanguage) {
+        if (secret) secretLanguage = language else change(prefs.copy(language = language))
     }
 
     fun press(key: Key) {
@@ -118,9 +129,7 @@ internal class NemoKeyboard(
 
             KeyJob.Page -> page = key.page
 
-            KeyJob.Language -> change(prefs.nextLanguage())
-
-            KeyJob.PhoneKeyboard -> phone = true
+            KeyJob.Language -> speak(shown.nextLanguage().language)
 
             KeyJob.Enter -> typist?.enter()
 
@@ -226,7 +235,10 @@ internal class KeyTouches(private val scope: CoroutineScope, private val keyboar
                 delay(ERASE_MS)
             }
 
-            key.job == KeyJob.Language -> open(touch, keyboard.prefs.languages.sorted().map { it.label } + PHONE_KEYBOARD, list = true)
+            key.job == KeyJob.Language -> {
+                val languages = keyboard.shown.languages.sorted().map { it.label }
+                open(touch, if (keyboard.secret) languages else languages + PHONE_KEYBOARD, list = true)
+            }
 
             key.held.isNotEmpty() && !touch.moved -> open(touch, key.held, list = false)
         }
@@ -242,7 +254,7 @@ internal class KeyTouches(private val scope: CoroutineScope, private val keyboar
         val turned = !list && spot.left + wide > width
         val left = (if (turned) spot.right - wide else spot.left).coerceIn(0f, maxOf(0f, width - wide))
         touch.choice = if (list) {
-            offers.indexOf(keyboard.prefs.language.label)
+            offers.indexOf(keyboard.shown.language.label)
         } else if (turned) {
             offers.lastIndex
         } else {
@@ -299,7 +311,7 @@ internal class KeyTouches(private val scope: CoroutineScope, private val keyboar
 
     private fun choose(name: String) {
         val language = KeyLanguage.entries.find { it.label == name }
-        if (language == null) keyboard.phone = true else keyboard.change(keyboard.prefs.copy(language = language))
+        if (language == null) keyboard.phone = true else keyboard.speak(language)
     }
 
     companion object {

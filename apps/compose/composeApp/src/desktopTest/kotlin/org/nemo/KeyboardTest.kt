@@ -35,7 +35,6 @@ import java.io.File
 import java.util.PriorityQueue
 import kotlin.coroutines.CoroutineContext
 import kotlin.test.Test
-import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
@@ -233,22 +232,17 @@ class KeyboardTest {
     }
 
     @Test
-    fun noKeyOfAPassphraseLightsUp() = bench(secret = true) {
-        val before = picture()
-        down(1, spot("k"))
-        rest(100)
-        assertContentEquals(before, picture())
-        up(1)
-        text("k")
-    }
-
-    @Test
-    fun aKeyOfAChatLightsUp() = bench {
-        val before = picture()
-        down(1, spot("k"))
-        rest(100)
-        assertFalse(before.contentEquals(picture()))
-        up(1)
+    fun theTouchedKeyLightsUp() {
+        for (secret in listOf(false, true)) {
+            bench(secret = secret) {
+                val before = picture()
+                down(1, spot("k"))
+                rest(100)
+                assertFalse(before.contentEquals(picture()))
+                up(1)
+                text("k")
+            }
+        }
     }
 
     @Test
@@ -259,11 +253,12 @@ class KeyboardTest {
         text("1a")
     }
 
-    /** Whoever has other signs in the passphrase must still get in. */
     @Test
-    fun aPassphraseCanBeTypedWithThePhoneToo() = bench(secret = true) {
-        assertNotNull(keyboard.typist)
-        tap(KeyJob.PhoneKeyboard)
+    fun aChatCanUseThePhonesKeyboard() = bench {
+        down(1, spot(KeyJob.Language))
+        rest(500)
+        move(1, spot(KeyJob.Language), 0f, up = 54f)
+        up(1)
         rest(340)
         assertNull(keyboard.typist)
         assertEquals(HEIGHT, room)
@@ -273,6 +268,45 @@ class KeyboardTest {
         focus(true)
         rest(340)
         assertNotNull(keyboard.typist)
+    }
+
+    /** The same way as in a chat only changes the language there. */
+    @Test
+    fun aPassphraseHasNoWayToAnotherKeyboard() = bench(secret = true) {
+        down(1, spot(KeyJob.Language))
+        rest(500)
+        move(1, spot(KeyJob.Language), 0f, up = 54f)
+        up(1)
+        rest(340)
+        assertEquals(KeyLanguage.Russian, keyboard.shown.language)
+        assertFalse(keyboard.phone)
+        // Not even when a chat asked for it just before.
+        keyboard.phone = true
+        rest(340)
+        assertNotNull(keyboard.typist)
+        type("ж")
+        text("ж")
+    }
+
+    /** The settings are behind the passphrase, so a language that is turned off must be there too. */
+    @Test
+    fun aPassphraseHasEveryLanguage() {
+        val english = KeyboardPrefs(languages = setOf(KeyLanguage.English), language = KeyLanguage.English)
+        bench(english, secret = true) {
+            tap(KeyJob.Language)
+            type("է")
+            tap(KeyJob.Language)
+            type("ю")
+            tap(KeyJob.Language)
+            type("z")
+            text("էюz")
+            assertEquals(english, keyboard.prefs)
+        }
+        bench(english) {
+            tap(KeyJob.Language)
+            type("z")
+            text("z")
+        }
     }
 
     @Test
@@ -387,8 +421,8 @@ class KeyboardTest {
 
         private fun spots(): List<KeySpot> = with(Density(1f)) {
             val look = lookOf(keyboard.prefs.style)
-            val letters = keyRows(KeyPage.Letters, keyboard.prefs, keyboard.shift, secret)
-            placeKeys(letters, sizesOf(look, keyboard.prefs, letters, WIDTH.toFloat(), (height / 2).dp.toPx()))
+            val letters = keyRows(KeyPage.Letters, keyboard.shown, keyboard.shift, secret)
+            placeKeys(letters, sizesOf(look, keyboard.shown, letters, WIDTH.toFloat(), (height / 2).dp.toPx()))
         }
 
         fun spot(text: String) = spots().first { it.key.text == text }
@@ -400,9 +434,10 @@ class KeyboardTest {
             send(PointerEventType.Press, null)
         }
 
-        fun move(id: Long, spot: KeySpot, by: Float) {
+        fun move(id: Long, spot: KeySpot, by: Float, up: Float = 0f) {
+            val from = Offset(spot.left + spot.width / 2, height - keyboard.covered + spot.top + spot.height / 2)
             for (step in 1..10) {
-                fingers[id] = Offset(spot.left + spot.width / 2 + by * step / 10, height - keyboard.covered + spot.top + spot.height / 2)
+                fingers[id] = from + Offset(by, -up) * (step / 10f)
                 send(PointerEventType.Move, null)
             }
         }
