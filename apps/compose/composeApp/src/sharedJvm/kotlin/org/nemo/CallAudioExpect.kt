@@ -1,15 +1,10 @@
 package org.nemo
 
-import androidx.compose.runtime.Composable
 import uniffi.nemo.CallView
 import uniffi.nemo.NemoClient
 
 /** Driven by actual engine transitions, not by replays of saved call history. */
 internal expect fun onCallChanged(client: NemoClient, previous: CallView?, next: CallView?)
-
-/** Shows an incoming call to someone who is not looking at the app. Android has its own notification for that. */
-@Composable
-internal expect fun CallAlert(call: CallScreen?)
 
 internal fun CallView.remainingMillis(now: Long = System.currentTimeMillis()): Long = (expiresAt.toLong() * 1000L - now).coerceAtLeast(0L)
 

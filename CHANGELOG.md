@@ -8,6 +8,38 @@ versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 > All code in this project was written by AI, using
 > Fable 5.1, Sol 5.6, Muse Spark 1.3, Grok 4.6 / 4.7 and Composer 2.5.
 
+## [0.12.0] - 2027-01-01
+
+Works together with 0.11.0 and 0.10.0. The server does not have to be updated.
+
+### Added
+
+- Mac and Linux: Nemo keeps running when you close its window, so calls and messages still
+  reach you. An icon in the menu bar or the tray opens it again or quits it, and has a dot
+  when something new is waiting. On a desktop without a tray, Nemo stays in the taskbar
+  instead. Ctrl+Q quits it on Linux.
+- Mac and Linux: new messages and missed calls appear as a card in a corner of the screen
+  while you are using another app. A card never shows what was written.
+
+### Changed
+
+- Mac and Linux: messages count as read only while Nemo is in front.
+- Starting Nemo a second time brings back the one that is already running.
+- People you pick for a group get a tick on their picture instead of a checkbox.
+
+### Fixed
+
+- Someone who was removed from a group can come back with a new invite. Before, they were
+  shown as a member again but got no messages. The fix is needed on the side of the
+  person who comes back.
+
+### Known limits
+
+- **Scan QR** on Mac, Linux and Windows still opens a picture of the code.
+- Android: installs over 0.11.0, 0.10.0 and 0.6.0, but not over 0.5.3 and earlier.
+- macOS: the app is not notarized. On the first start, choose **Open Anyway** in
+  **System Settings → Privacy & Security**.
+
 ## [0.11.0] - 2027-01-01
 
 Works together with 0.10.0. The server does not have to be updated.

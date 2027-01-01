@@ -6,7 +6,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -61,12 +60,10 @@ internal fun rememberCallScreen(store: NemoVaultStore, call: CallView, autoAnswe
         val scope = rememberCoroutineScope()
         val contacts by store.contactsFlow.collectAsState()
         val name = contacts.nameOf(call.peerId)
-        var busy by remember { mutableStateOf(false) }
-        var answering by remember { mutableStateOf(false) }
+        // The same in the app and in a notification: both can be on the screen.
+        val answering by store.answering.collectAsState()
         fun respond(answer: Boolean) {
-            if (busy) return
-            busy = true
-            answering = answer
+            if (!store.answering.compareAndSet(null, answer)) return
             scope.launch {
                 try {
                     store.respondToCall(call, answer)
@@ -75,8 +72,7 @@ internal fun rememberCallScreen(store: NemoVaultStore, call: CallView, autoAnswe
                 } catch (e: Exception) {
                     onError(friendlyErrorMessage(e))
                 } finally {
-                    busy = false
-                    answering = false
+                    store.answering.value = null
                 }
             }
         }
@@ -84,8 +80,17 @@ internal fun rememberCallScreen(store: NemoVaultStore, call: CallView, autoAnswe
         LaunchedEffect(autoAnswer) {
             if (autoAnswer && call.canAnswer()) requestMic()
         }
-        val hangUp = { respond(false) }
-        CallScreen(call.callId, name, call.phase, store.callSince, answering, busy, store.sound, onAnswer = requestMic, onHangUp = hangUp)
+        CallScreen(
+            call.callId,
+            name,
+            call.phase,
+            store.callSince,
+            answering = answering == true,
+            busy = answering != null,
+            store.sound,
+            onAnswer = requestMic,
+            onHangUp = { respond(false) },
+        )
     }
 
 /** What the call is doing, in a word or as the time it has been on. */

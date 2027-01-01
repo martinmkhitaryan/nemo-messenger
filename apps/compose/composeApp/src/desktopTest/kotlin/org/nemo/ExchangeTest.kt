@@ -190,6 +190,14 @@ class ExchangeTest {
             val bobDeniedFile = runCatching { bob.fetchGroupFile(gid, sentFile.fetchToken) }.exceptionOrNull()
             assertTrue(bobDeniedFile?.message.orEmpty().lowercase().contains("denied"))
 
+            // The card of a new invite can be accepted again, and brings Bob back.
+            bob.fetchNow()
+            assertEquals(setOf(gid), bob.listGroups().left())
+            alice2.admitJoin(bob.acceptGroupInvite(alice2.mintGroupInvite(gid)))
+            alice2.sendGroupText(gid, "hello again")
+            assertEquals(listOf("hello again"), bob.fetchNow().map { it.text })
+            assertEquals(emptySet(), bob.listGroups().left())
+
             alice2.close()
             bob.close()
             carol.close()

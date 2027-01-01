@@ -3258,6 +3258,11 @@ data class GroupRow (
     var `nickname`: kotlin.String
     , 
     var `memberCount`: kotlin.ULong
+    , 
+    /**
+     * False once we were removed. A new invite brings us back.
+     */
+    var `isMember`: kotlin.Boolean
     
 ){
     
@@ -3277,19 +3282,22 @@ public object FfiConverterTypeGroupRow: FfiConverterRustBuffer<GroupRow> {
             FfiConverterString.read(buf),
             FfiConverterString.read(buf),
             FfiConverterULong.read(buf),
+            FfiConverterBoolean.read(buf),
         )
     }
 
     override fun allocationSize(value: GroupRow) = (
             FfiConverterString.allocationSize(value.`groupId`) +
             FfiConverterString.allocationSize(value.`nickname`) +
-            FfiConverterULong.allocationSize(value.`memberCount`)
+            FfiConverterULong.allocationSize(value.`memberCount`) +
+            FfiConverterBoolean.allocationSize(value.`isMember`)
     )
 
     override fun write(value: GroupRow, buf: ByteBuffer) {
             FfiConverterString.write(value.`groupId`, buf)
             FfiConverterString.write(value.`nickname`, buf)
             FfiConverterULong.write(value.`memberCount`, buf)
+            FfiConverterBoolean.write(value.`isMember`, buf)
     }
 }
 

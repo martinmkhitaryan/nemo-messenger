@@ -4,6 +4,7 @@ import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import uniffi.nemo.DisplayRow
+import uniffi.nemo.GroupRow
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
@@ -12,6 +13,8 @@ internal const val CARD_MARKS_FILE = "card_marks"
 
 /** The button of a group card: [status] replaces it, [busy] disables it while its request runs. */
 internal data class CardState(val status: String? = null, val busy: Boolean = false)
+
+internal fun List<GroupRow>.left(): Set<String> = filterNot { it.isMember }.map { it.groupId }.toSet()
 
 internal fun cardStatus(row: DisplayRow, myGroups: Set<String>, accepted: Set<String>, admitted: Set<String>): String? {
     val key = messageListKey(row)

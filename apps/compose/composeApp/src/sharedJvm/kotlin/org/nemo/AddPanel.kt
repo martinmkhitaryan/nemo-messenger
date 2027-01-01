@@ -2,14 +2,18 @@ package org.nemo
 
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
@@ -17,22 +21,22 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material3.Button
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -255,7 +259,7 @@ private fun InvitePage(state: AddState, onBack: () -> Unit, onJoin: (String?) ->
         items(byName(state.contacts) + ("" to "Someone else"), key = { it.first }) { (id, name) ->
             val picked = from == id
             val pick = Modifier.clip(ROW).selectable(picked, role = Role.RadioButton) { from = id }
-            PersonRow(name, pick) { RadioButton(picked, onClick = null) }
+            PersonRow(name, pick, picked)
         }
     }
 }
@@ -288,11 +292,13 @@ internal fun LazyListScope.peopleToTick(contacts: Map<String, String>, ticked: S
     items(byName(contacts), key = { it.first }) { (id, person) ->
         val picked = id in ticked
         val toggle = Modifier.clip(ROW).toggleable(picked, role = Role.Checkbox) { onTicked(if (it) ticked + id else ticked - id) }
-        PersonRow(person, toggle) { Checkbox(picked, onCheckedChange = null) }
+        PersonRow(person, toggle, picked)
     }
 }
 
 internal fun Map<String, String>.nameOf(id: String): String = this[id].orEmpty().ifBlank { shortId(id) }
+
+internal fun chatName(id: String, contacts: Map<String, String>, groups: Map<String, String>): String = groups[id] ?: contacts.nameOf(id)
 
 /** Contacts as id and name, in the order a person would look for them. */
 internal fun byName(contacts: Map<String, String>): List<Pair<String, String>> =
@@ -327,16 +333,35 @@ internal fun PeoplePage(
 }
 
 @Composable
-internal fun PersonRow(name: String, modifier: Modifier, mark: @Composable () -> Unit) {
+internal fun PersonRow(name: String, modifier: Modifier, picked: Boolean = false, mark: @Composable () -> Unit = {}) {
     Row(
         modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        Avatar(name, isGroup = false, size = 40.dp)
+        Box {
+            Avatar(name, isGroup = false, size = 40.dp)
+            if (picked) Tick(Modifier.align(Alignment.BottomEnd).offset(5.dp, 5.dp))
+        }
         Text(name, Modifier.weight(1f), fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
         mark()
     }
+}
+
+/** Cut out of the picture by a ring in the colour of the page, so it does not touch the letter. */
+@Composable
+private fun Tick(modifier: Modifier) {
+    Icon(
+        Icons.Filled.Check,
+        contentDescription = null,
+        tint = MaterialTheme.colorScheme.onPrimary,
+        modifier = modifier
+            .background(LocalNemoPalette.current.list, CircleShape)
+            .padding(2.dp)
+            .background(MaterialTheme.colorScheme.primary, CircleShape)
+            .padding(2.5.dp)
+            .size(11.dp),
+    )
 }
 
 @Composable

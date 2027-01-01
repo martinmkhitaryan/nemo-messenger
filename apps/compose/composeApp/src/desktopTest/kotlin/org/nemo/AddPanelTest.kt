@@ -142,6 +142,25 @@ class AddPanelTest {
     }
 
     @Test
+    fun peopleArePickedByTheirRow() {
+        var made: Pair<String, List<String>>? = null
+        val scene = ImageComposeScene(400, 800) {
+            NemoTheme(NemoThemeMode.Light, onModeChange = {}) {
+                NewGroupPanel(mapOf("1" to "Ben", "2" to "Alice"), busy = false, onBack = {}) { name, people -> made = name to people }
+            }
+        }
+        try {
+            scene.settle()
+            scene.type("Crew")
+            val (alice, ben, create) = listOf(178f, 234f, 301f).map { Offset(200f, it) }
+            listOf(alice, ben, alice, create).forEach { scene.click(it) }
+        } finally {
+            scene.close()
+        }
+        assertEquals("Crew" to listOf("1"), made)
+    }
+
+    @Test
     fun peopleAreListedByName() {
         val id = "ab".repeat(32)
         val contacts = mapOf("3" to "dora", "1" to "Ben", "2" to "Alice", id to "")

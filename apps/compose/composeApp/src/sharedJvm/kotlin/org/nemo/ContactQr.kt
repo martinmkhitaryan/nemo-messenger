@@ -97,7 +97,7 @@ private fun qrArt(matrix: BitMatrix, side: Float): QrArt {
 }
 
 /** The N from `nemo_logo.png` as a shape, [width] wide around ([center], [center]). */
-private fun nemoLogo(center: Float, width: Float): Path {
+internal fun nemoLogo(center: Float, width: Float): Path {
     val scale = width / LOGO_BOX
     val origin = center - width / 2
 

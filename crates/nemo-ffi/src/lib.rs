@@ -75,6 +75,8 @@ pub struct GroupRow {
     pub group_id: String,
     pub nickname: String,
     pub member_count: u64,
+    /// False once we were removed. A new invite brings us back.
+    pub is_member: bool,
 }
 
 /// One other member's viewed watermark. `name` is the local nickname, or empty.
@@ -1097,15 +1099,24 @@ fn apply_group_mailbox_row(
                                 host_base: session.home_base.clone(),
                             };
                             session.remember_group(live.clone());
-                            let nickname = joining.names.remove(&gid).unwrap_or_default();
+                            let known = groups.iter().position(|g| g.host.group_id == gid);
+                            let nickname = joining
+                                .names
+                                .remove(&gid)
+                                .or_else(|| known.map(|at| groups[at].nickname.clone()))
+                                .unwrap_or_default();
                             let mls_id = mls.mls_group_id().to_vec();
-                            groups.push(LiveGroup {
+                            let group = LiveGroup {
                                 host: live,
                                 mls,
                                 nickname,
                                 outbox: GroupOutbox::default(),
                                 refusal: Refusal::default(),
-                            });
+                            };
+                            match known {
+                                Some(at) => groups[at] = group,
+                                None => groups.push(group),
+                            }
                             let (ours, rest) = std::mem::take(&mut joining.early)
                                 .into_iter()
                                 .partition::<Vec<_>, _>(|e| {
@@ -1166,9 +1177,13 @@ fn apply_group_mailbox_row(
     let Ok((mls_id, epoch)) = Group::stream_position(&row.inner) else {
         return MlsRowFate::Done;
     };
-    let Some(g) = groups.iter_mut().find(|g| g.mls.mls_group_id() == mls_id) else {
+    let Some(g) = groups
+        .iter_mut()
+        .find(|g| g.mls.mls_group_id() == mls_id && g.mls.is_member())
+    else {
         // The host sends us copies as soon as we are admitted, but the Welcome
-        // waits for the member who admits us. Keep them until it comes.
+        // waits for the member who admits us. Keep them until it comes, also
+        // when we were in the group before.
         if !pending.is_empty() {
             if joining.early.len() >= EARLY_ROWS_MAX {
                 joining.early.remove(0);
@@ -3555,6 +3570,7 @@ impl NemoClient {
                 group_id: ids::to_hex(&g.host.group_id),
                 nickname: g.nickname.clone(),
                 member_count: g.mls.member_count() as u64,
+                is_member: g.mls.is_member(),
             })
             .collect())
     }
@@ -4829,10 +4845,19 @@ mod tests {
 
     #[test]
     fn messages_that_arrive_before_the_welcome_are_kept() {
+        mail_before_the_welcome("early", false);
+    }
+
+    #[test]
+    fn messages_that_arrive_before_a_second_welcome_are_kept() {
+        mail_before_the_welcome("early-again", true);
+    }
+
+    fn mail_before_the_welcome(name: &str, was_in_it: bool) {
         let (a_base, a_state) = serve_home_state();
         let (b_base, b_state) = serve_home_state();
         pin_servers(&a_state, &b_state);
-        let dirs = ["a", "b", "c"].map(|n| temp_dir(&format!("nemo-ffi-early-{n}")));
+        let dirs = ["a", "b", "c"].map(|n| temp_dir(&format!("nemo-ffi-{name}-{n}")));
         let [alice, bob, cara] = [0, 1, 2].map(|i| client_at(&dirs[i]));
         for c in [&alice, &bob, &cara] {
             c.register(a_base.clone()).unwrap();
@@ -4843,6 +4868,13 @@ mod tests {
             .unwrap();
         alice.admit_join(join).unwrap();
         bob.fetch_now().unwrap();
+        if was_in_it {
+            let_in(&alice, &cara, &gid);
+            cara.fetch_now().unwrap();
+            remove(&alice, &cara, &gid);
+            cara.fetch_now().unwrap();
+            bob.fetch_now().unwrap();
+        }
         // Bob, who lets Cara in, moves away from the server of the group.
         bob.register(b_base).unwrap();
 
@@ -4862,7 +4894,7 @@ mod tests {
         .unwrap();
         alice.send_group_text(gid.clone(), "only us now".into()).unwrap();
         assert!(cara.fetch_now().unwrap().is_empty());
-        assert!(cara.list_groups().unwrap().is_empty());
+        assert!(!cara.list_groups().unwrap().iter().any(|g| g.is_member));
 
         let cara = reopen(cara, &dirs[2]);
         pump_servers(&a_state, &b_state);
@@ -5127,6 +5159,59 @@ mod tests {
             .collect();
         assert_eq!(left, [alice_id, bob_id]);
         assert!(alice.group_members(cara_id).is_err());
+        cleanup(dirs);
+    }
+
+    /// Invite `who` and let them in.
+    fn let_in(host: &NemoClient, who: &NemoClient, gid: &str) {
+        let invite = host.mint_group_invite(gid.into()).unwrap();
+        host.admit_join(who.accept_group_invite(invite).unwrap()).unwrap();
+    }
+
+    fn remove(host: &NemoClient, who: &NemoClient, gid: &str) {
+        let id = who.identity_id_hex().unwrap();
+        let members = host.group_members(gid.into()).unwrap();
+        let member = members.into_iter().find(|m| m.identity_id == id).unwrap();
+        host.remove_group_member(gid.into(), member.credential_id).unwrap();
+    }
+
+    fn new_texts(client: &NemoClient) -> Vec<String> {
+        client.fetch_now().unwrap().into_iter().map(|r| r.text).collect()
+    }
+
+    #[test]
+    fn a_removed_member_can_come_back() {
+        let ([alice, bob, cara], dirs, gid) = crew("back");
+        alice.send_group_text(gid.clone(), "first".into()).unwrap();
+        assert_eq!(new_texts(&bob), ["first"]);
+        let mut bob = bob;
+        // Bob may learn that he was removed before he accepts, or only afterwards.
+        for (round, knows) in [(1, true), (2, false)] {
+            remove(&alice, &bob, &gid);
+            if knows {
+                assert!(new_texts(&bob).is_empty());
+                assert!(!bob.list_groups().unwrap()[0].is_member);
+            }
+            alice.send_group_text(gid.clone(), format!("without Bob {round}")).unwrap();
+            let_in(&alice, &bob, &gid);
+            alice.send_group_text(gid.clone(), format!("back {round}")).unwrap();
+            assert_eq!(new_texts(&bob), [format!("back {round}")]);
+            let groups = bob.list_groups().unwrap();
+            assert_eq!(groups.len(), 1);
+            assert!(groups[0].is_member);
+            assert_eq!(bob.group_members(gid.clone()).unwrap().len(), 3);
+            assert_eq!(bob.test_epoch(&gid), alice.test_epoch(&gid));
+
+            bob = reopen(bob, &dirs[1]);
+            assert_eq!(bob.list_groups().unwrap().len(), 1);
+            bob.send_group_text(gid.clone(), format!("thanks {round}")).unwrap();
+            let thanks = format!("thanks {round}");
+            assert!(new_texts(&alice).contains(&thanks));
+            assert!(new_texts(&cara).contains(&thanks));
+        }
+        // What was said before stays.
+        let kept: Vec<_> = bob.inbox().unwrap().into_iter().map(|r| r.text).collect();
+        assert_eq!(kept, ["first", "back 1", "thanks 1", "back 2", "thanks 2"]);
         cleanup(dirs);
     }
 

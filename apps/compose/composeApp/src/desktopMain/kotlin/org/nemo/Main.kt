@@ -5,13 +5,18 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.PopupProperties
 import androidx.compose.ui.window.Window
@@ -19,38 +24,70 @@ import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
 import uniffi.nemo.CallView
 import uniffi.nemo.NemoClient
+import java.awt.Frame
 import java.awt.Toolkit
 import java.awt.datatransfer.DataFlavor
 import java.awt.datatransfer.StringSelection
+import java.awt.event.WindowEvent
+import java.awt.event.WindowFocusListener
 import java.io.File
 
 fun main() {
+    // The icon in the menu bar is white or black, like the others there.
+    System.setProperty("apple.awt.enableTemplateImages", "true")
     locateEngine()
+    val app = AppWindow()
+    if (isInstalled && !startOnce(app)) return
     application {
+        var themeMode by remember { mutableStateOf(loadThemeMode()) }
         Window(
-            onCloseRequest = ::exitApplication,
+            onCloseRequest = { app.close(::exitApplication) },
+            visible = app.open,
             title = "Nemo",
             icon = classpathPainter("nemo_logo.png"),
             state = rememberWindowState(width = 1280.dp, height = 800.dp),
+            onPreviewKeyEvent = { key ->
+                val quit = !onMac && key.type == KeyEventType.KeyDown && key.isCtrlPressed && key.key == Key.Q
+                if (quit) exitApplication()
+                quit
+            },
         ) {
-            var themeMode by remember { mutableStateOf(loadThemeMode()) }
-            CompositionLocalProvider(LocalAppWindow provides window) {
-                NemoTheme(
-                    mode = themeMode,
-                    onModeChange = {
-                        themeMode = it
-                        saveThemeMode(it)
-                    },
-                ) {
-                    if (isInstalled) {
-                        SessionPane(label = "Nemo", vaultDir = File(dataDir, "main"), modifier = Modifier.fillMaxSize())
-                    } else {
-                        TwoPanes()
-                    }
+            Watch(app, window)
+            NemoTheme(
+                mode = themeMode,
+                onModeChange = {
+                    themeMode = it
+                    saveThemeMode(it)
+                },
+            ) {
+                if (isInstalled) {
+                    SessionPane(label = "Nemo", vaultDir = File(dataDir, "main"), modifier = Modifier.fillMaxSize())
+                } else {
+                    TwoPanes()
                 }
             }
         }
+        if (isInstalled) NemoTray(app)
+        Alerts(app, themeMode)
     }
+}
+
+/** Tells [app] whether someone is looking at its window. */
+@Composable
+private fun Watch(app: AppWindow, window: Frame) = DisposableEffect(window) {
+    val listener = object : WindowFocusListener {
+        override fun windowGainedFocus(e: WindowEvent) {
+            app.inFront = true
+        }
+
+        override fun windowLostFocus(e: WindowEvent) {
+            app.inFront = false
+        }
+    }
+    app.frame = window
+    app.inFront = window.isFocused
+    window.addWindowFocusListener(listener)
+    onDispose { window.removeWindowFocusListener(listener) }
 }
 
 /** Two accounts side by side, to try a conversation while developing. */
