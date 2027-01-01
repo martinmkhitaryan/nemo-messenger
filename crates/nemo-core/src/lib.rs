@@ -19,6 +19,7 @@ pub mod privacy;
 mod store;
 mod tor;
 pub mod vault;
+pub mod video;
 
 pub use app::{
     decode, decode_text, encode, encode_text, invite_ttl_bucket, random_call_id, reject_direct_ice,

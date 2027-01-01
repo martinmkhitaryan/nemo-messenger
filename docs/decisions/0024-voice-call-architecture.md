@@ -23,7 +23,7 @@ Always-relay is the call architecture, not a v1 shortcut and not a setting. Dire
 - 1:1: DTLS-SRTP via TURN only. The DTLS fingerprints are exchanged inside the encrypted `call_invite`/`call_answer`, so the media path inherits the conversation's authentication. No separate short authentication string is required.
 - Groups (deferred, see below): SFrame (RFC 9605) with per-sender keys derived from the MLS exporter of a **call-specific MLS group** containing only the participants. The SFU forwards SFrame ciphertext and never decrypts. Join and leave are MLS Commits, so key rotation is automatic. The caller's home server hosts the SFU; the SFU join capability travels inside the encrypted invite; participants from other servers connect directly to it (no media federation).
 
-**Scope:** 1:1 voice is in the first release. Group calls are v1.1. Video is v1.2.
+**Scope:** 1:1 voice is in the first release. Group calls are v1.1. Video in 1:1 calls: [ADR-0038](0038-video-calls.md). Video in group calls is v1.2.
 
 **Privacy limits, stated explicitly:** Opus CBR with DTX/VAD off in Private mode and above (VBR packet sizes leak speech content). Calls are unavailable in Tor-only modes (no UDP, unusable latency). TURN/SFU operators see who is in a call by IP and for how long.
 
@@ -83,3 +83,4 @@ Rejected as a supported mode: Tor carries no UDP and TURN-over-TCP-over-Tor give
 - 2026-09-21 — Amendment 1: media path is always TURN. Direct ICE is prohibited, not a later default and not a user choice.
 - 2026-09-21 — Amendment 2: always-relay is architecture, not leftover work.
 - 2026-09-21 — Amendment 3: group calls are v1.1; video is v1.2.
+- 2027-01-01 — Amendment 4: 1:1 calls have video ([ADR-0038](0038-video-calls.md)).

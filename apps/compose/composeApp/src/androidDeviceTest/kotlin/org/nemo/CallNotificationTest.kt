@@ -5,6 +5,7 @@ import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationManager
 import android.app.PendingIntent
+import androidx.compose.ui.test.ComposeTimeoutException
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -22,6 +23,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import uniffi.nemo.CallView
 import uniffi.nemo.NemoClient
+import uniffi.nemo.VideoPicture
 import java.io.File
 import kotlin.test.assertEquals
 import kotlin.test.assertNotEquals
@@ -35,7 +37,7 @@ class CallNotificationTest {
     val compose = createEmptyComposeRule()
 
     private val ctx = InstrumentationRegistry.getInstrumentation().targetContext
-    private val invite = CallView("first", "peer", "ringing", (System.currentTimeMillis() / 1000 + 60).toULong())
+    private val invite = CallView("first", "peer", "ringing", (System.currentTimeMillis() / 1000 + 60).toULong(), false)
 
     private fun Notification.button(label: String): PendingIntent = actions.single { it.title == label }.actionIntent
 
@@ -134,6 +136,51 @@ class CallNotificationTest {
         } finally {
             unlock(keyguard)
         }
+    }
+
+    /** The emulator has a camera of its own. The other side sees what it films, upright, and only while it is on. */
+    @Test
+    fun theCameraShowsTheOtherSideAPicture() = twoClients { caller, peer, store ->
+        InstrumentationRegistry.getInstrumentation().uiAutomation.grantRuntimePermission(ctx.packageName, Manifest.permission.CAMERA)
+        caller.startCall(peer)
+        store.refresh()
+        awaitNotification { it.actions.any { action -> action.title == "Answer" } }.button("Answer").send()
+        compose.waitUntil(25_000) { store.call.value?.video == true && shows("Turn the camera on") }
+        assertTrue(caller.fetchNow().any { it.kind == "call_answer" })
+
+        val seen = mutableMapOf(caller to 0UL, store.client to 0UL)
+        fun see(client: NemoClient, what: String, matches: (VideoPicture) -> Boolean) {
+            var last = "nothing"
+            try {
+                // The screen of the app stands still unless a test waits like this.
+                compose.waitUntil(40_000) {
+                    val next = client.waitPicture(client !== caller, seen.getValue(client), 20u) ?: return@waitUntil false
+                    seen[client] = next.number
+                    last = "${next.width} x ${next.height}, number ${next.number}"
+                    matches(next)
+                }
+            } catch (e: ComposeTimeoutException) {
+                val side = if (client === caller) "The other side" else "Our side"
+                throw AssertionError("$side does not see $what, but $last. The camera is on: ${store.video.camera.value}", e)
+            }
+        }
+        fun theySee(what: String, matches: (VideoPicture) -> Boolean) = see(caller, what, matches)
+
+        compose.onNodeWithContentDescription("Turn the camera on").performClick()
+        see(store.client, "its own picture, upright") { it.rgba.isNotEmpty() && it.height > it.width }
+        theySee("a picture") { it.rgba.isNotEmpty() && it.height > it.width }
+        compose.waitUntil(10_000) { shows("You") }
+
+        compose.onNodeWithContentDescription("Turn the camera off").performClick()
+        theySee("that the camera is off") { it.rgba.isEmpty() }
+
+        compose.onNodeWithContentDescription("Turn the camera on").performClick()
+        theySee("a second picture") { it.rgba.isNotEmpty() }
+        shell("input keyevent KEYCODE_HOME")
+        theySee("that Nemo is not in view") { it.rgba.isEmpty() }
+        caller.endCall()
+        store.refresh()
+        withTimeout(10_000) { store.call.first { it == null } }
     }
 
     /** The tests after this one need an open phone. */

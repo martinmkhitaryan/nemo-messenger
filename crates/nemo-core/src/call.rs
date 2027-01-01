@@ -1,6 +1,7 @@
-//! 1:1 voice: webrtc-rs ICE/DTLS-SRTP with `iceTransportPolicy=relay` (ADR-0024).
+//! 1:1 voice and camera: webrtc-rs ICE/DTLS-SRTP with `iceTransportPolicy=relay` (ADR-0024).
 //! Signaling and DTLS fingerprint binding stay in this crate; TURN is coturn.
 
+use std::collections::VecDeque;
 use std::env;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -9,14 +10,23 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use rand::Rng;
-use rtc::interceptor::Registry;
-use rtc::media::Sample;
-use rtc::rtp_transceiver::rtp_sender::{
-    RTCRtpCodec, RTCRtpCodingParameters, RTCRtpEncodingParameters, RtpCodecKind,
+use rtc::interceptor::{
+    Attribute, CongestionControlBuilder, Interceptor, NackGeneratorBuilder, Packet, Registry, Slot,
+    StreamInfo,
+    TaggedPacket, TwccSenderBuilder,
 };
-use tokio::time::{sleep, Instant};
+use rtc::media::Sample;
+use rtc::rtcp::payload_feedbacks::picture_loss_indication::PictureLossIndication;
+use rtc::rtp;
+use rtc::rtp_transceiver::rtp_sender::{
+    RTCRtpCodec, RTCRtpCodecParameters, RTCRtpCodingParameters, RTCRtpEncodingParameters,
+    RtpCodecKind,
+};
+use rtc::sansio::Protocol;
+use tokio::time::{sleep, timeout, Instant};
+use webrtc::media_stream::track_local::static_rtp::TrackLocalStaticRTP;
 use webrtc::media_stream::track_local::static_sample::TrackLocalStaticSample;
-use webrtc::media_stream::track_local::TrackLocal;
+use webrtc::media_stream::track_local::{TrackLocal, TrackLocalEvent};
 use webrtc::media_stream::track_remote::{TrackRemote, TrackRemoteEvent};
 use webrtc::media_stream::MediaStreamTrack;
 use webrtc::peer_connection::{
@@ -29,9 +39,11 @@ use webrtc::peer_connection::{
 use crate::app::{random_call_id, reject_direct_ice, CALL_ID_LEN};
 use crate::audio::AudioEngine;
 use crate::error::{CoreError, Result};
+use crate::video::{self, CameraFrame, VideoEngine, Yuv};
 
 const OPUS_PT: u8 = 111;
 const MIME_OPUS: &str = "audio/opus";
+const MIME_VP8: &str = "video/VP8";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 const CONNECT_INTERVAL: Duration = Duration::from_millis(50);
 /// 20 ms Opus DTX/silence TOC used so tests do not need libopus.
@@ -123,6 +135,7 @@ struct CallEvents {
     received: AtomicU64,
     closed: AtomicBool,
     audio: Arc<AudioEngine>,
+    video: Arc<VideoEngine>,
 }
 
 #[derive(Clone)]
@@ -176,6 +189,10 @@ impl PeerConnectionEventHandler for Handler {
 
     async fn on_track(&self, track: Arc<dyn TrackRemote>) {
         let events = Arc::clone(&self.events);
+        if track.kind().await == RtpCodecKind::Video {
+            tokio::spawn(receive_pictures(track, events));
+            return;
+        }
         tokio::spawn(async move {
             while let Some(ev) = track.poll().await {
                 match ev {
@@ -193,6 +210,120 @@ impl PeerConnectionEventHandler for Handler {
     }
 }
 
+/// Shows what the other camera sees, until the call ends.
+async fn receive_pictures(track: Arc<dyn TrackRemote>, events: Arc<CallEvents>) {
+    let Some(ssrc) = track.ssrcs().await.first().copied() else {
+        return;
+    };
+    let mut assembler = video::Assembler::default();
+    let mut opener = video::Opener::new();
+    let mut heard = Instant::now();
+    while !events.closed.load(Ordering::SeqCst) {
+        // Also without a packet: one that is missing gets only so much time.
+        match timeout(Duration::from_millis(50), track.poll()).await {
+            Ok(Some(TrackRemoteEvent::OnRtpPacket(pkt))) => {
+                heard = Instant::now();
+                let header = &pkt.header;
+                let now = heard.into_std();
+                assembler.push(header.sequence_number, header.marker, &pkt.payload, now);
+            }
+            Ok(None | Some(TrackRemoteEvent::OnEnded)) => break,
+            Ok(_) => {}
+            Err(_) if heard.elapsed() > video::NOTHING_COMES => {
+                events.video.peer.show(None);
+                assembler = video::Assembler::default();
+                continue;
+            }
+            Err(_) => {}
+        }
+        while let Some(data) = assembler.pop(std::time::Instant::now()) {
+            if data == video::OFF {
+                events.video.peer.show(None);
+                continue;
+            }
+            // Not on the threads that the sound needs.
+            let work = tokio::task::spawn_blocking(move || {
+                let picture = opener.open(&data);
+                (opener, picture)
+            });
+            let Ok((back, picture)) = work.await else {
+                return;
+            };
+            opener = back;
+            match picture {
+                Ok(Some(picture)) => events.video.peer.show(Some(picture)),
+                Ok(None) => {}
+                Err(()) => assembler.lost(std::time::Instant::now()),
+            }
+        }
+        if assembler.asks(std::time::Instant::now()) {
+            let ask = PictureLossIndication {
+                sender_ssrc: 0,
+                media_ssrc: ssrc,
+            };
+            let _ = track.write_rtcp(vec![Box::new(ask)]).await;
+        }
+    }
+    events.video.peer.show(None);
+}
+
+/// The library hands a packet to the relay only when it looks at its queues the next time. That
+/// is when something else happens, up to 20 ms later in a call. An empty message makes it look
+/// at once, and [`AppFilter`] drops it.
+async fn send_now(track: &dyn TrackLocal) {
+    let _ = track.write_rtcp(Vec::new()).await;
+}
+
+/// Lets through to the sender of the pictures that the other side needs a whole one. The
+/// library keeps that to itself otherwise. Nothing leaves for [`send_now`].
+#[derive(Default)]
+struct AppFilter {
+    read: VecDeque<TaggedPacket>,
+    write: VecDeque<TaggedPacket>,
+}
+
+impl Protocol<TaggedPacket, TaggedPacket, ()> for AppFilter {
+    type Rout = TaggedPacket;
+    type Wout = TaggedPacket;
+    type Eout = ();
+    type Error = rtc::shared::error::Error;
+    type Time = std::time::Instant;
+
+    fn handle_read(&mut self, mut msg: TaggedPacket) -> std::result::Result<(), Self::Error> {
+        if let Packet::Rtcp(packets) = &mut msg.message.packet {
+            packets.retain(|packet| packet.as_any().is::<PictureLossIndication>());
+            if packets.is_empty() {
+                return Ok(());
+            }
+            msg.message.add(Attribute::DeliverToApplication);
+        }
+        self.read.push_back(msg);
+        Ok(())
+    }
+
+    fn poll_read(&mut self) -> Option<Self::Rout> {
+        self.read.pop_front()
+    }
+
+    fn handle_write(&mut self, msg: TaggedPacket) -> std::result::Result<(), Self::Error> {
+        if !matches!(&msg.message.packet, Packet::Rtcp(packets) if packets.is_empty()) {
+            self.write.push_back(msg);
+        }
+        Ok(())
+    }
+
+    fn poll_write(&mut self) -> Option<Self::Wout> {
+        self.write.pop_front()
+    }
+}
+
+impl Interceptor for AppFilter {
+    fn bind_local_stream(&mut self, _: &StreamInfo) {}
+    fn unbind_local_stream(&mut self, _: &StreamInfo) {}
+    fn bind_remote_stream(&mut self, _: &StreamInfo) {}
+    fn unbind_remote_stream(&mut self, _: &StreamInfo) {}
+}
+
 /// One 1:1 media session. ICE is relay-only; host/srflx candidates are refused.
 pub struct Call {
     pc: Arc<dyn PeerConnection>,
@@ -202,6 +333,11 @@ pub struct Call {
     call_id: [u8; CALL_ID_LEN],
     local: LocalSignal,
     audio: Arc<AudioEngine>,
+    video: Arc<VideoEngine>,
+    /// Ours. Without one the other side cannot show pictures.
+    camera: Option<(Arc<TrackLocalStaticRTP>, u32)>,
+    /// The other side sends and shows pictures too.
+    has_video: AtomicBool,
     ice_sent: AtomicUsize,
 }
 
@@ -212,7 +348,7 @@ impl Call {
 
     pub async fn offer_with(turn: &TurnConfig, cbr: bool) -> Result<Self> {
         let call_id = random_call_id();
-        Self::create(turn, call_id, None, cbr).await
+        Self::create(turn, call_id, None, cbr, true).await
     }
 
     pub async fn answer(turn: &TurnConfig, remote: &LocalSignal) -> Result<Self> {
@@ -220,7 +356,8 @@ impl Call {
     }
 
     pub async fn answer_with(turn: &TurnConfig, remote: &LocalSignal, cbr: bool) -> Result<Self> {
-        Self::create(turn, remote.call_id, Some(remote), cbr).await
+        let video = video::sends_video(&remote.sdp);
+        Self::create(turn, remote.call_id, Some(remote), cbr, video).await
     }
 
     async fn create(
@@ -228,11 +365,37 @@ impl Call {
         call_id: [u8; CALL_ID_LEN],
         remote: Option<&LocalSignal>,
         cbr: bool,
+        with_video: bool,
     ) -> Result<Self> {
+        let video = VideoEngine::new();
         let mut media_engine = MediaEngine::default();
-        media_engine.register_default_codecs().map_err(call_err)?;
-        let registry =
-            register_default_interceptors(Registry::new(), &mut media_engine).map_err(call_err)?;
+        let (voice, picture) = (opus_codec(), vp8_codec());
+        let codecs = [
+            (voice.clone(), OPUS_PT, RtpCodecKind::Audio),
+            (picture.clone(), video::VP8_PT, RtpCodecKind::Video),
+        ];
+        for (rtp_codec, payload_type, kind) in codecs {
+            let codec = RTCRtpCodecParameters {
+                rtp_codec,
+                payload_type,
+            };
+            media_engine.register_codec(codec, kind).map_err(call_err)?;
+        }
+        // Not the library's pacer: it has one queue, and the voice would wait behind a picture.
+        let registry = register_default_interceptors(Registry::new(), &mut media_engine)
+            .map_err(call_err)?
+            .with(
+                Slot::CongestionControl,
+                CongestionControlBuilder::new(video.estimator()).build(),
+            )
+            .with(Slot::TwccSender, TwccSenderBuilder::new().build())
+            .with(
+                Slot::NackGenerator,
+                NackGeneratorBuilder::new()
+                    .with_max_nacks_per_packet(video::ASKS)
+                    .build(),
+            )
+            .with(Slot::from(14_000), AppFilter::default());
         let config = RTCConfigurationBuilder::new()
             .with_ice_servers(turn.ice_servers())
             .with_ice_transport_policy(RTCIceTransportPolicy::Relay)
@@ -255,6 +418,7 @@ impl Call {
             received: AtomicU64::new(0),
             closed: AtomicBool::new(false),
             audio: Arc::clone(&audio),
+            video: Arc::clone(&video),
         });
         let handler = Arc::new(Handler {
             events: Arc::clone(&events),
@@ -271,39 +435,24 @@ impl Call {
             .map_err(call_err)?;
         let pc: Arc<dyn PeerConnection> = Arc::new(pc);
 
-        let mut ssrc_bytes = [0u8; 4];
-        rand::rng().fill_bytes(&mut ssrc_bytes);
-        let ssrc = u32::from_be_bytes(ssrc_bytes);
-        let codec = RTCRtpCodec {
-            mime_type: MIME_OPUS.into(),
-            clock_rate: 48_000,
-            channels: 2,
-            sdp_fmtp_line: "minptime=10;useinbandfec=1".into(),
-            rtcp_feedback: vec![],
-        };
+        let (voice, ssrc) = media_track("nemo-audio", "nemo-opus", RtpCodecKind::Audio, voice);
         let track = Arc::new(
-            TrackLocalStaticSample::new(
-                std::time::Instant::now(),
-                MediaStreamTrack::new(
-                    "nemo-audio".into(),
-                    "nemo-opus".into(),
-                    "nemo".into(),
-                    RtpCodecKind::Audio,
-                    vec![RTCRtpEncodingParameters {
-                        rtp_coding_parameters: RTCRtpCodingParameters {
-                            ssrc: Some(ssrc),
-                            ..Default::default()
-                        },
-                        codec,
-                        ..Default::default()
-                    }],
-                ),
-            )
-            .map_err(call_err)?,
+            TrackLocalStaticSample::new(std::time::Instant::now(), voice).map_err(call_err)?,
         );
         pc.add_track(Arc::clone(&track) as Arc<dyn TrackLocal>)
             .await
             .map_err(call_err)?;
+        let camera = if with_video {
+            let (pictures, ssrc) =
+                media_track("nemo-video", "nemo-vp8", RtpCodecKind::Video, picture);
+            let pictures = Arc::new(TrackLocalStaticRTP::new(pictures));
+            pc.add_track(Arc::clone(&pictures) as Arc<dyn TrackLocal>)
+                .await
+                .map_err(call_err)?;
+            Some((pictures, ssrc))
+        } else {
+            None
+        };
 
         if let Some(remote) = remote {
             verify_fingerprint(&remote.sdp, &remote.dtls_fp)?;
@@ -356,6 +505,10 @@ impl Call {
                 ice,
             },
             audio,
+            video,
+            camera,
+            // Who answers knows it from the invite.
+            has_video: AtomicBool::new(with_video && remote.is_some()),
             ice_sent: AtomicUsize::new(ice_len),
         })
     }
@@ -379,6 +532,8 @@ impl Call {
             )
             .await
             .map_err(call_err)?;
+        let has_video = self.camera.is_some() && video::sends_video(&remote.sdp);
+        self.has_video.store(has_video, Ordering::SeqCst);
         add_ice(&*self.pc, &remote.ice).await
     }
 
@@ -448,6 +603,7 @@ impl Call {
                 .write_sample(self.ssrc, OPUS_PT, &sample, &[])
                 .await
                 .map_err(call_err)?;
+            send_now(&*self.track).await;
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         Ok(())
@@ -489,15 +645,168 @@ impl Call {
                 .write_sample(self.ssrc, OPUS_PT, &sample, &[])
                 .await
                 .map_err(call_err)?;
+            send_now(&*self.track).await;
         }
         Ok(())
+    }
+
+    /// Whether the other side can show pictures. Known once somebody has answered.
+    pub fn has_video(&self) -> bool {
+        self.has_video.load(Ordering::SeqCst)
+    }
+
+    pub fn set_camera(&self, on: bool) {
+        let on = on && self.has_video() && !self.is_closed();
+        self.video.set_camera(on);
+    }
+
+    /// Our camera is on, and the call too.
+    pub fn films(&self) -> bool {
+        self.video.camera_is_on() && !self.is_closed()
+    }
+
+    pub fn push_camera(&self, frame: &CameraFrame<'_>) {
+        self.video.push_camera(frame);
+    }
+
+    /// Waits for a picture newer than `after`, of our camera or of theirs. Gives its number, and
+    /// no picture when that camera is off. `None` if there is nothing new before `timeout`.
+    pub fn wait_picture(
+        &self,
+        ours: bool,
+        after: u64,
+        timeout: Duration,
+    ) -> Option<(u64, Option<Arc<Yuv>>)> {
+        let side = if ours { &self.video.own } else { &self.video.peer };
+        side.wait(after, timeout)
+    }
+
+    /// Send what our camera sees until the call ends.
+    pub async fn send_pictures(&self) {
+        let Some((track, ssrc)) = self.camera.as_ref().filter(|_| self.has_video()) else {
+            return;
+        };
+        let start = std::time::Instant::now();
+        let mut shrinker = video::Shrinker::default();
+        let mut seq = rand::rng().next_u32() as u16;
+        while !self.is_closed() {
+            let next = tokio::select! {
+                next = self.video.next() => next,
+                () = self.whole_requests(track) => break,
+            };
+            let now = std::time::Instant::now();
+            let Some(next) = next else { break };
+            let data = match next {
+                video::Next::Off => {
+                    shrinker = video::Shrinker::default();
+                    Bytes::from_static(video::OFF)
+                }
+                video::Next::Picture(picture) => {
+                    let engine = Arc::clone(&self.video);
+                    // Not on the threads that the sound needs.
+                    let work = tokio::task::spawn_blocking(move || {
+                        let data = shrinker.shrink(&engine, picture, now);
+                        (shrinker, data)
+                    });
+                    let Ok((back, data)) = work.await else {
+                        return;
+                    };
+                    shrinker = back;
+                    let Some(data) = data else { continue };
+                    data
+                }
+            };
+            let time = (start.elapsed().as_secs_f64() * f64::from(video::CLOCK)) as u64 as u32;
+            let pieces = video::pieces(&data);
+            let last = pieces.len() - 1;
+            let mut owed = Duration::ZERO;
+            for (n, payload) in pieces.into_iter().enumerate() {
+                owed += self.video.pace(payload.len());
+                let header = rtp::header::Header {
+                    version: 2,
+                    marker: n == last,
+                    payload_type: video::VP8_PT,
+                    sequence_number: seq,
+                    timestamp: time,
+                    ssrc: *ssrc,
+                    ..Default::default()
+                };
+                seq = seq.wrapping_add(1);
+                let _ = track.write_rtp(rtp::Packet { header, payload }).await;
+                // A few at once are fine, and sleeping is not exact.
+                if n == last || n % 4 == 3 {
+                    send_now(&**track).await;
+                }
+                if n < last && n % 4 == 3 {
+                    sleep(std::mem::take(&mut owed)).await;
+                }
+            }
+            if data == video::OFF {
+                sleep(Duration::from_millis(100)).await;
+            }
+        }
+    }
+
+    /// Notes when the other side needs a whole picture. Ends with the call.
+    async fn whole_requests(&self, track: &TrackLocalStaticRTP) {
+        while !self.is_closed() {
+            match track.poll().await {
+                Some(TrackLocalEvent::OnRtcpPacket(_)) => self.video.want_whole(),
+                Some(_) => {}
+                // The track has no connection yet.
+                None => sleep(Duration::from_millis(200)).await,
+            }
+        }
     }
 
     pub async fn close(&self) -> Result<()> {
         self.events.closed.store(true, Ordering::SeqCst);
         self.audio.stop();
+        self.video.stop();
         self.pc.close().await.map_err(call_err)
     }
+}
+
+fn opus_codec() -> RTCRtpCodec {
+    RTCRtpCodec {
+        mime_type: MIME_OPUS.into(),
+        clock_rate: 48_000,
+        channels: 2,
+        sdp_fmtp_line: "minptime=10;useinbandfec=1".into(),
+        rtcp_feedback: vec![],
+    }
+}
+
+fn vp8_codec() -> RTCRtpCodec {
+    RTCRtpCodec {
+        mime_type: MIME_VP8.into(),
+        clock_rate: video::CLOCK,
+        channels: 0,
+        sdp_fmtp_line: String::new(),
+        rtcp_feedback: vec![],
+    }
+}
+
+/// A track of its own number. The library finds a track by its name, also among those of the
+/// other side, so the number is part of it.
+fn media_track(
+    stream: &str,
+    name: &str,
+    kind: RtpCodecKind,
+    codec: RTCRtpCodec,
+) -> (MediaStreamTrack, u32) {
+    let ssrc = rand::rng().next_u32();
+    let encoding = RTCRtpEncodingParameters {
+        rtp_coding_parameters: RTCRtpCodingParameters {
+            ssrc: Some(ssrc),
+            ..Default::default()
+        },
+        codec,
+        ..Default::default()
+    };
+    let id = format!("{name}-{ssrc:08x}");
+    let track = MediaStreamTrack::new(stream.into(), id, "nemo".into(), kind, vec![encoding]);
+    (track, ssrc)
 }
 
 /// A relay candidate also names the local address it was made from. The other
@@ -607,6 +916,7 @@ fn verify_fingerprint(sdp: &str, claimed: &str) -> Result<()> {
 mod tests {
     use super::*;
     use crate::app::{encode, AppBody, AppHeader, AppMessage};
+    use crate::video::tests::{film, scene};
 
     fn test_events() -> CallEvents {
         CallEvents {
@@ -617,6 +927,7 @@ mod tests {
             received: AtomicU64::new(0),
             closed: AtomicBool::new(false),
             audio: AudioEngine::new(false).expect("opus"),
+            video: VideoEngine::new(),
         }
     }
 
@@ -792,6 +1103,129 @@ mod tests {
         relayed_audio("bridge").await;
     }
 
+    /// Needs a relay. Run with `NEMO_TEST_TURN=1` and the `NEMO_TURN_URL`, `NEMO_TURN_USER` and
+    /// `NEMO_TURN_PASS` of one.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_call_has_pictures() {
+        if env::var("NEMO_TEST_TURN").is_err() {
+            eprintln!("skip relay picture test: NEMO_TEST_TURN is not set");
+            return;
+        }
+        let turn = TurnConfig::from_env();
+        packets_leave_at_once(&turn).await.unwrap();
+        pictures_through(&turn).await.unwrap();
+        no_pictures_for_an_older_version(&turn).await.unwrap();
+    }
+
+    async fn connected(turn: &TurnConfig, old: [bool; 2]) -> Result<[Arc<Call>; 2]> {
+        let caller = Call::create(turn, random_call_id(), None, false, !old[0]).await?;
+        let invite = caller.local();
+        let callee = if old[1] {
+            Call::create(turn, invite.call_id, Some(invite), false, false).await?
+        } else {
+            Call::answer(turn, invite).await?
+        };
+        caller.apply_answer(callee.local()).await?;
+        let calls = [Arc::new(caller), Arc::new(callee)];
+        for call in &calls {
+            call.wait_connected().await?;
+            let call = Arc::clone(call);
+            tokio::spawn(async move { call.send_pictures().await });
+        }
+        // The keys are agreed on a moment after the connection is there.
+        for [from, to] in [[0, 1], [1, 0]] {
+            while calls[to].received_rtp() == 0 {
+                calls[from].send_silence_frames(1).await?;
+            }
+        }
+        Ok(calls)
+    }
+
+    async fn packets_leave_at_once(turn: &TurnConfig) -> Result<()> {
+        let calls = connected(turn, [true, true]).await?;
+        let mut took = Vec::new();
+        for _ in 0..21 {
+            sleep(Duration::from_millis(30)).await;
+            let before = calls[1].received_rtp();
+            let start = Instant::now();
+            calls[0].send_silence_frames(1).await?;
+            // That waits 20 ms after the packet. Nothing else happens in this call.
+            while calls[1].received_rtp() == before && start.elapsed() < Duration::from_secs(1) {
+                sleep(Duration::from_millis(1)).await;
+            }
+            took.push(start.elapsed());
+        }
+        took.sort();
+        assert!(took[10] < Duration::from_millis(25), "a packet took {:?}", took[10]);
+        for call in calls {
+            call.close().await?;
+        }
+        Ok(())
+    }
+
+    /// The pictures that `to` shows while the camera of `from` is on for `count` of them.
+    async fn watch(from: &Arc<Call>, to: &Arc<Call>, count: u32) -> (usize, u64) {
+        let screen = Arc::clone(to);
+        // It may have shown something before.
+        let before = screen.wait_picture(false, 0, Duration::ZERO);
+        let watching = std::thread::spawn(move || {
+            let (mut shown, mut at) = (0, before.map_or(0, |(n, _)| n));
+            while let Some((n, picture)) = screen.wait_picture(false, at, Duration::from_secs(2)) {
+                at = n;
+                let Some(picture) = picture else { break };
+                assert_eq!((picture.width, picture.height), (320, 240));
+                shown += 1;
+            }
+            (shown, at)
+        });
+        from.set_camera(true);
+        for n in 0..count {
+            from.push_camera(&film(&scene(320, 240, n)));
+            sleep(Duration::from_millis(42)).await;
+        }
+        from.set_camera(false);
+        tokio::task::spawn_blocking(move || watching.join().unwrap())
+            .await
+            .unwrap()
+    }
+
+    async fn pictures_through(turn: &TurnConfig) -> Result<()> {
+        let calls = connected(turn, [false, false]).await?;
+        assert!(calls.iter().all(|call| call.has_video()));
+        sleep(Duration::from_millis(800)).await;
+        for [from, to] in [[0, 1], [1, 0], [0, 1]] {
+            let (shown, at) = watch(&calls[from], &calls[to], 48).await;
+            // A busy computer leaves some out. That none gets lost is tested in `video`.
+            assert!(shown >= 24, "{shown} of 48 pictures arrived");
+            // It was turned off, and nothing comes after that.
+            let more = calls[to].wait_picture(false, at, Duration::from_millis(300));
+            assert!(more.is_none());
+        }
+        for call in calls {
+            call.close().await?;
+        }
+        Ok(())
+    }
+
+    async fn no_pictures_for_an_older_version(turn: &TurnConfig) -> Result<()> {
+        for old in [[true, false], [false, true]] {
+            let calls = connected(turn, old).await?;
+            assert!(calls.iter().all(|call| !call.has_video()));
+            for call in &calls {
+                call.set_camera(true);
+                call.push_camera(&film(&scene(320, 240, 0)));
+                assert!(call.wait_picture(true, 0, Duration::ZERO).is_none());
+                call.send_silence_frames(10).await?;
+            }
+            sleep(Duration::from_millis(300)).await;
+            for call in calls {
+                assert!(call.received_rtp() > 0, "the voice still gets through");
+                call.close().await?;
+            }
+        }
+        Ok(())
+    }
+
     async fn relayed_audio(network: &str) {
         let Some((url, name)) = docker_coturn(network) else {
             eprintln!("skip I9 relay test ({network}): docker/coturn unavailable");
@@ -820,7 +1254,7 @@ mod tests {
             if n == 0 {
                 return Err(CoreError::Call("no RTP through TURN".into()));
             }
-            Ok(())
+            pictures_through(&turn).await
         }
         .await;
         let _ = std::process::Command::new("docker")

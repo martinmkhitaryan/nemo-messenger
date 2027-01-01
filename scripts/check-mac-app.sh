@@ -22,8 +22,10 @@ if [[ -n "${foreign}" ]]; then
 fi
 
 codesign --verify --deep --strict "${APP}"
-if ! codesign -d --entitlements - "${APP}" 2>/dev/null | grep 'device.audio-input' >/dev/null; then
-  echo "the app may not use the microphone (packaging/entitlements.plist)" >&2
-  exit 1
-fi
+for device in audio-input camera; do
+  if ! codesign -d --entitlements - "${APP}" 2>/dev/null | grep "device.${device}" >/dev/null; then
+    echo "the app may not use the microphone and the camera (packaging/entitlements.plist)" >&2
+    exit 1
+  fi
+done
 echo "ok: ${APP}"

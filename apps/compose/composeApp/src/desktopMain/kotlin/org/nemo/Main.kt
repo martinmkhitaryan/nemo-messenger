@@ -198,6 +198,10 @@ internal actual fun onCallChanged(client: NemoClient, previous: CallView?, next:
     }
 }
 
+/** The system asks by itself when the camera is used for the first time. */
+@Composable
+actual fun rememberEnsureCamera(onReady: () -> Unit): () -> Unit = rememberEnsureMic(onReady)
+
 @Composable
 actual fun rememberEnsureMic(onReady: () -> Unit): () -> Unit {
     val latest = rememberUpdatedState(onReady)

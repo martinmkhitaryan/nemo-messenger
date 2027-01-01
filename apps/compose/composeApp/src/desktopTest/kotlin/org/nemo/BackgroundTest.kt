@@ -77,11 +77,11 @@ class BackgroundTest {
     fun eachChatHasOneNoticeUntilSomeoneLooks() {
         val old = listOf(row("ann", 1UL))
         val notices = Notices(old)
-        notices.messages(old, inFront = false)
+        assertFalse(notices.messages(old, inFront = false))
         assertEquals(emptyList(), notices.cards)
 
         val two = old + row("ann", 2UL) + row("bob", 1UL)
-        notices.messages(two, inFront = false)
+        assertTrue(notices.messages(two, inFront = false), "it makes a sound")
         val three = two + row("ann", 3UL)
         notices.messages(three, inFront = false)
         assertEquals(listOf("bob" to "New message", "ann" to "2 new messages"), notices.cards.map { it.chat to it.text })
@@ -96,8 +96,8 @@ class BackgroundTest {
     fun nothingIsShownToSomeoneWhoLooks() {
         val notices = Notices(emptyList())
         val rows = listOf(row("ann", 1UL))
-        notices.messages(rows, inFront = true)
-        notices.messages(rows, inFront = false)
+        assertFalse(notices.messages(rows, inFront = true))
+        assertFalse(notices.messages(rows, inFront = false))
         assertEquals(emptyList(), notices.cards)
     }
 

@@ -20,9 +20,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -79,21 +76,9 @@ internal fun KeyboardPage(keyboard: NemoKeyboard) {
     }
     SettingsCard(padding = 0.dp) {
         SwitchLine("Number row", prefs.numberRow) { keyboard.change(prefs.copy(numberRow = it)) }
-    }
-    SettingsCard(padding = 18.dp) {
-        Text("Vibration", Modifier.padding(bottom = 10.dp), fontWeight = FontWeight.Medium)
-        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-            KeyVibration.entries.forEachIndexed { i, level ->
-                SegmentedButton(
-                    selected = level == prefs.vibration,
-                    onClick = {
-                        keyboard.change(prefs.copy(vibration = level))
-                        vibrateKey(level)
-                    },
-                    shape = SegmentedButtonDefaults.itemShape(i, KeyVibration.entries.size),
-                    icon = {},
-                ) { Text(level.label, maxLines = 1) }
-            }
+        SwitchLine("Vibration", prefs.vibration) {
+            keyboard.change(prefs.copy(vibration = it))
+            if (it) vibrateKey()
         }
     }
 }

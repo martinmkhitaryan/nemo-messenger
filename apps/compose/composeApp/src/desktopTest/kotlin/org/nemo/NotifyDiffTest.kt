@@ -85,7 +85,7 @@ class NotifyDiffTest {
 
     @Test
     fun onlyLiveIncomingInvitesCanBeAnswered() {
-        val invite = CallView("id", CONV, "ringing", 60UL)
+        val invite = CallView("id", CONV, "ringing", 60UL, false)
         assertEquals(1L, invite.remainingMillis(59_999L))
         assertTrue(invite.canAnswer(59_999L))
         assertFalse(invite.canAnswer(60_000L))

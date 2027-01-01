@@ -7,3 +7,12 @@ edition = "2021"
 # Workspace default applies to nemo-wire only; nemo-core/nemo-ffi override to AGPL-3.0-only per-crate.
 license = "MIT"
 repository = "https://github.com/martinmkhitaryan/nemo-messenger"
+
+# Without this, a development build is too slow for the pictures of a call. Its own checks
+# open every picture again.
+[profile.dev.package.vp8-encoder]
+opt-level = 3
+debug-assertions = false
+
+[profile.dev.package.vp8-decoder]
+opt-level = 3

@@ -21,7 +21,7 @@ class CallButtonsTest {
         assertEquals(listOf("", "muted", "hung up"), pressAll("live", hasEarpiece = false, from = 1))
     }
 
-    /** What each button of the row does, from left to right. The camera cannot be pressed yet. */
+    /** What each button of the row does, from left to right. The camera needs another side that has one, too. */
     @OptIn(InternalComposeUiApi::class)
     private fun pressAll(phase: String, hasEarpiece: Boolean, from: Int = 0): List<String> {
         val sound = CallSound()

@@ -25,7 +25,10 @@ import uniffi.nemo.NemoClient
 import java.io.File
 
 private const val SYNC_CHANNEL = "nemo_sync"
-private const val MSG_CHANNEL = "nemo_messages"
+private const val MSG_CHANNEL = "nemo_message_alerts"
+
+/** Up to 0.14.0. It did not vibrate. */
+private const val OLD_MSG_CHANNEL = "nemo_messages"
 private const val SEEN_FILE = "notify_seen"
 private val seenLock = Any()
 
@@ -190,17 +193,20 @@ internal fun ensureChannels(ctx: Context) {
         )
     }
     if (manager.getNotificationChannel(MSG_CHANNEL) == null) {
-        manager.createNotificationChannel(
-            NotificationChannel(
-                MSG_CHANNEL,
-                "Messages",
-                NotificationManager.IMPORTANCE_DEFAULT,
-            ),
-        )
+        // Android changes nothing in a channel that is there already, so this is a new one.
+        // Whoever muted the old one or chose a sound for it keeps that.
+        val old = manager.getNotificationChannel(OLD_MSG_CHANNEL)
+        val channel = NotificationChannel(MSG_CHANNEL, "Messages", old?.importance ?: NotificationManager.IMPORTANCE_DEFAULT)
+        if (old != null && old.hasUserSetSound()) channel.setSound(old.sound, old.audioAttributes)
+        channel.enableVibration(true)
+        manager.createNotificationChannel(channel)
+        manager.deleteNotificationChannel(OLD_MSG_CHANNEL)
     }
 }
 
 internal fun syncChannelId(): String = SYNC_CHANNEL
+
+internal fun messageChannelId(): String = MSG_CHANNEL
 
 internal actual fun areNotificationsAllowed(): Boolean {
     val ctx = appContext ?: return true

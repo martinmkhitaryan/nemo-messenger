@@ -7,8 +7,6 @@ import java.util.Properties
 
 internal enum class KeyStyle(val label: String) { Tiles("Tiles"), Flat("Flat"), Floating("Floating") }
 
-internal enum class KeyVibration(val label: String) { Off("Off"), Light("Light"), Medium("Medium"), Strong("Strong") }
-
 /** The letters are where Gboard has them. [held] is what a key offers when it is held. */
 internal enum class KeyLanguage(
     val code: String,
@@ -46,7 +44,7 @@ internal data class KeyboardPrefs(
     val languages: Set<KeyLanguage> = KeyLanguage.entries.toSet(),
     val language: KeyLanguage = phoneLanguage(),
     val numberRow: Boolean = false,
-    val vibration: KeyVibration = KeyVibration.Light,
+    val vibration: Boolean = true,
 ) {
     /** In the order of the list, and never none. */
     fun toggled(language: KeyLanguage): KeyboardPrefs {
@@ -81,7 +79,8 @@ internal fun readKeyboardPrefs(file: File): KeyboardPrefs {
         languages = languages,
         language = language.takeIf { it in languages } ?: languages.min(),
         numberRow = flag("numberRow", plain.numberRow),
-        vibration = KeyVibration.entries.find { it.name == saved.getProperty("vibration") } ?: plain.vibration,
+        // Up to 0.14.0 it had levels, and one of them was Off.
+        vibration = if (saved.getProperty("vibration") == "Off") false else flag("vibration", plain.vibration),
     )
 }
 
@@ -93,7 +92,7 @@ internal fun writeKeyboardPrefs(file: File, prefs: KeyboardPrefs) {
     saved["languages"] = prefs.languages.sorted().joinToString(",") { it.code }
     saved["language"] = prefs.language.code
     saved["numberRow"] = prefs.numberRow.toString()
-    saved["vibration"] = prefs.vibration.name
+    saved["vibration"] = prefs.vibration.toString()
     runCatching {
         file.parentFile?.mkdirs()
         file.writer().use { saved.store(it, null) }
@@ -136,7 +135,7 @@ internal fun emojiRow(): KeyRow = KeyRow(
 
 internal fun keyRows(page: KeyPage, prefs: KeyboardPrefs, shift: Shift, secret: Boolean): List<KeyRow> {
     val language = prefs.language
-    val digits = page == KeyPage.Letters && (prefs.numberRow || (secret && language.rows.size < 4))
+    val digits = page == KeyPage.Letters && prefs.numberRow
     val letters = when (page) {
         KeyPage.Symbols -> symbolRows(SYMBOLS, KeyPage.MoreSymbols)
         KeyPage.MoreSymbols -> symbolRows(MORE_SYMBOLS, KeyPage.Symbols)

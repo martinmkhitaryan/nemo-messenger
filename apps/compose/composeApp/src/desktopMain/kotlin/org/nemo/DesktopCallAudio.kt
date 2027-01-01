@@ -96,8 +96,10 @@ internal class DesktopSound(
         return List(2) { lines.getOrNull(it).orEmpty() }
     }
 
+    /** What is connected over Bluetooth now comes before something else that was picked. */
     private fun restore() = listOf(sound.output, sound.microphone).zip(picked()).forEach { (side, device) ->
-        if (device.isNotEmpty()) side.wanted.compareAndSet(null, device)
+        val headsets = side.devices.value.filter { it.place == SoundPlace.Headset }
+        if (device.isNotEmpty() && (headsets.isEmpty() || headsets.any { it.id == device })) side.wanted.compareAndSet(null, device)
     }
 
     @Synchronized

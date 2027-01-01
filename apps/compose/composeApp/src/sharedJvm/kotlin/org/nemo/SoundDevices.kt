@@ -21,10 +21,13 @@ internal class SoundSide {
     /** What the user wants. Nothing means that Nemo picks. */
     val wanted = MutableStateFlow<String?>(null)
 
-    /** The one to use: what the user wants if it is there, or else a headset, or else the first one. */
-    val used: Flow<SoundDevice?> = combine(devices, wanted, ::deviceToUse)
+    /** A phone with its camera on is not at the ear. */
+    val loud = MutableStateFlow(false)
 
-    val usedNow: SoundDevice? get() = deviceToUse(devices.value, wanted.value)
+    /** The one to use: what the user wants if it is there, or else a headset, or else the first one. */
+    val used: Flow<SoundDevice?> = combine(devices, wanted, loud, ::deviceToUse)
+
+    val usedNow: SoundDevice? get() = deviceToUse(devices.value, wanted.value, loud.value)
 
     /** A headset that was [justConnected] is meant to be used, whatever was picked before. */
     fun update(now: List<SoundDevice>, justConnected: Boolean = true) {
@@ -41,5 +44,8 @@ internal class SoundSide {
     }
 }
 
-internal fun deviceToUse(devices: List<SoundDevice>, wanted: String?): SoundDevice? =
-    devices.find { it.id == wanted } ?: devices.find { it.place == SoundPlace.Headset } ?: devices.firstOrNull()
+internal fun deviceToUse(devices: List<SoundDevice>, wanted: String?, loud: Boolean = false): SoundDevice? =
+    devices.find { it.id == wanted }
+        ?: devices.find { it.place == SoundPlace.Headset }
+        ?: devices.find { loud && it.place == SoundPlace.Loud }
+        ?: devices.firstOrNull()

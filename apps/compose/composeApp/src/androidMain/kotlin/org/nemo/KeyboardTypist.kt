@@ -15,20 +15,14 @@ internal actual fun keyboardPrefsFile(): File? = appContext?.let { File(it.files
 
 /**
  * Not as a touch: Android drops those when touch vibration is off for the whole phone, and on
- * some phones in battery saver. Nemo's keyboard has levels of its own.
+ * some phones in battery saver. Nemo's keyboard has a switch of its own.
  */
-internal actual fun vibrateKey(level: KeyVibration) {
-    val (effect, millis) = when (level) {
-        KeyVibration.Off -> return
-        KeyVibration.Light -> VibrationEffect.EFFECT_TICK to 15L
-        KeyVibration.Medium -> VibrationEffect.EFFECT_CLICK to 25L
-        KeyVibration.Strong -> VibrationEffect.EFFECT_HEAVY_CLICK to 40L
-    }
+internal actual fun vibrateKey() {
     val vibrator = appContext?.getSystemService(VibratorManager::class.java)?.defaultVibrator ?: return
-    // A phone that does not have the effect gets a plain one, so that the levels differ there too.
-    val known = vibrator.areAllEffectsSupported(effect) == Vibrator.VIBRATION_EFFECT_SUPPORT_YES
+    val click = VibrationEffect.EFFECT_CLICK
+    val known = vibrator.areAllEffectsSupported(click) == Vibrator.VIBRATION_EFFECT_SUPPORT_YES
     vibrator.vibrate(
-        if (known) VibrationEffect.createPredefined(effect) else VibrationEffect.createOneShot(millis, VibrationEffect.DEFAULT_AMPLITUDE),
+        if (known) VibrationEffect.createPredefined(click) else VibrationEffect.createOneShot(25, VibrationEffect.DEFAULT_AMPLITUDE),
         VibrationAttributes.createForUsage(VibrationAttributes.USAGE_HARDWARE_FEEDBACK),
     )
 }

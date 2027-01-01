@@ -85,6 +85,7 @@ class SoundDevicesTest {
     fun linuxListsWhatTheSoundServerHas() {
         val linux = PulseSound(1234, FakeComputer()) { lists[it.last()] }
         assertEquals(listOf("System default", "Built-in Audio", "Martin: Buds"), linux.outputs().map { it.name })
+        assertEquals("Martin: Buds", deviceToUse(linux.outputs(), wanted = null)?.name)
         assertEquals(listOf("System default", "Built-in Microphone"), linux.microphones().map { it.name })
     }
 
@@ -120,6 +121,16 @@ class SoundDevicesTest {
         assertEquals(2, asked.size)
     }
 
+    @Test
+    fun aMacSaysWhatIsConnectedOverBluetooth() {
+        fun device(name: String, transport: String) =
+            """{ "_name" : "$name", "coreaudio_device_output" : 2, "coreaudio_device_transport" : "coreaudio_device_type_$transport" }"""
+        val devices = listOf(device("MacBook Pro Speakers", "builtin"), device("""Ann’s \"AirPods\" 1\/2""", "bluetooth"))
+        val said = """{ "SPAudioDataType" : [ { "_items" : [ ${devices.joinToString()} ], "_name" : "coreaudio_device" } ] }"""
+        assertEquals(setOf("""Ann’s "AirPods" 1/2"""), bluetoothNames(said))
+        assertEquals(emptySet(), bluetoothNames("no json"))
+    }
+
     /** Two microphones and two loudspeakers that say who used them. */
     private class FakeComputer : ComputerSound {
         val opened = CopyOnWriteArrayList<String>()
@@ -127,7 +138,11 @@ class SoundDevicesTest {
 
         @Volatile var names = listOf("built in", "buds")
 
-        override fun outputs() = names.map { SoundDevice("$it speaker", it, SoundPlace.Computer) }
+        @Volatile var bluetooth = ""
+
+        override fun outputs() = names.map {
+            SoundDevice("$it speaker", it, if (it == bluetooth) SoundPlace.Headset else SoundPlace.Computer)
+        }
 
         override fun microphones() = names.map { SoundDevice("$it microphone", it, SoundPlace.Computer) }
 
@@ -161,9 +176,8 @@ class SoundDevicesTest {
         }
     }
 
-    private fun withSound(saved: File, test: (CallSound, FakeComputer, sent: () -> Int) -> Unit) {
+    private fun withSound(saved: File, computer: FakeComputer = FakeComputer(), test: (CallSound, FakeComputer, sent: () -> Int) -> Unit) {
         val sound = CallSound()
-        val computer = FakeComputer()
         var sent = 0
         val call = DesktopSound(lazy { computer }, sound, saved, { ++sent > 0 }, { ByteArray(1_920) })
         call.start()
@@ -196,6 +210,28 @@ class SoundDevicesTest {
         withSound(saved) { _, computer, _ ->
             until("no sound") { computer.opened.size == 2 }
             assertEquals(listOf("buds speaker", "built in microphone"), computer.opened.sorted())
+        }
+    }
+
+    @Test
+    fun bluetoothComesFirstOnAComputer() {
+        val saved = Files.createTempDirectory("nemo-sound").resolve("call_devices").toFile()
+        // Picked in a call before, without the earbuds.
+        saved.writeText("built in speaker\n")
+        withSound(saved, FakeComputer().apply { bluetooth = "buds" }) { sound, computer, _ ->
+            until("no sound") { computer.opened.size == 2 }
+            assertEquals(listOf("buds speaker", "built in microphone"), computer.opened.sorted())
+            // Something else can still be picked.
+            sound.output.wanted.value = "built in speaker"
+            until("not moved") { computer.opened.last() == "built in speaker" }
+        }
+        withSound(saved, FakeComputer().apply { names = listOf("built in") }) { sound, computer, _ ->
+            until("no sound") { computer.opened.size == 2 }
+            // They are connected during the call.
+            computer.bluetooth = "buds"
+            computer.names = listOf("built in", "buds")
+            until("not moved") { "buds speaker" in computer.opened }
+            assertEquals("buds speaker", sound.output.usedNow?.id)
         }
     }
 }
