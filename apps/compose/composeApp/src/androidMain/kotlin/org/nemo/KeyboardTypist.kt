@@ -14,8 +14,8 @@ import java.io.File
 internal actual fun keyboardPrefsFile(): File? = appContext?.let { File(it.filesDir, "keyboard") }
 
 /**
- * Not as a touch: Android drops those when touch vibration is off for the whole phone, and
- * whenever the phone saves battery. Nemo's keyboard has levels of its own.
+ * Not as a touch: Android drops those when touch vibration is off for the whole phone, and on
+ * some phones in battery saver. Nemo's keyboard has levels of its own.
  */
 internal actual fun vibrateKey(level: KeyVibration) {
     val (effect, millis) = when (level) {

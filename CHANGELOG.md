@@ -16,7 +16,7 @@ updated.
 ### Fixed
 
 - Android: Nemo's keyboard vibrates as set in Settings → Keyboard, also when touch vibration
-  is off on the phone or the phone saves battery.
+  is off on the phone.
 
 ### Known limits
 

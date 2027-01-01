@@ -1,6 +1,5 @@
 package org.nemo
 
-import android.os.PowerManager
 import android.os.Process
 import android.os.SystemClock
 import android.os.VibrationAttributes
@@ -102,46 +101,32 @@ class KeyboardOnDeviceTest {
     }
 
     @Test
-    fun keysVibrateWhenThePhoneDropsTouchVibration() {
+    fun keysVibrateWhenTouchVibrationIsOff() {
         val ctx = InstrumentationRegistry.getInstrumentation().targetContext
-        assumeTrue(ctx.getSystemService(VibratorManager::class.java).defaultVibrator.hasVibrator())
+        val vibrator = ctx.getSystemService(VibratorManager::class.java).defaultVibrator
+        assumeTrue(vibrator.hasVibrator())
         compose.setContent { }
         val previous = appContext
         val setting = "system haptic_feedback_enabled"
-        val touch = shell("settings get $setting")
+        val saved = shell("settings get $setting")
         appContext = ctx.applicationContext
         try {
             shell("settings put $setting 0")
-            keysVibrateWhereATouchIs("ignored_for_settings")
-            shell("settings put $setting 1")
-            shell("dumpsys battery unplug")
-            // Refused without a word until the phone has noticed that it is unplugged.
-            waitFor({ "battery saver stays off" }) {
-                shell("cmd power set-mode 1")
-                ctx.getSystemService(PowerManager::class.java).isPowerSaveMode
+            val touch = VibrationAttributes.createForUsage(VibrationAttributes.USAGE_TOUCH)
+            waitFor({ "a touch still vibrates: ${lastVibration("TOUCH")}" }) {
+                vibrator.vibrate(VibrationEffect.createOneShot(20, VibrationEffect.DEFAULT_AMPLITUDE), touch)
+                "ignored_for_settings" in lastVibration("TOUCH")
             }
-            keysVibrateWhereATouchIs("ignored_for_power")
+            for (level in KeyVibration.entries - KeyVibration.Off) {
+                val before = lastVibration("HARDWARE_FEEDBACK")
+                vibrateKey(level)
+                waitFor({ "$level is not in the log" }) { lastVibration("HARDWARE_FEEDBACK") != before }
+                val now = lastVibration("HARDWARE_FEEDBACK")
+                assertFalse("ignored" in now, "$level: $now")
+            }
         } finally {
-            shell("cmd power set-mode 0")
-            shell("dumpsys battery reset")
-            shell(if (touch == "null") "settings delete $setting" else "settings put $setting $touch")
+            shell(if (saved == "null") "settings delete $setting" else "settings put $setting $saved")
             appContext = previous
-        }
-    }
-
-    private fun keysVibrateWhereATouchIs(dropped: String) {
-        val vibrator = checkNotNull(appContext).getSystemService(VibratorManager::class.java).defaultVibrator
-        val touch = VibrationAttributes.createForUsage(VibrationAttributes.USAGE_TOUCH)
-        waitFor({ "a touch is not $dropped: ${lastVibration("TOUCH")}" }) {
-            vibrator.vibrate(VibrationEffect.createOneShot(20, VibrationEffect.DEFAULT_AMPLITUDE), touch)
-            dropped in lastVibration("TOUCH")
-        }
-        for (level in KeyVibration.entries - KeyVibration.Off) {
-            val before = lastVibration("HARDWARE_FEEDBACK")
-            vibrateKey(level)
-            waitFor({ "$level is not in the log" }) { lastVibration("HARDWARE_FEEDBACK") != before }
-            val now = lastVibration("HARDWARE_FEEDBACK")
-            assertFalse("ignored" in now, "$level where a touch is $dropped: $now")
         }
     }
 
