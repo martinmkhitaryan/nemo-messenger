@@ -8,6 +8,13 @@ versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 > All code in this project was written by AI, using
 > Fable 5.1, Opus 4.8 / 5.6, Sol 5.6, Muse Spark 1.3, Grok 4.6 / 4.7 and Composer 2.5.
 
+## [Unreleased]
+
+### Fixed
+
+- Mac and Linux: the voice in calls is no longer cut up. Since 0.11.0 the sound of the
+  microphone came in lumps, and the other side heard silence between them.
+
 ## [0.13.2] - 2027-01-01
 
 Works together with 0.13.1, 0.13.0, 0.12.0, 0.11.0 and 0.10.0. The server does not have to be

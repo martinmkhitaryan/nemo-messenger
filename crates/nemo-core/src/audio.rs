@@ -18,8 +18,9 @@ use crate::playout::Playout;
 pub const SAMPLE_RATE: u32 = 48_000;
 pub const FRAME_MONO: usize = 960; // 20 ms @ 48 kHz
 const FRAME_TIME: Duration = Duration::from_millis(20);
-/// Without anything from the microphone for this long, silence is sent.
-const MIC_LATE: Duration = Duration::from_millis(60);
+/// Without anything from the microphone for this long, silence is sent. Some microphones
+/// deliver their sound in lumps. Silence between two of them would cut the voice up.
+const MIC_LATE: Duration = Duration::from_millis(200);
 #[cfg(not(target_os = "android"))]
 const APM_CHUNK: usize = 480; // 10 ms @ 48 kHz
 const CAPTURE_CAP: usize = SAMPLE_RATE as usize / 5; // 200 ms
@@ -435,6 +436,30 @@ mod tests {
         // Without a microphone the other side still gets something.
         assert_eq!(eng.next_capture_frame().await, vec![0; FRAME_MONO]);
         assert!(start.elapsed() >= MIC_LATE);
+    }
+
+    #[tokio::test]
+    async fn sound_that_comes_in_lumps_is_not_cut_up() {
+        // Java hands over the sound of a microphone every 125 ms, all at once.
+        const LUMP: Duration = Duration::from_millis(125);
+        let eng = AudioEngine::new(false).expect("opus");
+        let mic = eng.clone();
+        tokio::spawn(async move {
+            let sound: Vec<i16> = tone().into_iter().cycle().take(125 * 48).collect();
+            let mut every = tokio::time::interval(LUMP);
+            loop {
+                every.tick().await;
+                mic.push_capture(&sound, SAMPLE_RATE, 1);
+            }
+        });
+        let start = tokio::time::Instant::now();
+        let (mut sent, mut silent) = (0, 0);
+        while start.elapsed() < 12 * LUMP {
+            let frame = eng.next_capture_frame().await;
+            sent += 1;
+            silent += usize::from(frame.iter().all(|s| *s == 0));
+        }
+        assert_eq!(silent, 0, "{silent} of {sent} frames are silence");
     }
 
     #[test]
