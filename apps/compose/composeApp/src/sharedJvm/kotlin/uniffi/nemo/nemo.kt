@@ -687,6 +687,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_nemo_ffi_checksum_method_nemoclient_answer_call(
     ): Int
+    external fun uniffi_nemo_ffi_checksum_method_nemoclient_answer_crossed_call(
+    ): Int
     external fun uniffi_nemo_ffi_checksum_method_nemoclient_call_state(
     ): Int
     external fun uniffi_nemo_ffi_checksum_method_nemoclient_call_view(
@@ -844,6 +846,8 @@ internal object UniffiLib {
     external fun uniffi_nemo_ffi_fn_method_nemoclient_admit_join(`ptr`: Long,`joinRequestUri`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_nemo_ffi_fn_method_nemoclient_answer_call(`ptr`: Long,`callIdHex`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_nemo_ffi_fn_method_nemoclient_answer_crossed_call(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_nemo_ffi_fn_method_nemoclient_call_state(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
@@ -1094,6 +1098,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nemo_ffi_checksum_method_nemoclient_answer_call() and 0xFFFF) != 47303) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_nemo_ffi_checksum_method_nemoclient_answer_crossed_call() and 0xFFFF) != 41001) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_nemo_ffi_checksum_method_nemoclient_call_state() and 0xFFFF) != 16303) {
@@ -1691,6 +1698,12 @@ public interface NemoClientInterface {
     
     fun `answerCall`(`callIdHex`: kotlin.String): DisplayRow
     
+    /**
+     * Two people called each other at once: answer the call that stays, without ringing.
+     * For after every [`fetch_now`](Self::fetch_now). If it cannot be answered, it rings.
+     */
+    fun `answerCrossedCall`(): DisplayRow?
+    
     fun `callState`(): kotlin.String
     
     fun `callView`(): CallView?
@@ -2058,6 +2071,24 @@ open class NemoClient: Disposable, AutoCloseable, NemoClientInterface
         it,
         
         FfiConverterString.lower(`callIdHex`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Two people called each other at once: answer the call that stays, without ringing.
+     * For after every [`fetch_now`](Self::fetch_now). If it cannot be answered, it rings.
+     */
+    @Throws(FfiException::class)override fun `answerCrossedCall`(): DisplayRow? {
+            return FfiConverterOptionalTypeDisplayRow.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_nemo_ffi_fn_method_nemoclient_answer_crossed_call(
+        it,
+        _status)
 }
     }
     )
@@ -3801,6 +3832,38 @@ public object FfiConverterOptionalTypeCallView: FfiConverterRustBuffer<CallView?
         } else {
             buf.put(1)
             FfiConverterTypeCallView.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalTypeDisplayRow: FfiConverterRustBuffer<DisplayRow?> {
+    override fun read(buf: ByteBuffer): DisplayRow? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeDisplayRow.read(buf)
+    }
+
+    override fun allocationSize(value: DisplayRow?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeDisplayRow.allocationSize(value)
+        }
+    }
+
+    override fun write(value: DisplayRow?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeDisplayRow.write(value, buf)
         }
     }
 }

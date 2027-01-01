@@ -2911,9 +2911,7 @@ internal fun applyIncoming(
             }
         }
         if (row.kind != "removed" && row.kind != "reaction_removed" && row.kind != "deleted") {
-            if (messages.none { sameStoredRow(it, row) }) {
-                messages.add(row)
-            }
+            messages.addStored(row)
         }
         if (row.outgoing && outgoing != null) {
             val key = outgoingMapKey(row)

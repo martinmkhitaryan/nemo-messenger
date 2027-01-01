@@ -43,6 +43,16 @@ internal fun sameAuthor(a: DisplayRow, b: DisplayRow): Boolean = a.outgoing == b
 internal fun sameStoredRow(a: DisplayRow, b: DisplayRow): Boolean =
     a.convId == b.convId && a.convSeq == b.convSeq && a.kind == b.kind && sameAuthor(a, b)
 
+/** Adds [row] unless it is there. A call that took the place of another one gets its line. */
+internal fun MutableList<DisplayRow>.addStored(row: DisplayRow) {
+    val at = indexOfFirst { sameStoredRow(it, row) }
+    if (at < 0) {
+        add(row)
+    } else if (row.kind == "call_invite" && this[at].emoji != row.emoji) {
+        this[at] = row
+    }
+}
+
 /** Text rows expire by their own sequence (`target` is 0); other rows name a target. */
 internal fun expiredSeq(row: DisplayRow): ULong = if (row.target != 0UL) row.target else row.convSeq
 
@@ -138,9 +148,7 @@ internal fun mergeDisplayRows(current: List<DisplayRow>, incoming: List<DisplayR
                 continue
             }
         }
-        if (merged.none { sameStoredRow(it, row) }) {
-            merged.add(row)
-        }
+        merged.addStored(row)
     }
     return merged
 }
@@ -305,6 +313,12 @@ internal class NemoVaultStore(val vaultDir: File, client: NemoClient) {
         }
     }
 
+    /** Two people called each other at once. Then one call is enough, and it does not ring. */
+    private suspend fun answerCrossedCall(c: NemoClient) {
+        val answer = withContext(Dispatchers.IO) { runCatching { c.answerCrossedCall() } }
+        if (answer.isFailure || answer.getOrNull() != null) changeCallRows(c) { listOfNotNull(answer.getOrNull()) }
+    }
+
     fun cancelDial() {
         currentDial.value = null
     }
@@ -363,6 +377,7 @@ internal class NemoVaultStore(val vaultDir: File, client: NemoClient) {
             runCatching { freshRows.emit(newRows) }
             if (call.value != null || newRows.any { it.kind.startsWith("call_") }) {
                 syncCall(c)
+                if (call.value?.phase == "calling") scope.launch { answerCrossedCall(c) }
             }
             val contactRows = withContext(Dispatchers.IO) {
                 runCatching { c.listContacts() }.getOrDefault(emptyList())
