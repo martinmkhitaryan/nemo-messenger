@@ -66,12 +66,13 @@ import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudOff
-import androidx.compose.material.icons.filled.Done
 import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.outlined.Timer
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CenterAlignedTopAppBar
@@ -141,6 +142,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -560,7 +562,7 @@ internal fun SessionPane(label: String, vaultDir: File, modifier: Modifier = Mod
     val listState = rememberLazyListState()
     val faces = remember { Faces() }
 
-    Surface(modifier) {
+    KeyboardSurface(modifier) {
         val density = LocalDensity.current
         Box(
             Modifier
@@ -2067,61 +2069,63 @@ private fun ChatThread(
                             shadowElevation = 8.dp,
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                BasicTextField(
-                                    value = draft,
-                                    onValueChange = onDraft,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .heightIn(min = if (isPhone()) 36.dp else 40.dp)
-                                        .padding(
-                                            start = 16.dp,
-                                            end = 4.dp,
-                                            top = if (isPhone()) 8.dp else 10.dp,
-                                            bottom = if (isPhone()) 8.dp else 10.dp,
-                                        )
-                                        .onPreviewKeyEvent { event ->
-                                            if (event.type != KeyEventType.KeyDown) {
-                                                return@onPreviewKeyEvent false
-                                            }
-                                            if (event.key != Key.Enter && event.key != Key.NumPadEnter) {
-                                                return@onPreviewKeyEvent false
-                                            }
-                                            if (event.isShiftPressed) return@onPreviewKeyEvent false
-                                            requestSend()
-                                            true
-                                        },
-                                    textStyle = TextStyle(
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        fontSize = 16.sp,
-                                        lineHeight = 20.sp,
-                                    ),
-                                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                                    maxLines = 5,
-                                    // Soft keyboard keeps its Enter (newline) key — sending
-                                    // is the round button's job. Hardware Enter
-                                    // still sends via onPreviewKeyEvent above
-                                    // (Shift+Enter falls through to newline).
-                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Default),
-                                    keyboardActions = KeyboardActions.Default,
-                                    decorationBox = { inner ->
-                                        // No wrapping Box: it sizes to content and caps the
-                                        // paragraph at ~119px, tripping wrap/scroll (and a
-                                        // misplaced cursor) once text passes it. inner()
-                                        // fills the field on its own.
-                                        if (draft.isEmpty()) {
-                                            Box {
-                                                Text(
-                                                    "Message",
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    fontSize = 16.sp,
-                                                )
+                                NemoKeys {
+                                    BasicTextField(
+                                        value = draft,
+                                        onValueChange = onDraft,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = if (isPhone()) 36.dp else 40.dp)
+                                            .padding(
+                                                start = 16.dp,
+                                                end = 4.dp,
+                                                top = if (isPhone()) 8.dp else 10.dp,
+                                                bottom = if (isPhone()) 8.dp else 10.dp,
+                                            )
+                                            .onPreviewKeyEvent { event ->
+                                                if (event.type != KeyEventType.KeyDown) {
+                                                    return@onPreviewKeyEvent false
+                                                }
+                                                if (event.key != Key.Enter && event.key != Key.NumPadEnter) {
+                                                    return@onPreviewKeyEvent false
+                                                }
+                                                if (event.isShiftPressed) return@onPreviewKeyEvent false
+                                                requestSend()
+                                                true
+                                            },
+                                        textStyle = TextStyle(
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            fontSize = 16.sp,
+                                            lineHeight = 20.sp,
+                                        ),
+                                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                        maxLines = 5,
+                                        // Soft keyboard keeps its Enter (newline) key — sending
+                                        // is the round button's job. Hardware Enter
+                                        // still sends via onPreviewKeyEvent above
+                                        // (Shift+Enter falls through to newline).
+                                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Default),
+                                        keyboardActions = KeyboardActions.Default,
+                                        decorationBox = { inner ->
+                                            // No wrapping Box: it sizes to content and caps the
+                                            // paragraph at ~119px, tripping wrap/scroll (and a
+                                            // misplaced cursor) once text passes it. inner()
+                                            // fills the field on its own.
+                                            if (draft.isEmpty()) {
+                                                Box {
+                                                    Text(
+                                                        "Message",
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        fontSize = 16.sp,
+                                                    )
+                                                    inner()
+                                                }
+                                            } else {
                                                 inner()
                                             }
-                                        } else {
-                                            inner()
-                                        }
-                                    },
-                                )
+                                        },
+                                    )
+                                }
                                 IconButton(onClick = onAttach) {
                                     Icon(
                                         Icons.Filled.AttachFile,
@@ -2693,36 +2697,44 @@ internal fun Avatar(
 
 @Composable
 private fun PassField(label: String, value: String, onChange: (String) -> Unit, onSubmit: (() -> Unit)? = null) {
-    OutlinedTextField(
-        value = value,
-        onValueChange = onChange,
-        label = { Text(label) },
-        visualTransformation = PasswordVisualTransformation(),
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag(label)
-            // Tell the IME / autofill this is a secret — no Gboard learning or dictionary hints.
-            .semantics { password() }
-            .onPreviewKeyEvent { event ->
-                if (onSubmit == null) return@onPreviewKeyEvent false
-                if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                if (event.key != Key.Enter && event.key != Key.NumPadEnter) return@onPreviewKeyEvent false
-                onSubmit()
-                true
+    var seen by remember { mutableStateOf(false) }
+    NemoKeys(secret = true) {
+        OutlinedTextField(
+            value = value,
+            onValueChange = onChange,
+            label = { Text(label) },
+            visualTransformation = if (seen) VisualTransformation.None else PasswordVisualTransformation(),
+            trailingIcon = {
+                IconButton({ seen = !seen }) {
+                    Icon(
+                        if (seen) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                        contentDescription = if (seen) "Hide passphrase" else "Show passphrase",
+                    )
+                }
             },
-        singleLine = true,
-        shape = RoundedCornerShape(12.dp),
-        keyboardOptions = KeyboardOptions(
-            capitalization = KeyboardCapitalization.None,
-            autoCorrectEnabled = false,
-            keyboardType = KeyboardType.Password,
-            imeAction = if (onSubmit != null) ImeAction.Go else ImeAction.Done,
-        ),
-        keyboardActions = KeyboardActions(
-            onGo = { onSubmit?.invoke() },
-            onDone = { onSubmit?.invoke() },
-        ),
-    )
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag(label)
+                // Tell the IME / autofill this is a secret — no Gboard learning or dictionary hints.
+                .semantics { password() }
+                .onPreviewKeyEvent { event ->
+                    if (onSubmit == null) return@onPreviewKeyEvent false
+                    if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                    if (event.key != Key.Enter && event.key != Key.NumPadEnter) return@onPreviewKeyEvent false
+                    onSubmit()
+                    true
+                },
+            singleLine = true,
+            shape = RoundedCornerShape(12.dp),
+            keyboardOptions = KeyboardOptions(
+                capitalization = KeyboardCapitalization.None,
+                autoCorrectEnabled = false,
+                keyboardType = KeyboardType.Password,
+                imeAction = if (onSubmit != null) ImeAction.Go else ImeAction.Next,
+            ),
+            keyboardActions = KeyboardActions(onGo = { onSubmit?.invoke() }),
+        )
+    }
 }
 
 /**

@@ -1,0 +1,394 @@
+package org.nemo
+
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.ImageComposeScene
+import androidx.compose.ui.InternalComposeUiApi
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.PointerId
+import androidx.compose.ui.input.pointer.PointerType
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.scene.ComposeScenePointer
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
+import java.io.File
+import kotlin.test.Test
+import kotlin.test.assertContentEquals
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+class KeyboardTest {
+    private fun signs(prefs: KeyboardPrefs, shift: Shift = Shift.Off): Set<String> =
+        listOf(KeyPage.Letters, KeyPage.Symbols, KeyPage.MoreSymbols).flatMap { keyRows(it, prefs, shift, secret = true) }
+            .flatMap { it.keys }.flatMap { it.held + it.text }.toSet()
+
+    @Test
+    fun everyLetterOfEveryLanguageCanBeTyped() {
+        val alphabets = mapOf(
+            KeyLanguage.English to ('a'..'z'),
+            KeyLanguage.Armenian to ('\u0561'..'\u0587'),
+            KeyLanguage.Russian to ('а'..'я') + 'ё',
+        )
+        for ((language, letters) in alphabets) {
+            val prefs = KeyboardPrefs(language = language)
+            assertEquals(emptyList(), letters.map { it.toString() } - signs(prefs), language.label)
+            // և has no capital letter.
+            val capitals = letters.filter { it != '\u0587' }.map { it.uppercase() }
+            assertEquals(emptyList(), capitals - signs(prefs, Shift.Once), language.label)
+        }
+    }
+
+    /** A passphrase that was made on another keyboard can have any of these. */
+    @Test
+    fun everySignOfAComputerKeyboardCanBeTyped() {
+        val prefs = KeyboardPrefs(language = KeyLanguage.English)
+        val typed = signs(prefs) + signs(prefs, Shift.Once)
+        assertEquals(emptyList(), (' '..'~').map { it.toString() } - typed)
+    }
+
+    @Test
+    fun theDigitsAreOnTheFirstRow() {
+        for (language in KeyLanguage.entries) {
+            val first = keyRows(KeyPage.Letters, KeyboardPrefs(language = language), Shift.Off, secret = false).first()
+            val digits = first.keys.flatMap { it.held }.filter { it[0].isDigit() }
+            assertEquals("1234567890", digits.joinToString(""), language.label)
+        }
+    }
+
+    @Test
+    fun holdingGivesWhatTheCornerShows() {
+        for (language in KeyLanguage.entries) {
+            val keys = keyRows(KeyPage.Letters, KeyboardPrefs(language = language), Shift.Off, secret = false).flatMap { it.keys }
+            keys.filter { it.hint.isNotEmpty() }.forEach { assertEquals(it.hint, it.held.first(), it.text) }
+        }
+    }
+
+    @Test
+    fun everyEmojiIsOneSignAndIsThereOnce() {
+        val all = EMOJI_GROUPS.flatMap { it.emoji }
+        assertEquals(all.distinct(), all)
+        assertEquals(emptyList(), all.filter { lastSignLength(it) != it.length || firstSignLength(it) != it.length })
+    }
+
+    @Test
+    fun settingsAreKept() {
+        val file = File.createTempFile("keyboard", null)
+        try {
+            val prefs = KeyboardPrefs(
+                inChats = false,
+                style = KeyStyle.Floating,
+                size = 1.15f,
+                languages = setOf(KeyLanguage.Russian, KeyLanguage.Armenian),
+                language = KeyLanguage.Russian,
+                numberRow = true,
+                vibration = KeyVibration.Strong,
+            )
+            writeKeyboardPrefs(file, prefs)
+            assertEquals(prefs, readKeyboardPrefs(file))
+            file.writeText("size=90\nlanguages=xx\nstyle=\nvibration=3")
+            assertEquals(KeyboardPrefs(), readKeyboardPrefs(file))
+        } finally {
+            file.delete()
+        }
+        assertTrue(readKeyboardPrefs(file).inChats)
+    }
+
+    @Test
+    fun oneLanguageAlwaysStays() {
+        val one = KeyboardPrefs(languages = setOf(KeyLanguage.Russian), language = KeyLanguage.Russian)
+        assertEquals(one, one.toggled(KeyLanguage.Russian))
+        assertEquals(one, one.nextLanguage())
+        val two = one.toggled(KeyLanguage.English)
+        assertEquals(KeyLanguage.English, two.nextLanguage().language)
+        assertEquals(KeyLanguage.English, two.toggled(KeyLanguage.Russian).language)
+    }
+
+    @Test
+    fun typesIntoAField() = bench {
+        type("h")
+        tap(KeyJob.Shift)
+        type("I", "j")
+        tap(KeyJob.Delete)
+        tap(KeyJob.Space)
+        type("n", "o")
+        text("hI no")
+    }
+
+    @Test
+    fun shiftTwiceKeepsCapitals() = bench {
+        tap(KeyJob.Shift)
+        tap(KeyJob.Shift)
+        assertEquals(Shift.Locked, keyboard.shift)
+        type("A", "B")
+        tap(KeyJob.Shift)
+        type("c")
+        text("ABc")
+    }
+
+    @Test
+    fun holdingAKeyGivesItsOtherSign() = bench(KeyboardPrefs(language = KeyLanguage.Armenian)) {
+        val key = spot("ե")
+        down(1, key)
+        rest(500)
+        up(1)
+        text("և")
+    }
+
+    @Test
+    fun anEmojiIsDeletedAsAWhole() = bench {
+        type("a")
+        keyboard.type("👍")
+        keyboard.type("❤️")
+        keyboard.type("👨‍👩‍👧")
+        tap(KeyJob.Delete)
+        text("a👍❤️")
+        tap(KeyJob.Delete)
+        text("a👍")
+        tap(KeyJob.Delete)
+        text("a")
+    }
+
+    @Test
+    fun holdingDeleteClearsEverything() = bench {
+        keyboard.type("a longer text 👍")
+        down(1, spot(KeyJob.Delete))
+        rest(1_600)
+        up(1)
+        text("")
+    }
+
+    /** The second thumb is often down before the first one is up. */
+    @Test
+    fun twoThumbsLoseNoLetter() = bench {
+        down(1, spot("n"))
+        down(2, spot("e"))
+        up(1)
+        down(1, spot("m"))
+        up(2)
+        up(1)
+        text("nem")
+    }
+
+    @Test
+    fun slidingOnTheSpaceBarMovesTheCursor() = bench {
+        keyboard.type("ab👍")
+        val space = spot(KeyJob.Space)
+        down(1, space)
+        move(1, space, -30f)
+        up(1)
+        type("x")
+        text("xab👍")
+    }
+
+    @Test
+    fun theFieldKeepsItsPlaceAboveTheKeyboard() = bench {
+        assertEquals(HEIGHT - keyboard.covered, room)
+        for (page in KeyPage.entries) {
+            val before = keyboard.covered
+            keyboard.page = page
+            rest(60)
+            assertEquals(before, keyboard.covered, page.name)
+        }
+        focus(false)
+        rest(340)
+        assertNull(keyboard.typist)
+        assertEquals(HEIGHT, room)
+        assertEquals(0, keyboard.covered)
+    }
+
+    @Test
+    fun itNeverCoversMoreThanHalf() {
+        for (style in KeyStyle.entries) {
+            for (language in KeyLanguage.entries) {
+                bench(KeyboardPrefs(style = style, language = language, size = 1.3f, numberRow = true), height = 480) {
+                    assertTrue(keyboard.covered <= 241, "$style $language ${keyboard.covered}")
+                }
+            }
+        }
+    }
+
+    @Test
+    fun noKeyOfAPassphraseLightsUp() = bench(secret = true) {
+        val before = picture()
+        down(1, spot("k"))
+        rest(100)
+        assertContentEquals(before, picture())
+        up(1)
+        text("k")
+    }
+
+    @Test
+    fun aKeyOfAChatLightsUp() = bench {
+        val before = picture()
+        down(1, spot("k"))
+        rest(100)
+        assertFalse(before.contentEquals(picture()))
+        up(1)
+    }
+
+    @Test
+    fun aPassphraseIsSentWithTheArrow() = bench(secret = true) {
+        type("1", "a")
+        tap(KeyJob.Enter)
+        assertEquals(1, done)
+        text("1a")
+    }
+
+    /** Whoever has other signs in the passphrase must still get in. */
+    @Test
+    fun aPassphraseCanBeTypedWithThePhoneToo() = bench(secret = true) {
+        assertNotNull(keyboard.typist)
+        tap(KeyJob.PhoneKeyboard)
+        rest(340)
+        assertNull(keyboard.typist)
+        assertEquals(HEIGHT, room)
+        // The next time it is Nemo's keyboard again.
+        focus(false)
+        rest(100)
+        focus(true)
+        rest(340)
+        assertNotNull(keyboard.typist)
+    }
+
+    @Test
+    fun turnedOffInChatsItIsOnlyForThePassphrase() {
+        val off = KeyboardPrefs(inChats = false)
+        bench(off) { assertNull(keyboard.typist) }
+        bench(off, secret = true) { assertNotNull(keyboard.typist) }
+    }
+
+    private fun bench(
+        prefs: KeyboardPrefs = KeyboardPrefs(language = KeyLanguage.English),
+        secret: Boolean = false,
+        height: Int = HEIGHT,
+        steps: Bench.() -> Unit,
+    ) {
+        val bench = Bench(prefs, secret, height)
+        try {
+            bench.focus(true)
+            bench.rest(260)
+            bench.steps()
+        } finally {
+            bench.close()
+        }
+    }
+
+    private companion object {
+        const val WIDTH = 390
+        const val HEIGHT = 800
+    }
+
+    /** One text field on a phone, typed into with fingers. */
+    @OptIn(ExperimentalComposeUiApi::class, InternalComposeUiApi::class)
+    private class Bench(prefs: KeyboardPrefs, private val secret: Boolean, private val height: Int) {
+        val keyboard = NemoKeyboard(prefs)
+        var room = 0
+        var done = 0
+        private var written by mutableStateOf("")
+        private val field = FocusRequester()
+        private val other = FocusRequester()
+        private val fingers = sortedMapOf<Long, Offset>()
+        private val scene = ImageComposeScene(WIDTH, height, Density(1f)) {
+            NemoTheme(NemoThemeMode.Dark, onModeChange = {}) {
+                CompositionLocalProvider(LocalNemoKeyboard provides keyboard) {
+                    KeyboardSurface(Modifier.fillMaxSize()) {
+                        Column(Modifier.fillMaxSize().onSizeChanged { room = it.height }) {
+                            NemoKeys(secret) {
+                                BasicTextField(
+                                    written,
+                                    { written = it },
+                                    Modifier.focusRequester(field),
+                                    singleLine = secret,
+                                    keyboardOptions = KeyboardOptions(imeAction = if (secret) ImeAction.Go else ImeAction.Default),
+                                    keyboardActions = KeyboardActions { done++ },
+                                )
+                            }
+                            Box(Modifier.focusRequester(other)) { BasicTextField("", {}) }
+                        }
+                    }
+                }
+            }
+        }
+
+        fun focus(here: Boolean) {
+            rest(40)
+            if (here) field.requestFocus() else other.requestFocus()
+        }
+
+        fun rest(ms: Long) {
+            val end = System.nanoTime() + ms * 1_000_000
+            do {
+                scene.render(System.nanoTime())
+                Thread.sleep(8)
+            } while (System.nanoTime() < end)
+        }
+
+        fun picture(): ByteArray = scene.render(System.nanoTime()).encodeToData()!!.bytes
+
+        private fun spots(): List<KeySpot> = with(Density(1f)) {
+            val look = lookOf(keyboard.prefs.style)
+            val letters = keyRows(KeyPage.Letters, keyboard.prefs, keyboard.shift, secret)
+            placeKeys(letters, sizesOf(look, keyboard.prefs, letters, WIDTH.toFloat(), (height / 2).dp.toPx()))
+        }
+
+        fun spot(text: String) = spots().first { it.key.text == text }
+
+        fun spot(job: KeyJob) = spots().first { it.key.job == job }
+
+        fun down(id: Long, spot: KeySpot) {
+            fingers[id] = Offset(spot.left + spot.width / 2, height - keyboard.covered + spot.top + spot.height / 2)
+            send(PointerEventType.Press, null)
+        }
+
+        fun move(id: Long, spot: KeySpot, by: Float) {
+            for (step in 1..10) {
+                fingers[id] = Offset(spot.left + spot.width / 2 + by * step / 10, height - keyboard.covered + spot.top + spot.height / 2)
+                send(PointerEventType.Move, null)
+            }
+        }
+
+        fun up(id: Long) {
+            send(PointerEventType.Release, id)
+            fingers.remove(id)
+        }
+
+        private fun send(type: PointerEventType, lifted: Long?) {
+            val all = fingers.map { (id, at) -> ComposeScenePointer(PointerId(id), at, pressed = id != lifted, type = PointerType.Touch) }
+            scene.sendPointerEvent(type, all)
+            rest(20)
+        }
+
+        private fun tap(spot: KeySpot) {
+            down(1, spot)
+            up(1)
+        }
+
+        fun tap(job: KeyJob) = tap(spot(job))
+
+        fun type(vararg keys: String) = keys.forEach { tap(spot(it)) }
+
+        fun text(expected: String) {
+            rest(40)
+            assertEquals(expected, written)
+        }
+
+        fun close() = scene.close()
+    }
+}

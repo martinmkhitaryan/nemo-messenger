@@ -1,8 +1,8 @@
-# ADR-0036: Android in-app keyboard (opt-in, nice-to-have)
+# ADR-0036: Android in-app keyboard
 
-- **Status:** Proposed
+- **Status:** Accepted (see [Amendment 1](#amendment-1-what-was-built) for what differs from the proposal)
 - **Date:** 2026-10-04
-- **Affects:** README.md sections 48, 51 (if accepted); ADR-0026, ADR-0028; `apps/compose` `androidMain` only
+- **Affects:** README.md section 0; ADR-0026, ADR-0028; `apps/compose`
 
 ## Context
 
@@ -23,6 +23,20 @@ If built, it is an Android-only, in-app Compose keyboard, opt-in, with the syste
 - **Accessibility gate:** TalkBack support and a system-keyboard fallback are required before this can move from Proposed to Accepted.
 
 No change to Rust core, wire format, server, or federation.
+
+## Amendment 1: what was built
+
+Where this differs from the decision above, this part counts.
+
+- **Always on for the passphrase, and on by default in chats.** Settings → Keyboard turns it off in chats. The passphrase field always opens it.
+- **The system keyboard is never out of reach.** A key on the passphrase page and the menu of the language key open it, so a passphrase with other signs never locks anyone out. All other text fields use it.
+- **English, Armenian and Russian**, with the key order of Android's own keyboard (`qwerty`, `armenian_phonetic`, `east_slavic`).
+- **Three styles** (Tiles, Flat, Floating), a size from 80 to 130 %, an optional number row and four levels of vibration.
+- **Emoji are text.** The phone draws them with its own font. No pictures, stickers or animations.
+- **Pressed keys of a passphrase do not light up.**
+- **Still out:** suggestions, autocorrect, swipe typing, voice, learning, any storage of what was typed. Only the settings are stored, in a file outside the vault, because the passphrase is typed before the vault is open.
+- **Accessibility:** every key has a name and an action for TalkBack.
+- **Shared code.** The keyboard is in `sharedJvm`, so it is tested without a phone. Only the connection to the text field and the vibration are Android code. Computers do not show it.
 
 ## Pros
 
@@ -67,3 +81,4 @@ Rejected as the long-term-only answer by the proposer, but retained as the defau
 ## History
 
 - 2026-10-04 — Proposed.
+- 2027-01-01 — Accepted with Amendment 1.
