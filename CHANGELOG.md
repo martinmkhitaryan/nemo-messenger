@@ -10,8 +10,19 @@ versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Mac and Linux: Nemo keeps running when you close its window, so calls and messages still
+  reach you. An icon in the menu bar or the tray opens it again or quits it, and has a dot
+  when something new is waiting. On a desktop without a tray, Nemo stays in the taskbar
+  instead. Ctrl+Q quits it on Linux.
+- Mac and Linux: new messages and missed calls appear as a card in a corner of the screen
+  while you are using another app. A card never shows what was written.
+
 ### Changed
 
+- Mac and Linux: messages count as read only while Nemo is in front.
+- Starting Nemo a second time brings back the one that is already running.
 - People you pick for a group get a tick on their picture instead of a checkbox.
 
 ### Fixed

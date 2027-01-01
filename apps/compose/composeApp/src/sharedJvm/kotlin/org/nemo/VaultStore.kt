@@ -2,6 +2,8 @@ package org.nemo
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -25,7 +27,6 @@ import uniffi.nemo.GroupView
 import uniffi.nemo.NemoClient
 import java.io.File
 import java.util.IdentityHashMap
-import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.time.TimeMark
 import kotlin.time.TimeSource
@@ -192,7 +193,8 @@ internal class NemoVaultStore(val vaultDir: File, client: NemoClient) {
             sound.reset()
         }
 
-    private val started = AtomicBoolean(false)
+    /** The chats are open and messages come in. */
+    val started = MutableStateFlow(false)
     private var jobs: List<Job> = emptyList()
 
     val messagesFlow = MutableStateFlow<List<DisplayRow>>(emptyList())
@@ -205,7 +207,14 @@ internal class NemoVaultStore(val vaultDir: File, client: NemoClient) {
     /** Currently open conversation, or null on the list page / background. */
     val visibleChatId = MutableStateFlow<String?>(null)
 
-    /** True while an activity is resumed. Service uses it to not suppress tray in background. */
+    /** A chat to open, and something to tell, asked for from outside the app's window. */
+    val wantedChat = MutableStateFlow<String?>(null)
+    val problem = MutableStateFlow<String?>(null)
+
+    /** The answer to a call that is on its way: true to take it, false to end it. */
+    val answering = MutableStateFlow<Boolean?>(null)
+
+    /** True while an activity is resumed, or the desktop window is in front. Service uses it to not suppress tray in background. */
     val appForeground = MutableStateFlow(true)
 
     /** Raw deltas from the last fetch, for notification layers to filter. */
@@ -387,6 +396,10 @@ internal fun openVault(vaultDir: File, passphrase: String, secret: ByteArray = d
 internal object VaultStores {
     private val lock = Any()
     private val byPath = mutableMapOf<String, NemoVaultStore>()
+    private val all = MutableStateFlow<List<NemoVaultStore>>(emptyList())
+
+    /** Every unlocked vault. */
+    val open = all.asStateFlow()
     private val byClient = IdentityHashMap<NemoClient, NemoVaultStore>()
 
     fun getOrCreate(vaultDir: File, client: NemoClient): NemoVaultStore {
@@ -407,6 +420,7 @@ internal object VaultStores {
             }
             val store = NemoVaultStore(vaultDir, client)
             byPath[key] = store
+            all.value = byPath.values.toList()
             byClient[client] = store
             return store
         }
@@ -420,7 +434,7 @@ internal object VaultStores {
         synchronized(lock) { return byPath[vaultDir.absolutePath] }
     }
 
-    /** Updated from Activity onResume/onPause; desktop stays foreground. */
+    /** Updated from Activity onResume/onPause. */
     fun setForeground(foreground: Boolean) {
         synchronized(lock) {
             byPath.values.forEach { it.appForeground.value = foreground }
@@ -430,6 +444,7 @@ internal object VaultStores {
     fun remove(vaultDir: File) {
         synchronized(lock) {
             val store = byPath.remove(vaultDir.absolutePath) ?: return
+            all.value = byPath.values.toList()
             val stale = byClient.entries.iterator()
             while (stale.hasNext()) {
                 if (stale.next().value === store) stale.remove()
@@ -452,6 +467,13 @@ internal fun readUpToOf(store: NemoVaultStore, enabled: Boolean): (String) -> UL
     }
 }
 
+private suspend fun MutableStateFlow<String?>.takeEach(use: (String) -> Unit): Nothing = collect {
+    if (it != null) {
+        value = null
+        use(it)
+    }
+}
+
 /**
  * Subscribes the Home UI to the single [NemoVaultStore] owner. Lives here
  * (not in Session.kt) to keep `SessionPane` under the method/function budget.
@@ -468,7 +490,14 @@ internal fun BindVaultStore(
     selectedId: String?,
     readReceiptsEnabled: Boolean,
     groupViews: MutableMap<String, GroupView>,
+    onOpenChat: (String) -> Unit,
+    onProblem: (String) -> Unit,
 ) {
+    val openChat by rememberUpdatedState(onOpenChat)
+    val tell by rememberUpdatedState(onProblem)
+    LaunchedEffect(store) { store?.wantedChat?.takeEach { openChat(it) } }
+    LaunchedEffect(store) { store?.problem?.takeEach { tell(it) } }
+
     LaunchedEffect(store, atHome, readReceiptsEnabled) {
         val s = store ?: return@LaunchedEffect
         if (!atHome) return@LaunchedEffect

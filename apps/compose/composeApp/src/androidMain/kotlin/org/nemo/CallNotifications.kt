@@ -21,7 +21,6 @@ import android.util.Log
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
@@ -125,9 +124,6 @@ internal actual fun onCallChanged(client: NemoClient, previous: CallView?, next:
         }
     }
 }
-
-@Composable
-internal actual fun CallAlert(call: CallScreen?) = Unit
 
 private fun stopFailedCall(ctx: Context, store: NemoVaultStore, call: CallView) {
     CoroutineScope(Dispatchers.Main).launch {

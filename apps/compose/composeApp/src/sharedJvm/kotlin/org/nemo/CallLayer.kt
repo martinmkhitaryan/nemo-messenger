@@ -496,8 +496,40 @@ private fun BoxScope.Rings(glow: () -> Float) {
 /** A call in a wide window: the chats stay in view and in use. */
 @Composable
 internal fun CallCard(call: CallScreen, modifier: Modifier = Modifier, onOpen: (() -> Unit)? = null) {
+    val width = if (call.hasEarpiece) CARD_WIDTH + CARD_BUTTON else CARD_WIDTH
+    FloatingCard(call.name, callStatus(call), modifier.widthIn(max = width), onOpen, face = { CallFace(call, CARD_FACE) }) {
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            val size = CARD_BUTTON
+            if (call.phase == "ringing") {
+                HangUpButton(size, "Decline", call)
+                AnswerButton(size, call)
+            } else {
+                if (call.hasEarpiece) SpeakerButton(size, call)
+                CameraButton(size)
+                MuteButton(size, call)
+                HangUpButton(size, call.endWord, call)
+            }
+        }
+    }
+}
+
+/** Something new in a chat, for someone who is not looking at Nemo. Never says what was written. */
+@Composable
+internal fun NoticeCard(name: String, isGroup: Boolean, text: String, onOpen: () -> Unit) {
+    FloatingCard(name, text, Modifier.widthIn(max = CARD_WIDTH), onOpen, face = { Avatar(name, isGroup, CARD_FACE) })
+}
+
+@Composable
+private fun FloatingCard(
+    title: String,
+    text: String,
+    modifier: Modifier,
+    onOpen: (() -> Unit)?,
+    face: @Composable () -> Unit,
+    buttons: @Composable () -> Unit = {},
+) {
     Surface(
-        modifier.widthIn(max = if (call.hasEarpiece) CARD_WIDTH + CARD_BUTTON else CARD_WIDTH).fillMaxWidth(),
+        modifier.fillMaxWidth(),
         shape = RoundedCornerShape(28.dp),
         color = MaterialTheme.colorScheme.surface,
         contentColor = MaterialTheme.colorScheme.onSurface,
@@ -508,29 +540,18 @@ internal fun CallCard(call: CallScreen, modifier: Modifier = Modifier, onOpen: (
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            CallFace(call, CARD_FACE)
+            face()
             Column(Modifier.weight(1f)) {
                 Text(
-                    call.name,
+                    title,
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Text(callStatus(call), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                val size = CARD_BUTTON
-                if (call.phase == "ringing") {
-                    HangUpButton(size, "Decline", call)
-                    AnswerButton(size, call)
-                } else {
-                    if (call.hasEarpiece) SpeakerButton(size, call)
-                    CameraButton(size)
-                    MuteButton(size, call)
-                    HangUpButton(size, call.endWord, call)
-                }
-            }
+            buttons()
         }
     }
 }

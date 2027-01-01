@@ -298,6 +298,8 @@ internal fun LazyListScope.peopleToTick(contacts: Map<String, String>, ticked: S
 
 internal fun Map<String, String>.nameOf(id: String): String = this[id].orEmpty().ifBlank { shortId(id) }
 
+internal fun chatName(id: String, contacts: Map<String, String>, groups: Map<String, String>): String = groups[id] ?: contacts.nameOf(id)
+
 /** Contacts as id and name, in the order a person would look for them. */
 internal fun byName(contacts: Map<String, String>): List<Pair<String, String>> =
     contacts.keys.map { it to contacts.nameOf(it) }.sortedWith(compareBy({ it.second.lowercase() }, { it.first }))

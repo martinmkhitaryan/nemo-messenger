@@ -527,10 +527,16 @@ internal fun SessionPane(label: String, vaultDir: File, modifier: Modifier = Mod
         selectedId = selected?.id,
         readReceiptsEnabled = readReceipts,
         groupViews = groupViews,
+        onOpenChat = { id ->
+            side = Side.List
+            detailsFor = null
+            selected = ChatTarget(id, chatName(id, contacts, groups), id in groups)
+        },
+        onProblem = ::notice,
     )
 
     // Foreground flag for peer read-mark flushing (backgrounding flushes the
-    // accumulated viewed max). Desktop stays foreground.
+    // accumulated viewed max).
     var isForeground by remember(store) { mutableStateOf(true) }
     LaunchedEffect(store) {
         store?.appForeground?.collect { isForeground = it }
@@ -553,7 +559,6 @@ internal fun SessionPane(label: String, vaultDir: File, modifier: Modifier = Mod
     val callStage = remember { CallStage() }
     val listState = rememberLazyListState()
     val faces = remember { Faces() }
-    CallAlert(call)
 
     Surface(modifier) {
         val density = LocalDensity.current

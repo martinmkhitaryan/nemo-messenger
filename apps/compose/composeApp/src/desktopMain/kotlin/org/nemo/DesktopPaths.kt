@@ -7,7 +7,7 @@ internal val engineLibName: String = System.mapLibraryName("nemo_ffi")
 
 /** Where vaults and preferences live. */
 internal val dataDir: File = File(System.getProperty("user.home")).resolve(
-    if (System.getProperty("os.name").startsWith("Mac")) "Library/Application Support/nemo" else ".local/share/nemo",
+    if (onMac) "Library/Application Support/nemo" else ".local/share/nemo",
 )
 
 /** Set by the launcher of an installed app, not by `./gradlew run`. */
