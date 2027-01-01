@@ -460,6 +460,7 @@ pub async fn pump_loop(state: AppState) {
                 false
             } else {
                 home.sweep_dead_tokens();
+                home.sweep_left_mail();
                 home.record_token_sweep();
                 true
             }

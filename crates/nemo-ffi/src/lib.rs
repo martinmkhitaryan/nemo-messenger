@@ -1762,7 +1762,58 @@ fn prepare_group_send(inner: &mut Inner, group_id_hex: &str) -> Result<(), FfiEr
 /// Fetch and apply one batch of mailbox rows, save them, then acknowledge them.
 /// The flag is true when the mailbox had nothing more.
 fn fetch_mailbox_rows(inner: &mut Inner) -> Result<(Vec<DisplayRow>, bool), FfiError> {
-    let (new_rows, ack_needed, acks, gossip, replies) = {
+    let session = inner.registered()?;
+    let last_acked = session.cursor;
+    let _ = block_on(session.pump_cover());
+    let rows = block_on(session.fetch_mailbox())?;
+    if rows.is_empty() {
+        return Ok((Vec::new(), true));
+    }
+    let (new_rows, ack_upto) = take_mail(inner, &rows, last_acked, false)?;
+    // The server deletes acknowledged rows, so the durable copy must exist
+    // first. The saved cursor already skips these rows if the ack is lost,
+    // and the next successful ack covers them.
+    if ack_upto > last_acked {
+        if let Some(ClientState::Registered(session)) = inner.state.as_ref() {
+            let _ = block_on(session.ack());
+        }
+    }
+    Ok((new_rows, false))
+}
+
+/// Mail that was still in a home that we left.
+fn read_left_mail(inner: &mut Inner) -> Result<Vec<DisplayRow>, FfiError> {
+    let mut shown = Vec::new();
+    for mut left in inner.registered()?.take_left() {
+        // The numbers of that home have nothing to do with those of this one.
+        let retries = std::mem::take(&mut inner.mailbox_retries);
+        let mut done = left.mail.first().map_or(0, |row| row.seq.saturating_sub(1));
+        while !left.mail.is_empty() {
+            let before = done;
+            let (rows, upto) = take_mail(inner, &left.mail, done, true)?;
+            shown.extend(rows);
+            done = upto;
+            left.mail.retain(|row| row.seq > done);
+            if done == before {
+                // A message that waits for another one, as in `drain_mailbox_before_move`.
+                std::thread::sleep(std::time::Duration::from_millis(250));
+            }
+        }
+        inner.mailbox_retries = retries;
+        let _ = block_on(left.ack(&inner.registered()?.install));
+    }
+    Ok(shown)
+}
+
+/// Read `rows` and save what they say, with the cursor behind the last one that was read. Mail
+/// of a home that we `left` leaves the cursor alone. Returns what is new, and that last one.
+fn take_mail(
+    inner: &mut Inner,
+    rows: &[nemo_core::MailboxRow],
+    last_acked: u64,
+    left: bool,
+) -> Result<(Vec<DisplayRow>, u64), FfiError> {
+    let (new_rows, ack_upto, acks, gossip, replies) = {
         let Inner {
             state,
             groups,
@@ -1791,22 +1842,16 @@ fn fetch_mailbox_rows(inner: &mut Inner) -> Result<(Vec<DisplayRow>, bool), FfiE
             None => return Err(FfiError::Core("busy".into())),
         };
         let self_hex = ids::to_hex(&session.identity_id());
-        let last_acked = session.cursor;
-        let _ = block_on(session.pump_cover());
-        let rows = block_on(session.fetch_mailbox())?;
-        if rows.is_empty() {
-            return Ok((Vec::new(), true));
-        }
         {
             let contacts: Vec<_> = session.contacts.keys().copied().collect();
             let mut new_rows = Vec::new();
             if let Some(first) = rows.first() {
-                if messages_lost(last_acked, first.seq) {
+                if !left && messages_lost(last_acked, first.seq) {
                     new_rows.push(lost_marker(inbox, next_seq));
                 }
             }
             let mut ack_upto = last_acked;
-            for row in &rows {
+            for row in rows {
                 match apply_group_mailbox_row(
                     session,
                     groups,
@@ -1831,7 +1876,10 @@ fn fetch_mailbox_rows(inner: &mut Inner) -> Result<(Vec<DisplayRow>, bool), FfiE
                         *n = n.saturating_add(1);
                         if *n >= MAILBOX_MLS_RETRIES {
                             mailbox_retries.remove(&row.seq);
-                            new_rows.push(lost_marker(inbox, next_seq));
+                            // It may have been read before we left.
+                            if !left {
+                                new_rows.push(lost_marker(inbox, next_seq));
+                            }
                             ack_upto = row.seq;
                         } else {
                             break;
@@ -1849,7 +1897,7 @@ fn fetch_mailbox_rows(inner: &mut Inner) -> Result<(Vec<DisplayRow>, bool), FfiE
             // like acks/gossip — a send's persist_home must not make the ratchet
             // durable ahead of inbox rows this fetch has not saved yet (B1).
             let mut replies: Vec<(String, AppBody)> = Vec::new();
-            for row in &rows {
+            for row in rows {
                 if row.seq > ack_upto {
                     continue;
                 }
@@ -2324,8 +2372,10 @@ fn fetch_mailbox_rows(inner: &mut Inner) -> Result<(Vec<DisplayRow>, bool), FfiE
             // inbox rows and this advanced cursor together, atomically. No send
             // runs inside the decrypt loop any more — acks, gossip and ringing
             // replies are all deferred past the persist below.
-            session.cursor = ack_upto;
-            (new_rows, ack_upto > last_acked, acks, gossip, replies)
+            if !left {
+                session.cursor = ack_upto;
+            }
+            (new_rows, ack_upto, acks, gossip, replies)
         }
     };
     persist(inner)?;
@@ -2334,15 +2384,7 @@ fn fetch_mailbox_rows(inner: &mut Inner) -> Result<(Vec<DisplayRow>, bool), FfiE
     // doing it before the persist above could store a cursor ahead of rows a
     // crash would then drop.
     send_acks_and_gossip(inner, acks, gossip, replies);
-    // The server deletes acknowledged rows, so the durable copy must exist
-    // first. The saved cursor already skips these rows if the ack is lost,
-    // and the next successful ack covers them.
-    if ack_needed {
-        if let Some(ClientState::Registered(session)) = inner.state.as_ref() {
-            let _ = block_on(session.ack());
-        }
-    }
-    Ok((new_rows, false))
+    Ok((new_rows, ack_upto))
 }
 
 /// Best-effort. Each send saves the advanced ratchet before it posts.
@@ -2466,22 +2508,22 @@ fn idle_maintenance(inner: &mut Inner) -> Vec<DisplayRow> {
     for group_id in group_ids {
         let _ = maintain_group(inner, &group_id, &revoked);
     }
-    newly
-        .iter()
-        .map(|id| {
-            push_control(
-                &mut inner.inbox,
-                &mut inner.next_seq,
-                ids::to_hex(id),
-                0,
-                now,
-                "revoked",
-                String::new(),
-                0,
-                false,
-            )
-        })
-        .collect()
+    // A home that was down when we left it may be back, with mail.
+    let mut rows = read_left_mail(inner).unwrap_or_default();
+    rows.extend(newly.iter().map(|id| {
+        push_control(
+            &mut inner.inbox,
+            &mut inner.next_seq,
+            ids::to_hex(id),
+            0,
+            now,
+            "revoked",
+            String::new(),
+            0,
+            false,
+        )
+    }));
+    rows
 }
 
 fn maintain_group(
@@ -2979,7 +3021,11 @@ impl NemoClient {
                             }
                         }
                         inner.state = Some(ClientState::Registered(session));
+                        inner.mailbox_retries.clear();
                         persist(&inner)?;
+                        // What came in while we moved.
+                        let rows = read_left_mail(&mut inner)?;
+                        inner.fresh.extend(rows);
                         let _ = restock(&mut inner, SYNC_PREKEY_STOCK);
                         {
                             let Inner {
@@ -5140,6 +5186,39 @@ mod tests {
         bob.send_text(peer, "hi".into()).unwrap();
         assert!(again.fetch_now().unwrap().iter().any(|r| r.text == "hi"));
         for d in [dir, bob_dir] {
+            let _ = fs::remove_dir_all(d);
+        }
+    }
+
+    #[test]
+    fn what_is_sent_during_a_move_arrives() {
+        let (a_base, a_state) = serve_home_state();
+        let (b_base, b_state) = serve_home_state();
+        pin_servers(&a_state, &b_state);
+        let dirs = ["a", "b"].map(|n| temp_dir(&format!("nemo-ffi-during-{n}")));
+        let [alice, bob] = [0, 1].map(|i| client_at(&dirs[i]));
+        alice.register(a_base.clone()).unwrap();
+        bob.register(a_base).unwrap();
+        let peer = bob
+            .add_contact(alice.mint_share_uri().unwrap(), "A".into())
+            .unwrap();
+        bob.send_text(peer.clone(), "before".into()).unwrap();
+        // The new home takes its time, and by then the old one has been emptied.
+        let slow = block_on(Arc::clone(&b_state.home).lock_owned());
+        let moving = {
+            let alice = Arc::clone(&alice);
+            std::thread::spawn(move || alice.register(b_base))
+        };
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        for n in 0..3 {
+            bob.send_text(peer.clone(), format!("during {n}")).unwrap();
+        }
+        drop(slow);
+        moving.join().unwrap().unwrap();
+        let rows = alice.fetch_now().unwrap();
+        let shown: Vec<_> = rows.iter().map(|r| r.text.as_str()).collect();
+        assert_eq!(shown, ["before", "during 0", "during 1", "during 2"]);
+        for d in dirs {
             let _ = fs::remove_dir_all(d);
         }
     }

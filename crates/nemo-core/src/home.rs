@@ -12,7 +12,7 @@ use nemo_wire::ids::{self, IdentityId, ServerId, KEY_LEN};
 use nemo_wire::prekey::SignedPrekey;
 use nemo_wire::{
     AuthScope, ContactCard, DiscoveryRecord, GroupAdmit, GroupInvite, HomeServerBinding,
-    MailboxOwnerAuth, RevocationStatement, ServerBundle, VerifyingKey, RESPONSE_NONCE_HEADER,
+    RevocationStatement, ServerBundle, VerifyingKey, RESPONSE_NONCE_HEADER,
     RESPONSE_SIG_HEADER, verify_response,
 };
 
@@ -169,6 +169,32 @@ pub enum EnqueueResult {
 pub struct MailboxRow {
     pub seq: u64,
     pub inner: InnerEnvelope,
+}
+
+/// What a home that we left still had for us.
+pub struct LeftHome<T> {
+    transport: T,
+    bundle: ServerBundle,
+    cursor: u64,
+    pub mail: Vec<MailboxRow>,
+}
+
+impl<T: HomeTransport> LeftHome<T> {
+    async fn fetch_rest(&mut self, install: &Installation) -> Result<()> {
+        loop {
+            let rows = fetch_rows(&self.transport, &self.bundle, install, self.cursor).await?;
+            let Some(last) = rows.last().filter(|last| last.seq > self.cursor) else {
+                return Ok(());
+            };
+            self.cursor = last.seq;
+            self.mail.extend(rows);
+        }
+    }
+
+    /// Call this once the mail is saved: the home deletes it.
+    pub async fn ack(&self, install: &Installation) -> Result<()> {
+        ack_rows(&self.transport, &self.bundle, install, self.cursor).await
+    }
 }
 
 /// A 1:1 peer we can send to after invite-first discovery.
@@ -430,6 +456,7 @@ pub struct HomeSession<T> {
     pub home_base: String,
     pub privacy: PrivacyMode,
     move_todo: MoveTodo,
+    left: Vec<LeftHome<T>>,
     /// Last look at our own binding on the home. In-memory, so every unlock looks.
     binding_checked_unix: u64,
     pending_outers: Mutex<Vec<OuterEnvelope>>,
@@ -457,6 +484,7 @@ impl<T: HomeTransport> HomeSession<T> {
                 home_base: String::new(),
                 privacy: PrivacyMode::Normal,
                 move_todo: MoveTodo::default(),
+                left: Vec::new(),
                 binding_checked_unix: 0,
                 pending_outers: Mutex::new(Vec::new()),
                 cover_next_ms: Mutex::new(0),
@@ -559,8 +587,8 @@ impl<T: HomeTransport> HomeSession<T> {
             }
         }
         let old = std::mem::replace(&mut self.transport, new_transport);
-        self.bundle = bundle;
-        self.cursor = 0;
+        let old_bundle = std::mem::replace(&mut self.bundle, bundle);
+        let old_cursor = std::mem::take(&mut self.cursor);
         self.set_home_base(new_base);
         self.binding_checked_unix = now_unix;
         // The new home has no prekeys of ours yet: the caller saves the vault,
@@ -569,12 +597,48 @@ impl<T: HomeTransport> HomeSession<T> {
         self.move_todo.groups = self.groups.iter().map(|g| (g.group_id, None)).collect();
         // Groups first: the old home closes the mailbox once it sees the card.
         self.retry_group_fanout(Some((&old, &old_base))).await;
-        if Self::post_binding(&old, &card).await.is_err() && !old_base.is_empty() {
+        let told = self.leave(old, old_bundle, old_cursor, &card).await;
+        if told.is_err() && !old_base.is_empty() {
             self.move_todo.homes.push(old_base);
         }
         let new_base = self.home_base.clone();
         self.move_todo.homes.retain(|h| *h != new_base);
         Ok(card)
+    }
+
+    /// Tell a home that we moved, and take along what it still has for us.
+    async fn leave(
+        &mut self,
+        transport: T,
+        bundle: ServerBundle,
+        cursor: u64,
+        card: &ContactCard,
+    ) -> Result<()> {
+        let mut left = LeftHome {
+            transport,
+            bundle,
+            cursor,
+            mail: Vec::new(),
+        };
+        // Up to 0.15.0 a home deletes the mail as soon as it hears of the move.
+        let told = match left.fetch_rest(&self.install).await {
+            // It is gone. Waiting for it a second time helps nobody.
+            Err(e @ CoreError::Transport(_)) => Err(e),
+            _ => Self::post_binding(&left.transport, card).await,
+        };
+        if told.is_ok() {
+            // Nothing new comes in there any more, so this is the last of it.
+            let _ = left.fetch_rest(&self.install).await;
+        }
+        if !left.mail.is_empty() {
+            self.left.push(left);
+        }
+        told
+    }
+
+    /// Mail from homes that we left, to be read and then acknowledged.
+    pub fn take_left(&mut self) -> Vec<LeftHome<T>> {
+        std::mem::take(&mut self.left)
     }
 
     /// Point each group in [`MoveTodo::groups`] at this mailbox. `old` is the
@@ -650,7 +714,12 @@ impl<T: HomeTransport> HomeSession<T> {
                 [0; KEY_LEN],
             )?;
             let told = match self.transport.redirect(&home) {
-                Some(old) => Self::post_binding(&old, &card).await,
+                Some(old) => match fetch_bundle(&old).await {
+                    Ok(bundle) if bundle.server_id == self.bundle.server_id => Ok(()),
+                    // Mail that was read already cannot be read again, so start at the front.
+                    Ok(bundle) => self.leave(old, bundle, 0, &card).await,
+                    Err(e) => Err(e),
+                },
                 None => Err(CoreError::Transport(format!("no transport for {home}"))),
             };
             if told.is_err() && !matches!(told, Err(CoreError::Denied)) {
@@ -714,6 +783,7 @@ impl<T: HomeTransport> HomeSession<T> {
             home_base: state.home_base,
             privacy: state.privacy,
             move_todo: state.move_todo,
+            left: Vec::new(),
             binding_checked_unix: 0,
             pending_outers: Mutex::new(Vec::new()),
             cover_next_ms: Mutex::new(0),
@@ -1531,32 +1601,8 @@ impl<T: HomeTransport> HomeSession<T> {
     }
 
     pub async fn fetch_mailbox(&mut self) -> Result<Vec<MailboxRow>> {
-        let auth = self.mailbox_body_auth("/v1/mailbox/fetch", self.cursor, FETCH_LIMIT)?;
-        let res = signed_call(
-            &self.transport,
-            &self.bundle,
-            HttpRequest {
-                method: "POST",
-                path: "/v1/mailbox/fetch".into(),
-                headers: vec![],
-                body: auth.encode(),
-            },
-        )
-        .await?;
-        let Value::Array(items) = cbor::decode(check_body(&res)?)? else {
-            return Err(CoreError::Wire(nemo_wire::WireError::Cbor(
-                "fetch must be an array",
-            )));
-        };
-        let mut rows = Vec::new();
-        for item in items {
-            let Value::Map(m) = item else {
-                return Err(CoreError::Wire(nemo_wire::WireError::Cbor("fetch row")));
-            };
-            let seq = cbor::expect_uint(cbor::map_get(&m, 0)?)?;
-            let inner = InnerEnvelope::decode_padded(cbor::expect_bytes(cbor::map_get(&m, 1)?)?)?;
-            rows.push(MailboxRow { seq, inner });
-        }
+        let rows =
+            fetch_rows(&self.transport, &self.bundle, &self.install, self.cursor).await?;
         if let Some(last) = rows.last() {
             self.cursor = last.seq;
         }
@@ -1564,19 +1610,7 @@ impl<T: HomeTransport> HomeSession<T> {
     }
 
     pub async fn ack(&self) -> Result<()> {
-        let auth = self.mailbox_body_auth("/v1/mailbox/ack", self.cursor, 1)?;
-        let res = signed_call(
-            &self.transport,
-            &self.bundle,
-            HttpRequest {
-                method: "POST",
-                path: "/v1/mailbox/ack".into(),
-                headers: vec![],
-                body: auth.encode(),
-            },
-        )
-        .await?;
-        check_empty(&res)
+        ack_rows(&self.transport, &self.bundle, &self.install, self.cursor).await
     }
 
     pub async fn create_group(
@@ -1921,17 +1955,6 @@ impl<T: HomeTransport> HomeSession<T> {
         owner_header(&self.install, &self.bundle, method, path, body)
     }
 
-    fn mailbox_body_auth(
-        &self,
-        path: &str,
-        cursor: u64,
-        limit: u64,
-    ) -> Result<MailboxOwnerAuth> {
-        let scope = AuthScope::body(self.bundle.server_id, "POST", path);
-        self.install
-            .mailbox_owner_auth(cursor, limit, now_unix(), scope)
-    }
-
     /// Carries the durable fetch cursor so the home only wakes us for mail
     /// newer than what this client already consumed.
     fn wakeup_owner_header(&self) -> Result<String> {
@@ -2001,6 +2024,66 @@ async fn fetch_bundle<T: HomeTransport>(transport: &T) -> Result<ServerBundle> {
     bundle.verify()?;
     verify_signed_response(&bundle, &nonce, &res)?;
     Ok(bundle)
+}
+
+/// The next page of our mailbox after `cursor`.
+async fn fetch_rows<T: HomeTransport>(
+    transport: &T,
+    bundle: &ServerBundle,
+    install: &Installation,
+    cursor: u64,
+) -> Result<Vec<MailboxRow>> {
+    let scope = AuthScope::body(bundle.server_id, "POST", "/v1/mailbox/fetch");
+    let auth = install.mailbox_owner_auth(cursor, FETCH_LIMIT, now_unix(), scope)?;
+    let res = signed_call(
+        transport,
+        bundle,
+        HttpRequest {
+            method: "POST",
+            path: "/v1/mailbox/fetch".into(),
+            headers: vec![],
+            body: auth.encode(),
+        },
+    )
+    .await?;
+    let Value::Array(items) = cbor::decode(check_body(&res)?)? else {
+        return Err(CoreError::Wire(nemo_wire::WireError::Cbor(
+            "fetch must be an array",
+        )));
+    };
+    let mut rows = Vec::new();
+    for item in items {
+        let Value::Map(m) = item else {
+            return Err(CoreError::Wire(nemo_wire::WireError::Cbor("fetch row")));
+        };
+        let seq = cbor::expect_uint(cbor::map_get(&m, 0)?)?;
+        let inner = InnerEnvelope::decode_padded(cbor::expect_bytes(cbor::map_get(&m, 1)?)?)?;
+        rows.push(MailboxRow { seq, inner });
+    }
+    Ok(rows)
+}
+
+/// The home deletes everything up to `cursor`.
+async fn ack_rows<T: HomeTransport>(
+    transport: &T,
+    bundle: &ServerBundle,
+    install: &Installation,
+    cursor: u64,
+) -> Result<()> {
+    let scope = AuthScope::body(bundle.server_id, "POST", "/v1/mailbox/ack");
+    let auth = install.mailbox_owner_auth(cursor, 1, now_unix(), scope)?;
+    let res = signed_call(
+        transport,
+        bundle,
+        HttpRequest {
+            method: "POST",
+            path: "/v1/mailbox/ack".into(),
+            headers: vec![],
+            body: auth.encode(),
+        },
+    )
+    .await?;
+    check_empty(&res)
 }
 
 async fn signed_call<T: HomeTransport>(

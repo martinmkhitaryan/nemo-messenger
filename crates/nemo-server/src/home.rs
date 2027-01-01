@@ -173,7 +173,7 @@ pub(crate) struct HomeDirty {
     pub mailbox_acked: HashMap<IdentityId, u64>,
     /// `DELETE` these exact `(owner, seq)` rows (expiry GC).
     pub mailbox_dropped: Vec<(IdentityId, u64)>,
-    /// `DELETE` all rows for these owners (mailbox disabled).
+    /// `DELETE` all rows for these owners (revoked).
     pub mailbox_cleared: HashSet<IdentityId>,
     /// Upsert these tokens by primary key (minted or field-changed).
     pub tokens: HashSet<[u8; KEY_LEN]>,
@@ -599,7 +599,8 @@ impl HomeServer {
         }
     }
 
-    /// Higher `seq` on another server disables this mailbox (phase 1 §5.3).
+    /// Higher `seq` on another server disables this mailbox (phase 1 §5.3). What is in it stays
+    /// until the owner fetches it or it expires.
     pub fn observe_binding(
         &mut self,
         identity_id: IdentityId,
@@ -652,6 +653,13 @@ impl HomeServer {
         Ok(())
     }
 
+    /// The owner lives on another server now, and may fetch what came before that.
+    fn moved_away(&self, owner: &IdentityId) -> bool {
+        self.directory.get(owner).is_some_and(|row| {
+            row.revocation.is_none() && row.binding.server_id != self.server_id()
+        })
+    }
+
     pub fn note_group_membership(&mut self, identity_id: IdentityId, group_id: GroupId) {
         let list = self.memberships.entry(identity_id).or_default();
         if !list.contains(&group_id) {
@@ -685,6 +693,13 @@ impl HomeServer {
         }
         self.dirty.identities.insert(stmt.identity_id);
         self.disable_mailbox(stmt.identity_id);
+        if let Some(box_) = self.mailboxes.get_mut(&stmt.identity_id) {
+            let seqs: Vec<u64> = box_.rows.keys().copied().collect();
+            for seq in seqs {
+                remove_row(box_, seq);
+            }
+        }
+        self.dirty.mailbox_cleared.insert(stmt.identity_id);
         let removed = self.memberships.remove(&stmt.identity_id);
         if removed.is_some() {
             self.dirty.memberships.insert(stmt.identity_id);
@@ -920,7 +935,7 @@ impl HomeServer {
         now_unix: u64,
     ) -> Result<impl Iterator<Item = &StoredEnvelope>> {
         let scope = AuthScope::body(self.server_id(), "POST", "/v1/mailbox/fetch");
-        self.check_owner(owner, auth, now_unix, &scope)?;
+        self.check_reader(owner, auth, now_unix, &scope)?;
         if auth.limit == 0 || auth.limit > FETCH_LIMIT_MAX {
             return Err(ServerError::FetchLimit);
         }
@@ -937,7 +952,7 @@ impl HomeServer {
 
     pub fn ack(&mut self, owner: IdentityId, auth: &MailboxOwnerAuth, now_unix: u64) -> Result<()> {
         let scope = AuthScope::body(self.server_id(), "POST", "/v1/mailbox/ack");
-        self.check_owner(owner, auth, now_unix, &scope)?;
+        self.check_reader(owner, auth, now_unix, &scope)?;
         let box_ = self
             .mailboxes
             .get_mut(&owner)
@@ -969,8 +984,22 @@ impl HomeServer {
         now_unix: u64,
         expect: &AuthScope,
     ) -> Result<()> {
+        if self.mailbox_disabled(owner) {
+            return Err(ServerError::OwnerAuth);
+        }
+        self.check_reader(owner, auth, now_unix, expect)
+    }
+
+    /// [`check_owner`](Self::check_owner), also for somebody who moved away.
+    fn check_reader(
+        &mut self,
+        owner: IdentityId,
+        auth: &MailboxOwnerAuth,
+        now_unix: u64,
+        expect: &AuthScope,
+    ) -> Result<()> {
         let box_ = self.mailboxes.get(&owner).ok_or(ServerError::OwnerAuth)?;
-        if box_.disabled {
+        if box_.disabled && !self.moved_away(&owner) {
             return Err(ServerError::OwnerAuth);
         }
         if auth.mailbox_hint.as_slice() != owner.as_slice() {
@@ -1008,10 +1037,6 @@ impl HomeServer {
 
     fn disable_mailbox(&mut self, owner: IdentityId) {
         if let Some(box_) = self.mailboxes.get_mut(&owner) {
-            let seqs: Vec<u64> = box_.rows.keys().copied().collect();
-            for seq in seqs {
-                remove_row(box_, seq);
-            }
             box_.disabled = true;
         }
         self.prekeys.remove(&owner);
@@ -1020,7 +1045,6 @@ impl HomeServer {
                 *mailbox != owner
             }
         });
-        self.dirty.mailbox_cleared.insert(owner);
         self.dirty.tokens_dropped.insert(owner);
         self.dirty.prekeys.insert(owner);
         self.dirty.identities.insert(owner);
@@ -1116,6 +1140,19 @@ impl HomeServer {
         if !dropped.is_empty() {
             self.dirty.mailbox_dropped.extend(dropped);
             self.dirty.identities.insert(owner);
+        }
+    }
+
+    /// Mail for people who moved away goes when it expires. Nothing else cleans their mailbox.
+    pub fn sweep_left_mail(&mut self) {
+        let left: Vec<IdentityId> = self
+            .mailboxes
+            .iter()
+            .filter(|(_, box_)| box_.disabled && !box_.rows.is_empty())
+            .map(|(id, _)| *id)
+            .collect();
+        for owner in left {
+            self.gc_mailbox(owner);
         }
     }
 
