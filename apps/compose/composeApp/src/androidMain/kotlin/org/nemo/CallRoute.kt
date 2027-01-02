@@ -19,15 +19,17 @@ import kotlinx.coroutines.launch
  *
  * Android does not use Bluetooth earbuds for a call until the app asks for them. Their microphone works only while
  * the call is also heard on them, but the phone's own works with everything.
+ *
+ * Nothing of this is done on the thread that draws: asking for the devices and moving the microphone take a moment.
  */
 internal class CallRoute(context: Context, private val sound: CallSound, private val record: AudioRecord) {
     private val audio = context.getSystemService(AudioManager::class.java)
-    private val scope = CoroutineScope(Dispatchers.Main.immediate)
+    private val scope = CoroutineScope(ONE_BY_ONE)
 
     private val changes = object : AudioDeviceCallback() {
-        override fun onAudioDevicesAdded(added: Array<out AudioDeviceInfo>) = look()
+        override fun onAudioDevicesAdded(added: Array<out AudioDeviceInfo>) = lookSoon()
 
-        override fun onAudioDevicesRemoved(removed: Array<out AudioDeviceInfo>) = look()
+        override fun onAudioDevicesRemoved(removed: Array<out AudioDeviceInfo>) = lookSoon()
     }
 
     fun start() {
@@ -43,9 +45,16 @@ internal class CallRoute(context: Context, private val sound: CallSound, private
     fun stop() {
         scope.cancel()
         audio.unregisterAudioDeviceCallback(changes)
-        audio.clearCommunicationDevice()
-        sound.output.forget()
-        sound.microphone.forget()
+        // After a switch that is going on right now, and before the next call.
+        CoroutineScope(ONE_BY_ONE).launch {
+            audio.clearCommunicationDevice()
+            sound.output.forget()
+            sound.microphone.forget()
+        }
+    }
+
+    private fun lookSoon() {
+        scope.launch { look() }
     }
 
     private fun look() {
@@ -93,6 +102,9 @@ internal class CallRoute(context: Context, private val sound: CallSound, private
     }
 
     private companion object {
+        /** The same for all calls, so that the end of one cannot undo the start of the next. */
+        val ONE_BY_ONE = Dispatchers.IO.limitedParallelism(1)
+
         const val PHONE = "Phone"
         const val PHONE_MICROPHONE = "phone microphone"
         val WIRELESS = setOf(AudioDeviceInfo.TYPE_BLUETOOTH_SCO, AudioDeviceInfo.TYPE_BLE_HEADSET, AudioDeviceInfo.TYPE_HEARING_AID)

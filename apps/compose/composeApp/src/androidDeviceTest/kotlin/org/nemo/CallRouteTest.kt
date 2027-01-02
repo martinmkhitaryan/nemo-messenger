@@ -41,21 +41,29 @@ class CallRouteTest {
         try {
             until { sound.output.devices.value.any { it.id == LOUDSPEAKER } }
             assertEquals("Phone", sound.microphone.usedNow?.name)
-            sound.output.wanted.value = LOUDSPEAKER
-            until { audio.communicationDevice?.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+            // The thread that draws has no part in it: here it does nothing but wait.
+            var moved = false
+            instrumentation.runOnMainSync {
+                sound.output.wanted.value = LOUDSPEAKER
+                moved = soon { audio.communicationDevice?.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+            }
+            assertTrue(moved, "The call is not on the speaker.")
         } finally {
             instrumentation.runOnMainSync { route.stop() }
             record.release()
             audio.mode = mode
         }
-        assertTrue(sound.output.devices.value.isEmpty())
+        until { sound.output.devices.value.isEmpty() }
     }
 
-    private fun until(isSo: () -> Boolean) {
+    private fun until(isSo: () -> Boolean) = assertTrue(soon(isSo), "not in time")
+
+    private fun soon(isSo: () -> Boolean): Boolean {
         val end = System.currentTimeMillis() + 10_000
         while (!isSo()) {
-            check(System.currentTimeMillis() < end) { "not in time" }
+            if (System.currentTimeMillis() > end) return false
             Thread.sleep(50)
         }
+        return true
     }
 }
