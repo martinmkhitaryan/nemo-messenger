@@ -109,6 +109,7 @@ class KeyboardTest {
                 languages = setOf(KeyLanguage.Russian, KeyLanguage.Armenian),
                 language = KeyLanguage.Russian,
                 numberRow = true,
+                bottomRow = false,
                 vibration = false,
             )
             writeKeyboardPrefs(file, prefs)
@@ -275,9 +276,13 @@ class KeyboardTest {
     @Test
     fun theKeysAreAwayFromTheEdgeOfThePhone() {
         for (style in KeyStyle.entries) {
-            bench(KeyboardPrefs(style = style, language = KeyLanguage.English), height = 850) {
-                val keys = spots()
-                assertEquals(60, keyboard.covered - keys.last().bottom.roundToInt(), "$style")
+            val prefs = KeyboardPrefs(style = style, language = KeyLanguage.English)
+            bench(prefs, height = 850) { assertEquals(60, keyboard.covered - spots().last().bottom.roundToInt(), "$style") }
+            // Without the arrow and the globe, the last keys are where those were.
+            bench(prefs.copy(bottomRow = false), height = 850) {
+                assertTrue(keyboard.covered - spots().last().bottom.roundToInt() in 1..20, "$style")
+                tap(KeySpot(Key(KeyJob.Space), WIDTH / 2f, keyboard.covered - 30f, 0f, 0f))
+                text(" ")
             }
         }
     }

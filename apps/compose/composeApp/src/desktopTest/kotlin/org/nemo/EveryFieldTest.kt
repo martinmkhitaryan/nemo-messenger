@@ -79,6 +79,31 @@ class EveryFieldTest {
         }
     }
 
+    @Test
+    fun theSettingsHaveASwitchForEveryRow() {
+        val keyboard = NemoKeyboard(KeyboardPrefs(language = KeyLanguage.English))
+        val height = 1200
+        val scene = ImageComposeScene(400, height, Density(1f)) {
+            NemoTheme(NemoThemeMode.Light, {}) {
+                Column { KeyboardPage(keyboard, PhoneVibration(on = true) {}) }
+            }
+        }
+        try {
+            fun draw() = repeat(4) { scene.render(it * 16_000_000L) }
+            fun changes(prefs: KeyboardPrefs) = (height - 1 downTo 0 step 20).any { y ->
+                keyboard.change(KeyboardPrefs(language = KeyLanguage.English))
+                draw()
+                scene.sendPointerEvent(PointerEventType.Press, Offset(200f, y.toFloat()))
+                scene.sendPointerEvent(PointerEventType.Release, Offset(200f, y.toFloat()))
+                keyboard.prefs == prefs
+            }
+            assertTrue(changes(KeyboardPrefs(language = KeyLanguage.English, bottomRow = false)))
+            assertTrue(changes(KeyboardPrefs(language = KeyLanguage.English, numberRow = true)))
+        } finally {
+            scene.close()
+        }
+    }
+
     /** What the keyboard of a phone does with a field that has nothing else to do. */
     @Test
     fun doneClosesTheKeyboard() {

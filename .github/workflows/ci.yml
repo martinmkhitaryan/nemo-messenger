@@ -367,7 +367,6 @@ jobs:
       - name: Start home for emulator
         env:
           NEMO_TURN_SECRET: nemo-dev-turn
-          NEMO_TURN_URL: turn:10.0.2.2:3478
         run: |
           cargo build -p nemo-server
           unset DATABASE_URL

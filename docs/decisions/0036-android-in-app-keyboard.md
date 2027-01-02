@@ -68,6 +68,12 @@ Where this differs from the decision above, this part counts.
 - **Only where text is written:** messages and names. The passphrase has no way to the settings, and links and numbers have no emoji.
 - **For TalkBack** both are actions of the comma key, because holding and sliding is not possible with it.
 
+## Amendment 7: the bottom row can be hidden
+
+- **Bottom row** in the settings of the keyboard hides the arrow and the globe below the keys. It is on at first. Without it the keys are at the lower edge, and the chat has that much more room.
+- **Nothing is lost:** the globe next to the space bar changes the language, and the back gesture closes the keyboard.
+- **The picture of the keyboard shows the row** as it is. With the three buttons of a phone there is no such row, and no switch for it.
+
 ## Pros
 
 - Removes one exposure vector: Gboard (or any third-party IME) no longer sees plaintext when the built-in is enabled.
@@ -117,3 +123,4 @@ Rejected as the long-term-only answer by the proposer, but retained as the defau
 - 2027-01-01 — Amendment 4: one setting for the number row.
 - 2027-01-01 — Amendment 5: every text field.
 - 2027-01-02 — Amendment 6: emoji on the comma key.
+- 2027-01-02 — Amendment 7: the bottom row can be hidden.

@@ -6,7 +6,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use axum::body::Bytes;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{DefaultBodyLimit, Path, Request, State};
-use axum::http::{header, HeaderMap, Method, StatusCode};
+use axum::http::{header, HeaderMap, Method, StatusCode, Uri};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -381,7 +381,7 @@ async fn mint_contact(State(st): State<AppState>, headers: HeaderMap) -> Respons
     mint_token(st, headers, false).await
 }
 
-async fn issue_turn(State(st): State<AppState>, headers: HeaderMap) -> Response {
+async fn issue_turn(State(st): State<AppState>, uri: Uri, headers: HeaderMap) -> Response {
     let (owner, auth) = match require_owner(&headers) {
         Ok(v) => v,
         Err(s) => return s.into_response(),
@@ -392,7 +392,7 @@ async fn issue_turn(State(st): State<AppState>, headers: HeaderMap) -> Response 
         return map_err(e).into_response();
     }
     drop(home);
-    let cred = crate::turn::issue();
+    let cred = crate::turn::issue(&uri, &headers);
     cbor_ok(cbor::encode(&Value::Map(vec![
         (0, Value::Text(cred.url)),
         (1, Value::Text(cred.username)),

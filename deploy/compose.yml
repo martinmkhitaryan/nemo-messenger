@@ -29,7 +29,8 @@ services:
       DATABASE_URL: postgres://nemo:${NEMO_POSTGRES_PASSWORD:-nemo}@postgres:5432/nemo
       NEMO_IDENTITY_FILE: /var/lib/nemo/identity.cbor
       NEMO_TURN_SECRET: ${NEMO_TURN_SECRET:-nemo-dev-turn}
-      NEMO_TURN_URL: ${NEMO_TURN_URL:-turn:127.0.0.1:3478}
+      # Without it, every device gets the relay at the address that it reached the server at.
+      NEMO_TURN_URL: ${NEMO_TURN_URL:-}
     volumes:
       - nemo-identity:/var/lib/nemo
     expose:

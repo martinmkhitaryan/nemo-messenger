@@ -108,6 +108,7 @@ internal fun KeyboardPage(keyboard: NemoKeyboard, phone: PhoneVibration = rememb
     }
     SettingsCard(padding = 0.dp) {
         SwitchLine("Number row", prefs.numberRow) { keyboard.change(prefs.copy(numberRow = it)) }
+        if (roomForBottomRow()) SwitchLine("Bottom row", prefs.bottomRow) { keyboard.change(prefs.copy(bottomRow = it)) }
         SwitchLine("Vibration", prefs.vibration && phone.on, if (phone.on) null else "Off on the phone") {
             keyboard.change(prefs.copy(vibration = it))
             when {

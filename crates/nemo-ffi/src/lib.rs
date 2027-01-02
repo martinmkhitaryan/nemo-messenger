@@ -6418,6 +6418,60 @@ mod tests {
         cleanup(dirs);
     }
 
+    /// Needs a relay, like the test above, that listens on all addresses of this machine. Its
+    /// `NEMO_TURN_URL` has `{host}` in place of the address.
+    #[test]
+    fn a_call_between_two_networks_has_sound_on_both_sides() {
+        let everywhere = std::env::var("NEMO_TURN_URL").is_ok_and(|url| url.contains("{host}"));
+        // Documentation address (RFC 5737). This only looks for the way there.
+        let socket = std::net::UdpSocket::bind("0.0.0.0:0").unwrap();
+        let network = socket.connect("192.0.2.1:9").and_then(|()| socket.local_addr());
+        let (Ok(network), true, Ok(_)) = (network, everywhere, std::env::var("NEMO_TEST_TURN"))
+        else {
+            eprintln!("skip relay call test: no second address, or no relay on it");
+            return;
+        };
+        let (base, server) = serve_home_state();
+        // The app speaks HTTP only with this machine, so Bob's way is through a web server that
+        // he reaches at the other address.
+        let listener = runtime()
+            .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+            .unwrap();
+        let front = format!("http://{}", listener.local_addr().unwrap());
+        let named = format!("{}:8443", network.ip()).parse::<axum::http::HeaderValue>().unwrap();
+        let app = router(server).layer(axum::middleware::map_request(
+            move |mut req: axum::extract::Request| {
+                req.headers_mut().insert("x-forwarded-host", named.clone());
+                std::future::ready(req)
+            },
+        ));
+        runtime().spawn(async move { axum::serve(listener, app).await.expect("serve") });
+        let dirs = [0, 1].map(|i| temp_dir(&format!("nemo-ffi-networks-{i}")));
+        let [alice, bob] = [0, 1].map(|i| client_at(&dirs[i]));
+        alice.register(base).unwrap();
+        bob.register(front).unwrap();
+        let relay = |client: &NemoClient| turn_config(&client.inner.lock().unwrap()).unwrap().url;
+        assert!(relay(&alice).starts_with("turn:127.0.0.1:"));
+        assert!(relay(&bob).starts_with(&format!("turn:{}:", network.ip())));
+
+        let bob_id = alice
+            .add_contact(bob.mint_share_uri().unwrap(), "B".into())
+            .unwrap();
+        bob.add_contact(alice.mint_share_uri().unwrap(), "A".into())
+            .unwrap();
+        alice.start_call(bob_id).unwrap();
+        bob.fetch_now().unwrap();
+        let ringing = bob.call_view().unwrap().expect("ringing");
+        bob.answer_call(ringing.call_id).unwrap();
+        alice.fetch_now().unwrap();
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while alice.received_rtp().unwrap() == 0 || bob.received_rtp().unwrap() == 0 {
+            assert!(std::time::Instant::now() < end, "no sound between the networks");
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        cleanup(dirs);
+    }
+
     /// Needs a relay, like the test above.
     #[test]
     fn two_who_call_each_other_at_once_get_one_call() {

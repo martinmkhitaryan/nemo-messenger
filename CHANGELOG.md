@@ -8,6 +8,26 @@ versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 > All code in this project was written by AI, using
 > Fable 5.1, Opus 4.8 / 5.6, Sol 5.6, Muse Spark 1.3, Grok 4.6 / 4.7 and Composer 2.5.
 
+## [Unreleased]
+
+### Added
+
+- Android: **Bottom row** in the settings of Nemo's keyboard shows or hides the arrow and the
+  globe below the keys.
+
+### Changed
+
+- Server: `NEMO_TURN_URL` is no longer needed when the call relay runs on the same machine.
+  In it, `{host}` stands for the address that the device uses for the server.
+- Server: the relay of `deploy/compose.server.yml` listens on all addresses. `NEMO_TURN_IP` is
+  only needed together with `NEMO_TURN_PUBLIC_IP`.
+
+### Fixed
+
+- Calls work when the server is in several networks, for example at home and in ZeroTier. Every
+  device now gets the relay address of the network that it reached the server in, and the two
+  sides of a call may be in different ones.
+
 ## [0.16.2] - 2027-01-02
 
 Works together with 0.16.1, 0.16.0, 0.15.0, 0.14.0, 0.13.3, 0.13.2, 0.13.1, 0.13.0, 0.12.0, 0.11.0

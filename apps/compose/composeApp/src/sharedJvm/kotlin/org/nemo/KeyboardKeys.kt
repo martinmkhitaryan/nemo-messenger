@@ -48,6 +48,8 @@ internal data class KeyboardPrefs(
     val languages: Set<KeyLanguage> = KeyLanguage.entries.toSet(),
     val language: KeyLanguage = phoneLanguage(),
     val numberRow: Boolean = false,
+    /** The arrow and the globe below the keys. */
+    val bottomRow: Boolean = true,
     val vibration: Boolean = true,
 ) {
     /** In the order of the list, and never none. */
@@ -84,6 +86,7 @@ internal fun readKeyboardPrefs(file: File): KeyboardPrefs {
         languages = languages,
         language = language.takeIf { it in languages } ?: languages.min(),
         numberRow = flag("numberRow", plain.numberRow),
+        bottomRow = flag("bottomRow", plain.bottomRow),
         // Up to 0.14.0 it had levels, and one of them was Off.
         vibration = if (saved.getProperty("vibration") == "Off") false else flag("vibration", plain.vibration),
     )
@@ -97,6 +100,7 @@ internal fun writeKeyboardPrefs(file: File, prefs: KeyboardPrefs) {
     saved["languages"] = prefs.languages.sorted().joinToString(",") { it.code }
     saved["language"] = prefs.language.code
     saved["numberRow"] = prefs.numberRow.toString()
+    saved["bottomRow"] = prefs.bottomRow.toString()
     saved["vibration"] = prefs.vibration.toString()
     runCatching {
         file.parentFile?.mkdirs()

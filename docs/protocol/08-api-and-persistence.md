@@ -127,7 +127,7 @@ Body: `RevocationStatement`. Home wipes mailbox material and returns hosted grou
 
 ### 3.11 TURN credentials
 
-`POST /v1/turn`: empty body, `nemo-owner` auth. Response `{0: url, 1: username, 2: credential, 3: ttl_secs}`. Username is `{expiry}:{random hex}` and MUST NOT contain `identity_id`. Credential is coturn REST HMAC-SHA1 ([ADR-0035](../decisions/0035-ephemeral-turn-credentials.md)). No table.
+`POST /v1/turn`: empty body, `nemo-owner` auth. Response `{0: url, 1: username, 2: credential, 3: ttl_secs}`. The URL has the host that the device reached the server at, unless the operator has set another. Username is `{expiry}:{random hex}` and MUST NOT contain `identity_id`. Credential is coturn REST HMAC-SHA1 ([ADR-0035](../decisions/0035-ephemeral-turn-credentials.md)). No table.
 
 ---
 
