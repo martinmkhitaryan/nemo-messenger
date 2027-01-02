@@ -2912,7 +2912,7 @@ dependencies = [
 
 [[package]]
 name = "nemo-core"
-version = "0.16.3"
+version = "0.16.4"
 dependencies = [
  "argon2",
  "async-trait",
@@ -2951,7 +2951,7 @@ dependencies = [
 
 [[package]]
 name = "nemo-ffi"
-version = "0.16.3"
+version = "0.16.4"
 dependencies = [
  "axum",
  "cc",
@@ -2966,7 +2966,7 @@ dependencies = [
 
 [[package]]
 name = "nemo-server"
-version = "0.16.3"
+version = "0.16.4"
 dependencies = [
  "axum",
  "base64 0.23.1",
@@ -2990,7 +2990,7 @@ dependencies = [
 
 [[package]]
 name = "nemo-wire"
-version = "0.16.3"
+version = "0.16.4"
 dependencies = [
  "base64 0.23.1",
  "ed25519-dalek 3.0.0",
