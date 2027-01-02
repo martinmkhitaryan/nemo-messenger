@@ -8,12 +8,28 @@ versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 > All code in this project was written by AI, using
 > Fable 5.1, Opus 4.8 / 5.6, Sol 5.6, Muse Spark 1.3, Grok 4.6 / 4.7 and Composer 2.5.
 
-## [Unreleased]
+## [0.16.2] - 2027-01-02
+
+Works together with 0.16.1, 0.16.0, 0.15.0, 0.14.0, 0.13.3, 0.13.2, 0.13.1, 0.13.0, 0.12.0, 0.11.0
+and 0.10.0. The server does not have to be updated after 0.16.0.
 
 ### Fixed
 
-- Android: the screen no longer stops for a moment when you choose another device in a call, and
-  the buttons change smoothly.
+- Android: the screen no longer stops for a moment when you choose another device in a call.
+- The buttons for the sound of a call change smoothly from one device to the other.
+
+### Known limits
+
+- Android: wireless earbuds cannot be only the microphone while the sound is on the phone.
+  Sound on the earbuds with the phone's microphone works.
+- Android: a passphrase with emoji, or with letters that Nemo's keyboard does not have,
+  cannot be typed.
+- Nemo's keyboard has no suggestions, autocorrect or swipe typing.
+- Windows: no camera yet. **Scan QR** opens a picture there.
+- Android: installs over 0.16.1, 0.16.0, 0.15.0, 0.14.0, 0.13.3, 0.13.2, 0.13.1, 0.13.0, 0.12.0,
+  0.11.0, 0.10.0 and 0.6.0, but not over 0.5.3 and earlier.
+- macOS: the app is not notarized. On the first start, choose **Open Anyway** in
+  **System Settings → Privacy & Security**.
 
 ## [0.16.1] - 2027-01-02
 
