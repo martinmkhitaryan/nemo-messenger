@@ -202,16 +202,20 @@ internal fun ensureChannels(ctx: Context) {
     }
 }
 
-/**
- * Android changes nothing in a channel that is there already, so this is a new one. Whoever turned
- * [old] down or up, chose a sound for it or stopped its vibration keeps that.
- */
-internal fun messageChannel(old: NotificationChannel?): NotificationChannel {
-    val chosen = old?.importance?.takeIf { it != NotificationManager.IMPORTANCE_DEFAULT || old.hasUserSetImportance() }
-    return NotificationChannel(MSG_CHANNEL, "Messages", chosen ?: NotificationManager.IMPORTANCE_HIGH).apply {
-        if (old != null && old.hasUserSetSound()) setSound(old.sound, old.audioAttributes)
+internal fun messageChannel(old: NotificationChannel?): NotificationChannel =
+    NotificationChannel(MSG_CHANNEL, "Messages", NotificationManager.IMPORTANCE_HIGH).apply {
+        keepChoices(old, usual = NotificationManager.IMPORTANCE_DEFAULT)
         enableVibration(old == null || old.id == STILL_MSG_CHANNEL || old.shouldVibrate())
     }
+
+/**
+ * Android changes nothing in a channel that is there already, so a change needs a new one. Whoever turned
+ * the [old] one down or up, or chose a sound for it, keeps that. [usual] is the importance it began with.
+ */
+internal fun NotificationChannel.keepChoices(old: NotificationChannel?, usual: Int) {
+    if (old == null) return
+    if (old.importance != usual || old.hasUserSetImportance()) importance = old.importance
+    if (old.hasUserSetSound()) setSound(old.sound, old.audioAttributes)
 }
 
 internal fun syncChannelId(): String = SYNC_CHANNEL

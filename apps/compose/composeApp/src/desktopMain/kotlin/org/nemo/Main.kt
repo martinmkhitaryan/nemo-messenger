@@ -189,6 +189,8 @@ internal actual fun isPhone(): Boolean = false
 
 internal actual fun menuOverKeyboard() = PopupProperties(focusable = true)
 
+internal actual fun stopRinging(client: NemoClient) = Ringtone.stop(client)
+
 internal actual fun onCallChanged(client: NemoClient, previous: CallView?, next: CallView?) {
     if (next?.phase == "ringing") Ringtone.start(client, next.remainingMillis()) else Ringtone.stop(client)
     if (next != null && next.phase != "ringing") {

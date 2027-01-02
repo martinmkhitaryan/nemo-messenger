@@ -7,8 +7,10 @@ import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.MediaRecorder
+import android.os.PowerManager
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import kotlin.test.assertEquals
@@ -20,9 +22,38 @@ class CallRouteTest {
     private val ctx = instrumentation.targetContext
 
     /** An emulator has no headset. What it has must be listed, and used when it is picked. */
-    @SuppressLint("MissingPermission")
     @Test
-    fun theLoudspeakerCanBePicked() {
+    fun theLoudspeakerCanBePicked() = inCall { audio, sound ->
+        assertEquals("Phone", sound.microphone.usedNow?.name)
+        // The thread that draws has no part in it: here it does nothing but wait.
+        var moved = false
+        instrumentation.runOnMainSync {
+            sound.output.wanted.value = LOUDSPEAKER
+            moved = soon { audio.communicationDevice?.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+        }
+        assertTrue(moved, "The call is not on the speaker.")
+    }
+
+    /** A cheek must not press anything. With the sound on the speaker, a hand in front of the phone changes nothing. */
+    @Test
+    fun theScreenGoesDarkOnlyAtTheEar() {
+        val power = ctx.getSystemService(PowerManager::class.java)
+        assumeTrue("cannot feel an ear", power.isWakeLockLevelSupported(PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK))
+        inCall { _, sound ->
+            assumeTrue("has no earpiece", sound.output.devices.value.any { it.id == EARPIECE })
+            until { darkAtEar() }
+            sound.output.wanted.value = LOUDSPEAKER
+            until { !darkAtEar() }
+            sound.output.wanted.value = EARPIECE
+            until { darkAtEar() }
+        }
+        until { !darkAtEar() }
+    }
+
+    private fun darkAtEar() = Regex("PROXIMITY_SCREEN_OFF_WAKE_LOCK\\s+'nemo:ear'").containsMatchIn(shell("dumpsys power"))
+
+    @SuppressLint("MissingPermission")
+    private fun inCall(test: (AudioManager, CallSound) -> Unit) {
         instrumentation.uiAutomation.grantRuntimePermission(ctx.packageName, Manifest.permission.RECORD_AUDIO)
         val audio = ctx.getSystemService(AudioManager::class.java)
         val size = AudioRecord.getMinBufferSize(48_000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
@@ -40,14 +71,7 @@ class CallRouteTest {
         instrumentation.runOnMainSync { route.start() }
         try {
             until { sound.output.devices.value.any { it.id == LOUDSPEAKER } }
-            assertEquals("Phone", sound.microphone.usedNow?.name)
-            // The thread that draws has no part in it: here it does nothing but wait.
-            var moved = false
-            instrumentation.runOnMainSync {
-                sound.output.wanted.value = LOUDSPEAKER
-                moved = soon { audio.communicationDevice?.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
-            }
-            assertTrue(moved, "The call is not on the speaker.")
+            test(audio, sound)
         } finally {
             instrumentation.runOnMainSync { route.stop() }
             record.release()

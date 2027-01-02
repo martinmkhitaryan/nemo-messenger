@@ -8,6 +8,7 @@ import android.media.AudioRecord
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
@@ -20,11 +21,19 @@ import kotlinx.coroutines.launch
  * Android does not use Bluetooth earbuds for a call until the app asks for them. Their microphone works only while
  * the call is also heard on them, but the phone's own works with everything.
  *
+ * While a call is heard on the earpiece, the screen is off at the ear, so that the cheek presses nothing.
+ *
  * Nothing of this is done on the thread that draws: asking for the devices and moving the microphone take a moment.
  */
 internal class CallRoute(context: Context, private val sound: CallSound, private val record: AudioRecord) {
     private val audio = context.getSystemService(AudioManager::class.java)
     private val scope = CoroutineScope(ONE_BY_ONE)
+
+    /** Android turns the screen off and on by itself while we hold this. Some devices cannot feel an ear. */
+    private val darkAtEar = context.getSystemService(PowerManager::class.java)
+        .takeIf { it.isWakeLockLevelSupported(PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK) }
+        ?.newWakeLock(PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK, "nemo:ear")
+        ?.apply { setReferenceCounted(false) }
 
     private val changes = object : AudioDeviceCallback() {
         override fun onAudioDevicesAdded(added: Array<out AudioDeviceInfo>) = lookSoon()
@@ -47,6 +56,7 @@ internal class CallRoute(context: Context, private val sound: CallSound, private
         audio.unregisterAudioDeviceCallback(changes)
         // After a switch that is going on right now, and before the next call.
         CoroutineScope(ONE_BY_ONE).launch {
+            stayLit()
             audio.clearCommunicationDevice()
             sound.output.forget()
             sound.microphone.forget()
@@ -65,8 +75,14 @@ internal class CallRoute(context: Context, private val sound: CallSound, private
     }
 
     private fun hearOn(device: SoundDevice?) {
+        if (device?.place == SoundPlace.Ear) darkAtEar?.acquire() else stayLit()
         val info = outputs().find { (_, id) -> id == device?.id }?.first
         if (info == null || !audio.setCommunicationDevice(info)) audio.clearCommunicationDevice()
+    }
+
+    /** Not before the phone is away from the ear. */
+    private fun stayLit() {
+        if (darkAtEar?.isHeld == true) darkAtEar.release(PowerManager.RELEASE_FLAG_WAIT_FOR_NO_PROXIMITY)
     }
 
     private fun speakInto(device: SoundDevice?) {

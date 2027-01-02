@@ -39,13 +39,19 @@ import uniffi.nemo.CallView
 import uniffi.nemo.NemoClient
 import java.util.concurrent.atomic.AtomicInteger
 
-private const val INCOMING_CHANNEL = "nemo_incoming_calls"
+private const val INCOMING_CHANNEL = "nemo_ringing_calls"
+
+/** Up to 0.16.3. It had no rhythm of its own. */
+private const val OLD_INCOMING_CHANNEL = "nemo_incoming_calls"
 private const val ACTIVE_CHANNEL = "nemo_active_calls"
-private const val INCOMING_ID = 2
+internal const val INCOMING_ID = 2
 internal const val ACTIVE_ID = 3
 private const val ANSWER = "org.nemo.ANSWER"
 private const val DECLINE = "org.nemo.DECLINE"
 private const val END = "org.nemo.END"
+
+/** Waits for nothing, then a second on and a second off. */
+private val RING_RHYTHM = longArrayOf(0, 1_000, 1_000)
 
 // Unlike extras, the identifier participates in PendingIntent equality. Never
 // reuse an old action for a different call, including after an identity change.
@@ -75,15 +81,12 @@ internal fun callNotification(ctx: Context, call: CallView, title: String): Noti
     val manager = ctx.getSystemService(NotificationManager::class.java)
     val incoming = call.phase == "ringing"
     val channel = if (incoming) {
-        NotificationChannel(INCOMING_CHANNEL, "Incoming calls", NotificationManager.IMPORTANCE_HIGH).apply {
-            val audio = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE).build()
-            setSound(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE), audio)
-            enableVibration(true)
-        }
+        incomingChannel(manager.getNotificationChannel(OLD_INCOMING_CHANNEL))
     } else {
         NotificationChannel(ACTIVE_CHANNEL, "Ongoing calls", NotificationManager.IMPORTANCE_LOW)
     }
     manager.createNotificationChannel(channel)
+    if (incoming) manager.deleteNotificationChannel(OLD_INCOMING_CHANNEL)
     val flags = PendingIntent.FLAG_IMMUTABLE
     fun open(action: String): PendingIntent {
         val intent = Intent(ctx, CallActivity::class.java).setIdentifier(call.token()).setAction(action)
@@ -112,8 +115,18 @@ internal fun callNotification(ctx: Context, call: CallView, title: String): Noti
         val person = Person.Builder().setName(title).build()
         builder.setStyle(Notification.CallStyle.forOngoingCall(person, stopIntent))
     }
-    return builder.build()
+    // Rings and vibrates over and over. Until it ends, Android also lets no other notification play its sound over it.
+    return builder.build().also { if (incoming) it.flags = it.flags or Notification.FLAG_INSISTENT }
 }
+
+internal fun incomingChannel(old: NotificationChannel?): NotificationChannel =
+    NotificationChannel(INCOMING_CHANNEL, "Incoming calls", NotificationManager.IMPORTANCE_HIGH).apply {
+        val audio = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE).build()
+        setSound(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE), audio)
+        keepChoices(old, usual = NotificationManager.IMPORTANCE_HIGH)
+        vibrationPattern = RING_RHYTHM
+        enableVibration(old == null || old.shouldVibrate())
+    }
 
 /** Seen for a moment at most. */
 private fun endedCall(ctx: Context): Notification {
@@ -127,6 +140,10 @@ private fun CallView.title(store: NemoVaultStore): String = store.contactsFlow.v
 internal fun clearCallNotifications(ctx: Context) {
     ctx.getSystemService(NotificationManager::class.java).cancel(INCOMING_ID)
     stopCallService(ctx)
+}
+
+internal actual fun stopRinging(client: NemoClient) {
+    appContext?.getSystemService(NotificationManager::class.java)?.cancel(INCOMING_ID)
 }
 
 internal actual fun onCallChanged(client: NemoClient, previous: CallView?, next: CallView?) {

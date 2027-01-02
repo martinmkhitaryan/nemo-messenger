@@ -3,8 +3,10 @@ package org.nemo
 import android.Manifest
 import android.app.KeyguardManager
 import android.app.Notification
+import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.media.AudioAttributes
 import androidx.compose.ui.test.ComposeTimeoutException
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
@@ -28,6 +30,7 @@ import uniffi.nemo.NemoClient
 import uniffi.nemo.VideoPicture
 import java.io.File
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -60,6 +63,59 @@ class CallNotificationTest {
         val other = callNotification(ctx, invite.copy(callId = "second"), "Ada")
         assertNotEquals(answer, other.button("Answer"))
         assertNotEquals(decline, other.button("Decline"))
+    }
+
+    @Test
+    fun ringsInARhythmUntilItIsAnswered() {
+        val incoming = callNotification(ctx, invite, "Ada")
+        assertTrue(incoming.flags and Notification.FLAG_INSISTENT != 0)
+        assertEquals(0, callNotification(ctx, invite.copy(phase = "live"), "Ada").flags and Notification.FLAG_INSISTENT)
+        val channel = incomingChannel(null)
+        assertEquals(channel.id, incoming.channelId)
+        assertEquals(listOf(0L, 1_000L, 1_000L), channel.vibrationPattern.toList())
+        assertTrue(channel.shouldVibrate())
+        // Only with this do others have to wait.
+        assertEquals(AudioAttributes.USAGE_NOTIFICATION_RINGTONE, channel.audioAttributes.usage)
+
+        val turnedDown = incomingChannel(NotificationChannel("nemo_incoming_calls", "Incoming calls", NotificationManager.IMPORTANCE_LOW))
+        assertEquals(NotificationManager.IMPORTANCE_LOW, turnedDown.importance, "what was set stays")
+        assertFalse(turnedDown.shouldVibrate(), "what was set stays")
+    }
+
+    @Test
+    fun anotherNotificationDoesNotSilenceACall() {
+        InstrumentationRegistry.getInstrumentation().uiAutomation
+            .grantRuntimePermission(ctx.packageName, Manifest.permission.POST_NOTIFICATIONS)
+        val manager = ctx.getSystemService(NotificationManager::class.java)
+        ensureChannels(ctx)
+        manager.notify(INCOMING_ID, callNotification(ctx, invite, "Ada"))
+        try {
+            assumeTrue("cannot ring", soon { rings() })
+            val message = Notification.Builder(ctx, messageChannelId()).setSmallIcon(android.R.drawable.ic_dialog_info)
+            manager.notify(OTHER_ID, message.setContentTitle("Another app").build())
+            compose.waitUntil(10_000) { manager.activeNotifications.any { it.id == OTHER_ID } }
+            Thread.sleep(1_000)
+            assertTrue(rings(), "The call has stopped ringing.")
+        } finally {
+            manager.cancel(OTHER_ID)
+            manager.cancel(INCOMING_ID)
+        }
+        assertTrue(soon { !rings() }, "It rings although the call is over.")
+    }
+
+    /** What Android says it plays right now, over and over: the notification of our call, and no other. */
+    private fun rings(): Boolean {
+        val playing = Regex("m(?:Sound|Vibrate)NotificationKey=(\\S+)").findAll(shell("dumpsys notification"))
+            .map { it.groupValues[1] }.filter { it != "null" }.toList()
+        return playing.isNotEmpty() && playing.all { "|${ctx.packageName}|$INCOMING_ID|" in it }
+    }
+
+    private fun soon(isSo: () -> Boolean): Boolean {
+        repeat(20) {
+            if (isSo()) return true
+            Thread.sleep(250)
+        }
+        return false
     }
 
     @Test
@@ -267,5 +323,6 @@ class CallNotificationTest {
 
     private companion object {
         const val PIN = "1234"
+        const val OTHER_ID = 77
     }
 }

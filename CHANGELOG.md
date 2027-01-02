@@ -10,8 +10,17 @@ versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Android: during a call the screen is off while the phone is at your ear, so that your cheek
+  presses nothing. With the sound on the speaker or a headset it stays on.
+
 ### Fixed
 
+- Android: an incoming call rings and vibrates until you answer, also when a message from
+  another app arrives meanwhile. What you have set for Nemo's calls in the settings of the phone
+  stays.
+- An incoming call is quiet as soon as you press **Answer** or **Decline**.
 - Android: a new message pops up on the screen, also above other apps. What you have set for
   Nemo's messages in the settings of the phone stays.
 
