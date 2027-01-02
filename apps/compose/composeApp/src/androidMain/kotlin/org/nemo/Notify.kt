@@ -25,10 +25,13 @@ import uniffi.nemo.NemoClient
 import java.io.File
 
 private const val SYNC_CHANNEL = "nemo_sync"
-private const val MSG_CHANNEL = "nemo_message_alerts"
+private const val MSG_CHANNEL = "nemo_message_popups"
 
-/** Up to 0.14.0. It did not vibrate. */
-private const val OLD_MSG_CHANNEL = "nemo_messages"
+/** Up to 0.16.3. It did not pop up. */
+private const val QUIET_MSG_CHANNEL = "nemo_message_alerts"
+
+/** Up to 0.14.0. It did not vibrate either. */
+private const val STILL_MSG_CHANNEL = "nemo_messages"
 private const val SEEN_FILE = "notify_seen"
 private val seenLock = Any()
 
@@ -193,14 +196,21 @@ internal fun ensureChannels(ctx: Context) {
         )
     }
     if (manager.getNotificationChannel(MSG_CHANNEL) == null) {
-        // Android changes nothing in a channel that is there already, so this is a new one.
-        // Whoever muted the old one or chose a sound for it keeps that.
-        val old = manager.getNotificationChannel(OLD_MSG_CHANNEL)
-        val channel = NotificationChannel(MSG_CHANNEL, "Messages", old?.importance ?: NotificationManager.IMPORTANCE_DEFAULT)
-        if (old != null && old.hasUserSetSound()) channel.setSound(old.sound, old.audioAttributes)
-        channel.enableVibration(true)
-        manager.createNotificationChannel(channel)
-        manager.deleteNotificationChannel(OLD_MSG_CHANNEL)
+        val old = listOf(QUIET_MSG_CHANNEL, STILL_MSG_CHANNEL)
+        manager.createNotificationChannel(messageChannel(old.firstNotNullOfOrNull { manager.getNotificationChannel(it) }))
+        old.forEach { manager.deleteNotificationChannel(it) }
+    }
+}
+
+/**
+ * Android changes nothing in a channel that is there already, so this is a new one. Whoever turned
+ * [old] down or up, chose a sound for it or stopped its vibration keeps that.
+ */
+internal fun messageChannel(old: NotificationChannel?): NotificationChannel {
+    val chosen = old?.importance?.takeIf { it != NotificationManager.IMPORTANCE_DEFAULT || old.hasUserSetImportance() }
+    return NotificationChannel(MSG_CHANNEL, "Messages", chosen ?: NotificationManager.IMPORTANCE_HIGH).apply {
+        if (old != null && old.hasUserSetSound()) setSound(old.sound, old.audioAttributes)
+        enableVibration(old == null || old.id == STILL_MSG_CHANNEL || old.shouldVibrate())
     }
 }
 

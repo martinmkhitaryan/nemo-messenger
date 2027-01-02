@@ -13,6 +13,7 @@ import uniffi.nemo.NemoClient
 import java.io.File
 import java.net.URI
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -77,6 +78,22 @@ class NotifySyncTest {
         assertNotNull(channel.sound)
         assertEquals(NotificationManager.IMPORTANCE_LOW, channel.importance, "what was set stays")
         assertNull(manager.getNotificationChannel("nemo_messages"))
+    }
+
+    /** Android shows a message above other apps only from this importance on. */
+    @Test
+    fun messagesPopUp() {
+        fun before(id: String, importance: Int) = NotificationChannel(id, "Messages", importance)
+        assertEquals(NotificationManager.IMPORTANCE_HIGH, messageChannel(null).importance)
+        for (id in listOf("nemo_messages", "nemo_message_alerts")) {
+            val usual = messageChannel(before(id, NotificationManager.IMPORTANCE_DEFAULT).apply { enableVibration(true) })
+            assertEquals(NotificationManager.IMPORTANCE_HIGH, usual.importance, id)
+            assertTrue(usual.shouldVibrate(), id)
+            val turnedDown = messageChannel(before(id, NotificationManager.IMPORTANCE_LOW))
+            assertEquals(NotificationManager.IMPORTANCE_LOW, turnedDown.importance, id)
+        }
+        // It vibrated unless someone had stopped that.
+        assertFalse(messageChannel(before("nemo_message_alerts", NotificationManager.IMPORTANCE_DEFAULT)).shouldVibrate())
     }
 
     @Test
