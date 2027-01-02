@@ -3,6 +3,9 @@ package org.nemo
 import androidx.compose.ui.ImageComposeScene
 import androidx.compose.ui.InternalComposeUiApi
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.toComposeImageBitmap
+import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.input.pointer.PointerEventType
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -42,6 +45,32 @@ class SoundSheetTest {
             assertEquals("Speaker, Phone", scene.press(THIRD, HEARD))
             // There is nothing under the speaker.
             assertEquals("Speaker, Phone", scene.press(THIRD, SPOKEN))
+        } finally {
+            scene.close()
+        }
+    }
+
+    /** The color goes over to the other button, it does not jump. */
+    @Test
+    fun theButtonsChangeSmoothly() {
+        val scene = ImageComposeScene(412, 840) { NemoTheme(NemoThemeMode.Light, onModeChange = {}) { SoundSheet(sound) {} } }
+        var now = 0L
+        fun color(millis: Int): Int {
+            repeat(millis / 16) {
+                now += 16_000_000
+                scene.render(now)
+            }
+            // In the circle, above the picture in it.
+            return scene.render(now).toComposeImageBitmap().toPixelMap()[THIRD, HEARD - 10].toArgb()
+        }
+        try {
+            val before = color(800)
+            // Without a finger, which leaves a color of its own.
+            sound.output.wanted.value = LOUDSPEAKER
+            val during = color(96)
+            val after = color(800)
+            assertEquals("Speaker", sound.output.usedNow?.name)
+            assertEquals(3, setOf(before, during, after).size)
         } finally {
             scene.close()
         }

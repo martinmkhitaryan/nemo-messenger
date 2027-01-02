@@ -1,5 +1,7 @@
 package org.nemo
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -74,11 +76,15 @@ private fun SideOfSound(title: String, side: SoundSide, onComputer: ImageVector)
 }
 
 private const val IN_A_LINE = 3
+private const val MOVE_MILLIS = 180
 
 /** Like the buttons of the call itself: the one that is used stands out. */
 @Composable
 private fun DeviceButton(device: SoundDevice, icon: ImageVector, used: Boolean, modifier: Modifier, onUse: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
+    val circle by animateColorAsState(if (used) scheme.primary else scheme.onSurface.copy(alpha = 0.1f), tween(MOVE_MILLIS))
+    val inside by animateColorAsState(if (used) scheme.onPrimary else scheme.onSurface, tween(MOVE_MILLIS))
+    val name by animateColorAsState(if (used) scheme.onSurface else scheme.onSurfaceVariant, tween(MOVE_MILLIS))
     Column(
         modifier
             .clip(RoundedCornerShape(16.dp))
@@ -88,15 +94,15 @@ private fun DeviceButton(device: SoundDevice, icon: ImageVector, used: Boolean, 
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Box(
-            Modifier.size(60.dp).background(if (used) scheme.primary else scheme.onSurface.copy(alpha = 0.1f), CircleShape),
+            Modifier.size(60.dp).background(circle, CircleShape),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(icon, contentDescription = null, Modifier.size(27.dp), tint = if (used) scheme.onPrimary else scheme.onSurface)
+            Icon(icon, contentDescription = null, Modifier.size(27.dp), tint = inside)
         }
         // As bold as the others: a name that gets wider could need another line, and the sheet would jump.
         Text(
             device.name,
-            color = if (used) scheme.onSurface else scheme.onSurfaceVariant,
+            color = name,
             style = MaterialTheme.typography.bodyMedium,
             fontWeight = FontWeight.SemiBold,
             textAlign = TextAlign.Center,
