@@ -16,9 +16,15 @@ Coturn's REST/HMAC time-limited credentials already exist: username `{unix_expir
 - **Username** is `{expiry_unix}:{32 hex random}`. It MUST NOT contain `identity_id` or any stable mailbox identifier.
 - **Credential** is coturn REST HMAC-SHA1 over the username with `NEMO_TURN_SECRET`. If that env is unset, the process uses a random secret for this run so issued creds are still ephemeral and not identity-tied; they will only work against a coturn that shares the same secret.
 - **TTL** is 3600 seconds. Clients MUST fetch new credentials for each call, not reuse a previous response as a long-lived account.
-- **URL** is `NEMO_TURN_URL` (default `turn:127.0.0.1:3478`). This record does not add TURN fields to `ServerBundle`; advertising TURN in discovery can come later without a table.
+- **URL** is `NEMO_TURN_URL` (see Amendment 1 for the default). This record does not add TURN fields to `ServerBundle`; advertising TURN in discovery can come later without a table.
 - **No Postgres table.** Credentials are stateless HMAC. DDL from ADR-0033 is unchanged.
 - **Static `NEMO_TURN_USER` / `NEMO_TURN_PASS`** remain a local fallback when the home route is unreachable (tests, broken network). They are not the product issuance path.
+
+## Amendment 1: the relay address of the device's own network
+
+- **A server in two networks** (at home and in ZeroTier, for example) has one address in each, and a device may know only one of them. One `NEMO_TURN_URL` for everybody was wrong for the others: their calls never connected.
+- **`{host}` in `NEMO_TURN_URL`** stands for the host that the device asked for, without the port: `X-Forwarded-Host` from a web server in front, or else `Host`. The default is `turn:{host}:3478`. An address without `{host}` is given out as it is, for a relay on another machine.
+- **The relay has to listen on every address of the server.** Two callers can then have relay addresses in different networks, and the relay passes the sound from one to the other on the same machine. coturn does this without `--listening-ip` and `--relay-ip`.
 
 ## Pros
 
@@ -56,3 +62,4 @@ Rejected by ADR-0024: credentials must be per-call and not identity.
 
 - 2026-09-20 — Proposed.
 - 2026-09-20 — Accepted.
+- 2027-01-02 — Amendment 1: the relay address of the device's own network.

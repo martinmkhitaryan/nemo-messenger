@@ -29,8 +29,7 @@ cd apps/compose && ./gradlew connectedDebugAndroidTest
 ```
 
 The three call tests need a disposable emulator and a test home configured with a
-working TURN relay reachable from the emulator (`NEMO_TURN_URL=turn:10.0.2.2:3478`
-for a host relay). CI has one. Without `nemoCallHome` they are skipped. They grant
+working TURN relay on the same host (the emulator reaches it as `turn:10.0.2.2:3478`). CI has one. Without `nemoCallHome` they are skipped. They grant
 the test APK notification, microphone and camera access. One dispatches Decline, Answer and
 Hang up from posted notifications. The other locks the phone with a PIN and takes a
 call over the lock screen. The third turns the camera on and off. Run from `apps/compose`:
@@ -91,9 +90,6 @@ Android 15+ (`minSdk` 35). The debug APK talks to the same home as desktop.
 ```text
 # same secret on nemo-server and coturn (ADR-0035)
 export NEMO_TURN_SECRET=nemo-dev-turn
-# desktop-only freeze: loopback is enough
-export NEMO_TURN_URL=turn:127.0.0.1:3478
-
 docker compose -f deploy/compose.yml --profile calls up --build
 curl -k https://localhost:8443/v1/bundle
 ```
@@ -104,8 +100,7 @@ A phone cannot use `localhost` or `10.0.2.2`. Use the computer’s LAN address i
 
 ```text
 # example: this machine is 192.168.1.20
-export NEMO_TURN_URL=turn:192.168.1.20:3478
-docker compose -f deploy/compose.yml --profile calls up --build
+https://192.168.1.20:8443
 ```
 
 Open host firewall TCP **8443**, UDP/TCP **3478**, and UDP **49152–49200**. A server for many calls uses more relay ports: [`deploy/README.md`](../deploy/README.md).
@@ -163,7 +158,7 @@ Pass only if the call is audible with a real mic, not silence frames in a unit t
 
 ## Android (emulator)
 
-Emulator default home URL is `https://10.0.2.2:8443` (the host). Keep `NEMO_TURN_URL=turn:10.0.2.2:3478` while the emulator is the caller or callee.
+Emulator default home URL is `https://10.0.2.2:8443` (the host). The relay is then `turn:10.0.2.2:3478`.
 
 One-time SDK/NDK/AVD setup is in [`deploy/README.md`](../deploy/README.md). Then:
 
@@ -213,7 +208,7 @@ adb devices   # must show 'device'
 
 On the phone, Settings → **Server address** `https://<LAN-IP>:8443` → **Connect**. Do not leave `10.0.2.2` (that is emulator-only).
 
-ICE UDP on Android binds `0.0.0.0`; desktop binds the address it reaches the relay from (`NEMO_ICE_BIND` overrides both). TURN must be the same LAN address you set in `NEMO_TURN_URL` before compose up.
+ICE UDP on Android binds `0.0.0.0`; desktop binds the address it reaches the relay from (`NEMO_ICE_BIND` overrides both). The relay has the same address as the server address in the app, unless `NEMO_TURN_URL` says otherwise.
 
 Walk the same checklist as desktop: register, 1:1 text, group invite→accept→admit, then a live call with the mic.
 
@@ -248,7 +243,7 @@ For a local build, set `NEMO_ANDROID_KEYSTORE` (path), `NEMO_ANDROID_KEYSTORE_PA
 | `stddef.h` / bindgen failure building `webrtc-audio-processing-sys` | Missing `clang`/`libclang-dev`, or forgot `source scripts/dev-env.sh` |
 | `No connected devices!` on `installDebug` | Emulator not running / phone not authorized; use `./scripts/android-install.sh` or `adb devices` |
 | Connect fails from a phone | Server address still `localhost` / `10.0.2.2`, or port 8443 not reachable on LAN |
-| Call rings, no audio | Coturn profile not up; `NEMO_TURN_URL` is still `127.0.0.1` on a phone |
+| Call rings, no audio | Coturn profile not up; UDP 3478 is closed; `NEMO_TURN_URL` is set to an address that the phone cannot reach |
 | Calls never connect with Docker in Colima | Its default `portForwarder: ssh` passes only TCP, and calls need UDP |
 | TURN 401 | `NEMO_TURN_SECRET` missing on `nemo-server` or not the same as coturn `--static-auth-secret` |
 | App will not install | Device below Android 15 (minSdk 35) |

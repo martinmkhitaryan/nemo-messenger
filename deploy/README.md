@@ -31,13 +31,14 @@ relay file for servers as well. The relay then uses the server's network directl
 16,384 ports. Open TCP **8443**, UDP and TCP **3478**, and UDP **49152–65535**.
 
 ```text
-export NEMO_TURN_IP=...          # the server's own address, as "ip addr" shows it
-export NEMO_TURN_PUBLIC_IP=...   # only when the provider maps a public address to it, as AWS does
 export NEMO_TURN_SECRET=...      # your own, for example from: openssl rand -hex 32
+# Only when the provider maps a public address to the server, as AWS does:
+export NEMO_TURN_PUBLIC_IP=...
+export NEMO_TURN_IP=...          # the server's own address, as "ip addr" shows it
 docker compose -f deploy/compose.yml -f deploy/compose.server.yml --profile calls up -d --build
 ```
 
-TURN credentials are issued by `POST /v1/turn` (ADR-0035). Set the same `NEMO_TURN_SECRET` on `nemo-server` and coturn `--static-auth-secret` (compose defaults both to `nemo-dev-turn`; a bare `nemo-server` without that env generates an ephemeral random secret). `NEMO_TURN_URL` defaults to `turn:127.0.0.1:3478`; use the host LAN address when an Android device must allocate. Static `NEMO_TURN_USER` / `NEMO_TURN_PASS` remain a client fallback when that route is unreachable (ignored by the server).
+TURN credentials are issued by `POST /v1/turn` (ADR-0035). Set the same `NEMO_TURN_SECRET` on `nemo-server` and coturn `--static-auth-secret` (compose defaults both to `nemo-dev-turn`; a bare `nemo-server` without that env generates an ephemeral random secret). Every device gets the relay at the address that it reached the server at, so a server in several networks (at home and in ZeroTier, for example) works in all of them. Set `NEMO_TURN_URL` only when the relay is somewhere else, for example `turn:relay.example.org:3478`; `{host}` in it stands for the device's address of the server. Static `NEMO_TURN_USER` / `NEMO_TURN_PASS` remain a client fallback when that route is unreachable (ignored by the server).
 
 ## Postgres password
 

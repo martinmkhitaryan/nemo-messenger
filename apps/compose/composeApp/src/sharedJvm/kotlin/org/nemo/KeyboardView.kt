@@ -111,6 +111,13 @@ private const val BELOW_KEYS_SHARE = 0.19f
 /** The lowest part of that, where Android has an arrow and a globe for other keyboards. */
 private val EDGE = 48.dp
 
+@Composable
+private fun phoneBar(): Dp = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+
+/** The three buttons of a phone fill all of it. */
+@Composable
+internal fun roomForBottomRow(): Boolean = phoneBar() < EDGE
+
 /** Null where Nemo has no keyboard of its own. */
 internal val LocalNemoKeyboard = staticCompositionLocalOf<NemoKeyboard?> { null }
 
@@ -269,8 +276,9 @@ internal fun KeyboardPanel(keyboard: NemoKeyboard, most: Dp, modifier: Modifier 
     val look = lookOf(keyboard.prefs.style)
     val colors = MaterialTheme.colorScheme
     val edge = if (look.floating) 8.dp else 0.dp
-    val bar = if (live) WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() else 0.dp
-    val below = if (live) maxOf(bar + edge, minOf(BELOW_KEYS, most * BELOW_KEYS_SHARE) - look.ends) else edge
+    val bar = if (live) phoneBar() else 0.dp
+    val row = keyboard.prefs.bottomRow && roomForBottomRow()
+    val below = if (row) maxOf(bar + edge, minOf(BELOW_KEYS, most * BELOW_KEYS_SHARE) - look.ends) else bar + edge
     Box(modifier.fillMaxWidth().then(if (live) Modifier else Modifier.clearAndSetSemantics {}), Alignment.BottomCenter) {
         if (look.floating) {
             // No clipping: the menu of a held key opens above the card.
@@ -290,13 +298,12 @@ internal fun KeyboardPanel(keyboard: NemoKeyboard, most: Dp, modifier: Modifier 
                 Box(Modifier.widthIn(max = 640.dp).fillMaxWidth()) { Keys(keyboard, look, most - below, live) }
             }
         }
-        // Three buttons of the phone fill all of it.
-        if (live && below >= EDGE && bar < EDGE) EdgeKeys(keyboard)
+        if (row && below >= EDGE) EdgeKeys(keyboard, live)
     }
 }
 
 @Composable
-private fun EdgeKeys(keyboard: NemoKeyboard) = BoxWithConstraints(Modifier.widthIn(max = 640.dp).fillMaxWidth()) {
+private fun EdgeKeys(keyboard: NemoKeyboard, live: Boolean) = BoxWithConstraints(Modifier.widthIn(max = 640.dp).fillMaxWidth()) {
     val density = LocalDensity.current
     val width = constraints.maxWidth.toFloat()
     val spots = remember(width, density) {
@@ -309,7 +316,7 @@ private fun EdgeKeys(keyboard: NemoKeyboard) = BoxWithConstraints(Modifier.width
             )
         }
     }
-    KeyField(keyboard, lookOf(KeyStyle.Flat), spots, with(density) { EDGE.toPx() }, live = true, reach = 0f)
+    KeyField(keyboard, lookOf(KeyStyle.Flat), spots, with(density) { EDGE.toPx() }, live, reach = 0f)
 }
 
 /** Every page is as high as the letters, so that the chat does not move. */
