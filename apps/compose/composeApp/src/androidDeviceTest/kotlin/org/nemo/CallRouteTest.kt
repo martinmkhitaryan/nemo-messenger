@@ -39,13 +39,19 @@ class CallRouteTest {
     fun theScreenGoesDarkOnlyAtTheEar() {
         val power = ctx.getSystemService(PowerManager::class.java)
         assumeTrue("cannot feel an ear", power.isWakeLockLevelSupported(PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK))
+        // An emulator has no earpiece. Android tells what it has more than once, so we say it again, too.
+        val phone = listOf(SoundDevice(EARPIECE, "Phone", SoundPlace.Ear), SoundDevice(LOUDSPEAKER, "Speaker", SoundPlace.Loud))
+        fun hearOn(id: String, dark: Boolean, sound: CallSound) {
+            sound.output.wanted.value = id
+            until {
+                sound.output.update(phone)
+                darkAtEar() == dark
+            }
+        }
         inCall { _, sound ->
-            assumeTrue("has no earpiece", sound.output.devices.value.any { it.id == EARPIECE })
-            until { darkAtEar() }
-            sound.output.wanted.value = LOUDSPEAKER
-            until { !darkAtEar() }
-            sound.output.wanted.value = EARPIECE
-            until { darkAtEar() }
+            hearOn(EARPIECE, dark = true, sound)
+            hearOn(LOUDSPEAKER, dark = false, sound)
+            hearOn(EARPIECE, dark = true, sound)
         }
         until { !darkAtEar() }
     }
