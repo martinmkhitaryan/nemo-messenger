@@ -178,6 +178,10 @@ Create / unlock / **Connect** like desktop. Pair with the desktop **Right** pane
 - Compare the fingerprint before **Add**.
 - Allow **Microphone** when calling.
 - Call the locked phone: the call page shows over the lock screen. After **Hang up** the phone is still locked.
+- Let it ring, and send the phone a message from another app meanwhile: it goes on ringing and vibrating
+  until somebody answers, and is quiet as soon as **Answer** or **Decline** is pressed.
+- In the call, hold the phone to the ear: the screen is off, and on again when it is away from the ear. On
+  **Speaker** the screen stays on.
 - In the call, **Speaker** switches between the earpiece and the loudspeaker.
 - With a headset or earbuds, and on a computer, **Audio** is there instead. Connect them during the
   call: a phone moves to them at once. Choose the phone's microphone with the sound on the earbuds,

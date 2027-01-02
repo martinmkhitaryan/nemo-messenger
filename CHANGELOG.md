@@ -8,6 +8,38 @@ versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 > All code in this project was written by AI, using
 > Fable 5.1, Opus 4.8 / 5.6, Sol 5.6, Muse Spark 1.3, Grok 4.6 / 4.7 and Composer 2.5.
 
+## [0.16.4] - 2027-01-02
+
+Works together with 0.16.3, 0.16.2, 0.16.1, 0.16.0, 0.15.0, 0.14.0, 0.13.3, 0.13.2, 0.13.1, 0.13.0,
+0.12.0, 0.11.0 and 0.10.0. The server does not have to be updated after 0.16.3.
+
+### Added
+
+- Android: during a call the screen is off while the phone is at your ear, so that your cheek
+  presses nothing. With the sound on the speaker or a headset it stays on.
+
+### Fixed
+
+- Android: an incoming call rings and vibrates until you answer, also when a message from
+  another app arrives meanwhile. What you have set for Nemo's calls in the settings of the phone
+  stays.
+- An incoming call is quiet as soon as you press **Answer** or **Decline**.
+- Android: a new message pops up on the screen, also above other apps. What you have set for
+  Nemo's messages in the settings of the phone stays.
+
+### Known limits
+
+- Android: wireless earbuds cannot be only the microphone while the sound is on the phone.
+  Sound on the earbuds with the phone's microphone works.
+- Android: a passphrase with emoji, or with letters that Nemo's keyboard does not have,
+  cannot be typed.
+- Nemo's keyboard has no suggestions, autocorrect or swipe typing.
+- Windows: no camera yet. **Scan QR** opens a picture there.
+- Android: installs over 0.16.3, 0.16.2, 0.16.1, 0.16.0, 0.15.0, 0.14.0, 0.13.3, 0.13.2, 0.13.1,
+  0.13.0, 0.12.0, 0.11.0, 0.10.0 and 0.6.0, but not over 0.5.3 and earlier.
+- macOS: the app is not notarized. On the first start, choose **Open Anyway** in
+  **System Settings → Privacy & Security**.
+
 ## [0.16.3] - 2027-01-02
 
 Works together with 0.16.2, 0.16.1, 0.16.0, 0.15.0, 0.14.0, 0.13.3, 0.13.2, 0.13.1, 0.13.0, 0.12.0,
